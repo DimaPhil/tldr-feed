@@ -1,0 +1,123 @@
+// Deterministic stand-ins for the Telegram proxy (/tg), Media Ingest (/mi) and an
+// OpenAI-compatible LLM (/llm). `/control` lets tests add posts and inspect requests.
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+
+const PORT = Number(process.env.FAKE_PORT ?? 4599);
+const CHAT_ID = '-1009000';
+
+interface Message {
+  id: string;
+  chat_id: string;
+  date: string;
+  text: string | null;
+  grouped_id: string | null;
+  telegram_raw: Record<string, unknown>;
+}
+
+const messages: Message[] = [];
+const requests: { path: string; body: unknown }[] = [];
+const jobs = new Map<string, { polls: number; prompt: string }>();
+
+function addMessage(text: string | null, video: boolean, date = new Date()): Message {
+  const message: Message = {
+    id: String(messages.length + 1),
+    chat_id: CHAT_ID,
+    date: date.toISOString(),
+    text,
+    grouped_id: null,
+    telegram_raw: video
+      ? { media: { _: 'MessageMediaDocument', document: { mime_type: 'video/mp4' } } }
+      : {},
+  };
+  messages.push(message);
+  return message;
+}
+
+for (let i = 1; i <= 25; i++) {
+  const date = new Date(Date.UTC(2026, 0, 1, 12) + i * 3_600_000);
+  addMessage(`Widget update ${i}\nDetails about widget ${i}`, i % 5 === 0, date);
+}
+
+function send(res: ServerResponse, status: number, body: unknown) {
+  res.writeHead(status, { 'content-type': 'application/json' });
+  res.end(JSON.stringify(body));
+}
+
+async function readBody(req: IncomingMessage): Promise<unknown> {
+  let raw = '';
+  for await (const chunk of req) raw += chunk;
+  return raw ? JSON.parse(raw) : null;
+}
+
+function telegram(url: URL, res: ServerResponse) {
+  if (url.pathname === '/tg/resolve') {
+    if (url.searchParams.get('value') !== '@demo') return send(res, 404, { detail: 'Not found' });
+    return send(res, 200, {
+      data: { peer: { id: CHAT_ID, display_name: 'Demo Channel', username: 'demo' } },
+      meta: {},
+    });
+  }
+  if (url.pathname === `/tg/chats/${CHAT_ID}/messages`) {
+    const size = Number(url.searchParams.get('page_size') ?? 20);
+    const before = Number(url.searchParams.get('before_id') ?? Infinity);
+    const older = messages.filter((m) => Number(m.id) < before).toReversed();
+    const page = older.slice(0, size);
+    const more = older.length > size;
+    return send(res, 200, {
+      data: page,
+      meta: { next_before_id: more ? Number(page.at(-1)!.id) : null },
+    });
+  }
+  send(res, 404, {});
+}
+
+function mediaIngest(url: URL, req: IncomingMessage, body: unknown, res: ServerResponse) {
+  if (req.headers.authorization !== 'Bearer media-token') return send(res, 401, {});
+  if (req.method === 'POST' && url.pathname === '/mi/v1/jobs') {
+    const { request, idempotencyKey } = body as {
+      request: { prompt: string };
+      idempotencyKey: string;
+    };
+    jobs.set(idempotencyKey, jobs.get(idempotencyKey) ?? { polls: 0, prompt: request.prompt });
+    return send(res, 200, { id: idempotencyKey, status: 'queued', result: null, error: null });
+  }
+  const id = decodeURIComponent(url.pathname.replace('/mi/v1/jobs/', ''));
+  const job = jobs.get(id);
+  if (!job) return send(res, 404, {});
+  job.polls++;
+  const done = job.polls > 1;
+  send(res, 200, {
+    id,
+    status: done ? 'completed' : 'running',
+    result: done ? { text: `Video shows a widget demo.\nCategories: Gadgets` } : null,
+    error: null,
+  });
+}
+
+function llm(url: URL, req: IncomingMessage, body: unknown, res: ServerResponse) {
+  if (req.headers.authorization !== 'Bearer llm-key') return send(res, 401, {});
+  if (url.pathname === '/llm/models') return send(res, 200, { data: [{ id: 'fake-model' }] });
+  const { messages: chat } = body as { messages: { content: string }[] };
+  const post = chat[1]!.content;
+  const title = /Post:\n(.*)/.exec(post)?.[1] ?? 'post';
+  const media = post.includes('Attached media analysis') ? ' with video' : '';
+  send(res, 200, {
+    choices: [{ message: { content: `TLDR: ${title}${media}.\nCategories: Gadgets` } }],
+  });
+}
+
+createServer(async (req, res) => {
+  const url = new URL(req.url ?? '/', `http://localhost:${PORT}`);
+  const body = req.method === 'POST' ? await readBody(req) : null;
+  if (!url.pathname.startsWith('/control')) requests.push({ path: url.pathname, body });
+  if (url.pathname === '/healthz') return send(res, 200, { ok: true });
+  if (url.pathname === '/control/telegram/messages') {
+    const { text, video } = body as { text: string; video?: boolean };
+    return send(res, 200, addMessage(text, Boolean(video)));
+  }
+  if (url.pathname === '/control/requests') return send(res, 200, requests);
+  if (url.pathname.startsWith('/tg/')) return telegram(url, res);
+  if (url.pathname.startsWith('/mi/')) return mediaIngest(url, req, body, res);
+  if (url.pathname.startsWith('/llm/')) return llm(url, req, body, res);
+  send(res, 404, {});
+}).listen(PORT, '127.0.0.1');

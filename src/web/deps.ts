@@ -1,0 +1,26 @@
+import type { PromptService } from '../analysis/prompt-service.js';
+import type { ChannelService } from '../channels/channel-service.js';
+import type { PostFeed } from '../channels/post-feed.js';
+import type { CategoriesRepo } from '../db/categories-repo.js';
+import type { ChannelsRepo } from '../db/channels-repo.js';
+import type { PostsRepo } from '../db/posts-repo.js';
+import type { PromptsRepo } from '../db/prompts-repo.js';
+import type { LlmRegistry } from '../llm/llm-registry.js';
+import type { ChannelMonitor, Enqueuer } from '../monitor/channel-monitor.js';
+import type { SettingsStore } from '../settings/settings-store.js';
+import type { SourceRegistry } from '../sources/source-registry.js';
+
+export interface WebDeps {
+  channels: ChannelsRepo;
+  posts: PostsRepo;
+  prompts: PromptsRepo;
+  categories: CategoriesRepo;
+  settings: SettingsStore;
+  sources: SourceRegistry;
+  llms: LlmRegistry;
+  channelService: ChannelService;
+  promptService: PromptService;
+  feed: PostFeed;
+  queue: Enqueuer;
+  monitor: Pick<ChannelMonitor, 'check'>;
+}

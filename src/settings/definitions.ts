@@ -1,0 +1,39 @@
+export interface SettingDefinition {
+  key: string;
+  label: string;
+  group: string;
+  secret: boolean;
+  hint?: string;
+}
+
+export const SETTINGS = [
+  { key: 'media_ingest_url', label: 'URL', group: 'Media Ingest', secret: false },
+  { key: 'media_ingest_token', label: 'Owner token', group: 'Media Ingest', secret: true },
+  { key: 'telegram_proxy_url', label: 'URL', group: 'Telegram proxy', secret: false },
+  {
+    key: 'telegram_proxy_token',
+    label: 'Bearer token',
+    group: 'Telegram proxy',
+    secret: true,
+    hint: 'Only when the proxy enforces bearer auth',
+  },
+  { key: 'youtube_api_key', label: 'Data API key', group: 'YouTube', secret: true },
+  { key: 'discord_bot_token', label: 'Bot token', group: 'Discord', secret: true },
+  { key: 'openai_api_key', label: 'OpenAI', group: 'LLM keys', secret: true },
+  {
+    key: 'openai_base_url',
+    label: 'OpenAI base URL',
+    group: 'LLM keys',
+    secret: false,
+    hint: 'Any OpenAI-compatible endpoint, e.g. CLIProxyAPI',
+  },
+  { key: 'anthropic_api_key', label: 'Anthropic', group: 'LLM keys', secret: true },
+  { key: 'gemini_api_key', label: 'Gemini', group: 'LLM keys', secret: true },
+  { key: 'openrouter_api_key', label: 'OpenRouter', group: 'LLM keys', secret: true },
+] as const satisfies readonly SettingDefinition[];
+
+export type SettingKey = (typeof SETTINGS)[number]['key'];
+
+export function settingDefinition(key: string): SettingDefinition | undefined {
+  return SETTINGS.find((setting) => setting.key === key);
+}

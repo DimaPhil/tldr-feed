@@ -1,0 +1,24 @@
+import { z } from 'zod';
+
+const schema = z.object({
+  DATABASE_URL: z.string().min(1),
+  PORT: z.coerce.number().int().positive().default(4002),
+  DATA_DIR: z.string().default('.data'),
+  APP_SECRET_KEY: z.string().optional(),
+  MEDIA_INGEST_URL: z.string().url().optional(),
+  TELEGRAM_PROXY_URL: z.string().url().optional(),
+  POLL_INTERVAL_SECONDS: z.coerce.number().int().min(1).default(300),
+  ANALYSIS_CONCURRENCY: z.coerce.number().int().min(1).max(16).default(2),
+  MEDIA_JOB_POLL_MS: z.coerce.number().int().min(10).default(5000),
+  MEDIA_JOB_TIMEOUT_MS: z.coerce
+    .number()
+    .int()
+    .min(1000)
+    .default(45 * 60 * 1000),
+});
+
+export type Config = z.infer<typeof schema>;
+
+export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
+  return schema.parse(env);
+}

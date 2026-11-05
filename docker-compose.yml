@@ -1,0 +1,40 @@
+services:
+  app:
+    build: .
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: ${DATABASE_URL:-postgres://tldr:tldr@db:5432/tldr}
+      APP_SECRET_KEY: ${APP_SECRET_KEY:-}
+      MEDIA_INGEST_URL: ${MEDIA_INGEST_URL:-}
+      TELEGRAM_PROXY_URL: ${TELEGRAM_PROXY_URL:-}
+      POLL_INTERVAL_SECONDS: ${POLL_INTERVAL_SECONDS:-300}
+    ports:
+      - '127.0.0.1:${PORT:-4002}:4002'
+    volumes:
+      - app-data:/data
+    stop_grace_period: 20s
+    depends_on:
+      db:
+        condition: service_healthy
+        required: false
+
+  # Local Postgres until DATABASE_URL points at Neon: COMPOSE_PROFILES=localdb
+  db:
+    image: postgres:17-alpine
+    profiles: [localdb]
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: tldr
+      POSTGRES_PASSWORD: tldr
+      POSTGRES_DB: tldr
+    volumes:
+      - db-data:/var/lib/postgresql/data
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U tldr']
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  app-data:
+  db-data:

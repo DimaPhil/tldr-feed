@@ -1,0 +1,102 @@
+import { Hono } from 'hono';
+import { errorMessage } from '../../lib/errors.js';
+import type { WebDeps } from '../deps.js';
+import { formFields, found, intParam, renderPage, toast } from '../http-helpers.js';
+import { llmOptions } from '../llm-options.js';
+import { ChannelPreview, PreviewError } from '../views/components/channel-preview.js';
+import { FollowToggle } from '../views/components/follow-toggle.js';
+import { PostList } from '../views/components/post-list.js';
+import { ChannelPage } from '../views/pages/channel-page.js';
+import { ChannelsPage } from '../views/pages/channels-page.js';
+
+export function channelsRoutes(deps: WebDeps): Hono {
+  const app = new Hono();
+
+  app.get('/', async (c) =>
+    renderPage(
+      c,
+      <ChannelsPage channels={await deps.channels.listWithStats()} sources={deps.sources.list()} />,
+    ),
+  );
+
+  app.get('/channels/preview', async (c) => {
+    const { provider = '', input = '' } = c.req.query();
+    if (!input.trim()) return c.html('');
+    try {
+      return c.html(
+        <ChannelPreview preview={await deps.channelService.preview(provider, input)} />,
+      );
+    } catch (error) {
+      return c.html(<PreviewError message={errorMessage(error)} />);
+    }
+  });
+
+  app.post('/channels', async (c) => {
+    const { provider = '', input = '' } = await formFields(c);
+    try {
+      const channel = await deps.channelService.add(provider, input);
+      c.header('HX-Redirect', `/channels/${channel.id}`);
+      return c.body(null, 204);
+    } catch (error) {
+      return c.html(<PreviewError message={errorMessage(error)} />);
+    }
+  });
+
+  app.get('/channels/:id', async (c) => {
+    const channel = found(await deps.channels.get(intParam(c, 'id')));
+    const [page, categories, prompts, globalPrompts, llmProviders] = await Promise.all([
+      deps.feed.page(channel, null),
+      deps.categories.list(),
+      deps.prompts.list(channel.id),
+      deps.prompts.list(null),
+      llmOptions(deps.llms),
+    ]);
+    return renderPage(
+      c,
+      <ChannelPage
+        channel={channel}
+        source={deps.sources.get(channel.provider)}
+        page={page}
+        categories={categories}
+        prompts={prompts}
+        globalPrompts={globalPrompts}
+        llmProviders={llmProviders}
+      />,
+    );
+  });
+
+  app.get('/channels/:id/posts', async (c) => {
+    const channel = found(await deps.channels.get(intParam(c, 'id')));
+    const { q = '', category = '', cursor = null } = c.req.query();
+    const filter = Object.fromEntries(
+      Object.entries({ q, category }).filter(([, value]) => value.trim()),
+    );
+    const page = await deps.feed.page(channel, cursor, {
+      query: filter.q,
+      category: filter.category,
+    });
+    return c.html(<PostList channelId={channel.id} page={page} filter={filter} />);
+  });
+
+  app.post('/channels/:id/follow', async (c) => {
+    const { enabled } = await formFields(c);
+    const channel = found(await deps.channels.setAutoFollow(intParam(c, 'id'), enabled === 'true'));
+    return c.html(<FollowToggle channel={channel} />);
+  });
+
+  app.post('/channels/:id/sync', async (c) => {
+    const channel = found(await deps.channels.get(intParam(c, 'id')));
+    const added = await deps.monitor.check(channel);
+    toast(c, added === 0 ? 'No new posts' : `${added} new post${added === 1 ? '' : 's'}`);
+    const page = await deps.feed.page(channel, null);
+    return c.html(<PostList channelId={channel.id} page={page} filter={{}} />);
+  });
+
+  app.delete('/channels/:id', async (c) => {
+    await deps.channels.delete(intParam(c, 'id'));
+    c.header('HX-Redirect', '/');
+    return c.body(null, 204);
+  });
+
+  return app;
+}

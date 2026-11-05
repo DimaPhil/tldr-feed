@@ -1,0 +1,34 @@
+import type { ContentType } from '../domain/content-type.js';
+import type { Channel, FetchedMedia, FetchedPost, Post } from '../domain/models.js';
+
+export interface ResolvedChannel {
+  externalId: string;
+  handle: string;
+  title: string;
+  url: string;
+}
+
+export interface PostPage {
+  /** Newest first. */
+  posts: FetchedPost[];
+  /** Opaque cursor for the next (older) page; `null` when history is exhausted. */
+  nextCursor: string | null;
+}
+
+export type ChannelRef = Pick<Channel, 'externalId' | 'handle' | 'url'>;
+
+/** A place posts come from (Telegram, YouTube, ...). Adding a source = one implementation. */
+export interface SourceProvider {
+  readonly id: string;
+  readonly label: string;
+  /** Content types a post from this source can carry; prompts are limited to these. */
+  readonly contentTypes: readonly ContentType[];
+  /** Example of accepted channel input, shown as a placeholder. */
+  readonly inputHint: string;
+
+  resolve(input: string): Promise<ResolvedChannel>;
+  /** `cursor = null` returns the latest posts. */
+  fetchPage(channel: ChannelRef, cursor: string | null, limit: number): Promise<PostPage>;
+  /** Fresh media sources right before analysis, for sources whose media links expire. */
+  refreshMedia?(channel: ChannelRef, post: Post): Promise<FetchedMedia[]>;
+}

@@ -1,0 +1,89 @@
+import { describe, expect, it } from 'vitest';
+import { discordChannelId, discordPosts } from '../../src/sources/discord/discord-mapper.js';
+import { youtubeChannelQuery, youtubePosts } from '../../src/sources/youtube/youtube-mapper.js';
+
+describe('youtube', () => {
+  it.each([
+    ['@fireship', { forHandle: '@fireship' }],
+    ['fireship', { forHandle: '@fireship' }],
+    ['https://www.youtube.com/@fireship/videos', { forHandle: '@fireship' }],
+    ['https://youtube.com/channel/UCsBjURrPoezykLs9EqgamOA', { id: 'UCsBjURrPoezykLs9EqgamOA' }],
+    ['UCsBjURrPoezykLs9EqgamOA', { id: 'UCsBjURrPoezykLs9EqgamOA' }],
+  ])('parses %s', (input, expected) => {
+    expect(youtubeChannelQuery(input)).toEqual(expected);
+  });
+
+  it.each(['https://www.youtube.com/c/Legacy', 'https://youtube.com/watch?v=abc', 'a b'])(
+    'rejects %s',
+    (input) => {
+      expect(() => youtubeChannelQuery(input)).toThrow(/handle/);
+    },
+  );
+
+  it('maps uploads to video-only posts and skips private videos', () => {
+    const posts = youtubePosts([
+      {
+        snippet: {
+          title: 'T',
+          description: 'See https://x.dev',
+          publishedAt: '2026-01-01T00:00:00Z',
+        },
+        contentDetails: { videoId: 'abc', videoPublishedAt: '2026-01-02T00:00:00Z' },
+      },
+      {
+        snippet: { title: 'Private video', description: '', publishedAt: '2026-01-01T00:00:00Z' },
+        contentDetails: { videoId: 'hidden' },
+        status: { privacyStatus: 'private' },
+      },
+    ]);
+    expect(posts).toEqual([
+      {
+        externalId: 'abc',
+        publishedAt: new Date('2026-01-02T00:00:00Z'),
+        text: 'T\n\nSee https://x.dev',
+        url: 'https://www.youtube.com/watch?v=abc',
+        links: ['https://x.dev'],
+        media: [
+          {
+            contentType: 'video',
+            url: 'https://www.youtube.com/watch?v=abc',
+            source: { kind: 'youtube', uri: 'https://www.youtube.com/watch?v=abc' },
+          },
+        ],
+      },
+    ]);
+  });
+});
+
+describe('discord', () => {
+  it.each([
+    ['https://discord.com/channels/111/222', '222'],
+    ['222', '222'],
+    ['not a channel', null],
+  ])('parses %s', (input, expected) => {
+    expect(discordChannelId(input)).toBe(expected);
+  });
+
+  it('maps attachments by MIME type and keeps embeds as links', () => {
+    const [post] = discordPosts(
+      [
+        {
+          id: '9',
+          content: 'hello',
+          timestamp: '2026-03-01T00:00:00Z',
+          attachments: [
+            { url: 'https://cdn/a.png', content_type: 'image/png' },
+            { url: 'https://cdn/a.zip', content_type: 'application/zip' },
+          ],
+          embeds: [{ url: 'https://news.example' }],
+        },
+      ],
+      'https://discord.com/channels/1/2',
+    );
+    expect(post).toMatchObject({
+      url: 'https://discord.com/channels/1/2/9',
+      links: ['https://news.example'],
+      media: [{ contentType: 'image', source: { kind: 'http', uri: 'https://cdn/a.png' } }],
+    });
+  });
+});

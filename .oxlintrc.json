@@ -1,0 +1,13 @@
+{
+  "categories": {
+    "correctness": "error",
+    "suspicious": "warn"
+  },
+  "ignorePatterns": [
+    "dist/**",
+    "coverage/**",
+    "public/vendor/**",
+    "test-results/**",
+    "playwright-report/**"
+  ]
+}

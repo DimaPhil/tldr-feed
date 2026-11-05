@@ -1,0 +1,103 @@
+import { AnalysisQueue } from './analysis/analysis-queue.js';
+import { MediaAnalyzer } from './analysis/media-analyzer.js';
+import { PostAnalyzer } from './analysis/post-analyzer.js';
+import { PromptService } from './analysis/prompt-service.js';
+import { TextAnalyzer } from './analysis/text-analyzer.js';
+import { ChannelService } from './channels/channel-service.js';
+import { PostFeed } from './channels/post-feed.js';
+import type { Config } from './config.js';
+import { CategoriesRepo } from './db/categories-repo.js';
+import { ChannelsRepo } from './db/channels-repo.js';
+import type { Sql } from './db/client.js';
+import { PostsRepo } from './db/posts-repo.js';
+import { PromptsRepo } from './db/prompts-repo.js';
+import { AnthropicProvider } from './llm/anthropic-provider.js';
+import { GeminiProvider } from './llm/gemini-provider.js';
+import { LlmRegistry } from './llm/llm-registry.js';
+import { OpenAiCompatibleProvider } from './llm/openai-compatible-provider.js';
+import { MediaIngestClient } from './media-ingest/media-ingest-client.js';
+import { ChannelMonitor } from './monitor/channel-monitor.js';
+import type { SecretBox } from './settings/secret-box.js';
+import { SettingsStore } from './settings/settings-store.js';
+import { DiscordProvider } from './sources/discord/discord-provider.js';
+import { SourceRegistry } from './sources/source-registry.js';
+import { TelegramProvider } from './sources/telegram/telegram-provider.js';
+import { YouTubeProvider } from './sources/youtube/youtube-provider.js';
+import type { WebDeps } from './web/deps.js';
+
+export interface Container extends WebDeps {
+  queue: AnalysisQueue;
+  monitor: ChannelMonitor;
+}
+
+/** Composition root: the only place that knows concrete implementations. */
+export function createContainer(sql: Sql, box: SecretBox, config: Config): Container {
+  const settings = new SettingsStore(sql, box, {
+    media_ingest_url: config.MEDIA_INGEST_URL,
+    telegram_proxy_url: config.TELEGRAM_PROXY_URL,
+    openai_base_url: 'https://api.openai.com/v1',
+  });
+
+  const channels = new ChannelsRepo(sql);
+  const posts = new PostsRepo(sql);
+  const prompts = new PromptsRepo(sql);
+  const categories = new CategoriesRepo(sql);
+
+  const sources = new SourceRegistry([
+    new TelegramProvider(settings),
+    new YouTubeProvider(settings),
+    new DiscordProvider(settings),
+  ]);
+  const llms = new LlmRegistry([
+    new OpenAiCompatibleProvider(settings, {
+      id: 'openai',
+      label: 'OpenAI',
+      keySetting: 'openai_api_key',
+      baseUrl: { setting: 'openai_base_url' },
+    }),
+    new AnthropicProvider(settings),
+    new GeminiProvider(settings),
+    new OpenAiCompatibleProvider(settings, {
+      id: 'openrouter',
+      label: 'OpenRouter',
+      keySetting: 'openrouter_api_key',
+      baseUrl: 'https://openrouter.ai/api/v1',
+    }),
+  ]);
+
+  const analyzer = new PostAnalyzer({
+    channels,
+    posts,
+    prompts,
+    categories,
+    sources,
+    media: new MediaAnalyzer(new MediaIngestClient(settings), {
+      pollMs: config.MEDIA_JOB_POLL_MS,
+      timeoutMs: config.MEDIA_JOB_TIMEOUT_MS,
+    }),
+    text: new TextAnalyzer(llms),
+  });
+  const queue = new AnalysisQueue(posts, analyzer, { concurrency: config.ANALYSIS_CONCURRENCY });
+  const channelService = new ChannelService(sources, channels, posts);
+  const monitor = new ChannelMonitor(
+    channels,
+    channelService,
+    queue,
+    config.POLL_INTERVAL_SECONDS * 1000,
+  );
+
+  return {
+    channels,
+    posts,
+    prompts,
+    categories,
+    settings,
+    sources,
+    llms,
+    channelService,
+    promptService: new PromptService(prompts, llms),
+    feed: new PostFeed(posts, channels, channelService),
+    queue,
+    monitor,
+  };
+}

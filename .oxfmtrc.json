@@ -1,0 +1,13 @@
+{
+  "printWidth": 100,
+  "singleQuote": true,
+  "proseWrap": "preserve",
+  "ignorePatterns": [
+    "pnpm-lock.yaml",
+    "dist/**",
+    "coverage/**",
+    "public/vendor/**",
+    "test-results/**",
+    "playwright-report/**"
+  ]
+}

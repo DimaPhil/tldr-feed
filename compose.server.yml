@@ -1,0 +1,18 @@
+# lilfeel-ai-mf: reach Media Ingest and the Telegram proxy over their Compose networks.
+services:
+  app:
+    environment:
+      MEDIA_INGEST_URL: ${MEDIA_INGEST_URL:-http://media-ingest-production-api-1:4000}
+      TELEGRAM_PROXY_URL: ${TELEGRAM_PROXY_URL:-http://telegram-proxy:4040}
+    networks:
+      - default
+      - media-ingest
+      - telegram-proxy
+
+networks:
+  media-ingest:
+    external: true
+    name: ${MEDIA_INGEST_NETWORK:-media-ingest-production_default}
+  telegram-proxy:
+    external: true
+    name: ${TELEGRAM_PROXY_NETWORK:-telegram-proxy-api_default}

@@ -1,0 +1,49 @@
+# tldr-feed
+
+Monitors channels (Telegram, YouTube, Discord), stores their posts and analyzes them: media through [Media Ingest](https://github.com/DimaPhil/media-ingester), post text through an LLM called directly. Single user, no auth — keep it on a private network.
+
+## How it works
+
+```mermaid
+flowchart LR
+  S[Source provider<br/>Telegram · YouTube · Discord] -->|fetchPage| C[ChannelService]
+  M[ChannelMonitor<br/>auto-followed channels] --> C
+  C --> DB[(Postgres / Neon)]
+  UI[Web UI<br/>Hono JSX + htmx] --> C
+  UI -->|analyze| Q[AnalysisQueue]
+  M -->|new posts| Q
+  Q --> A[PostAnalyzer]
+  A -->|image · video · audio| MI[Media Ingest]
+  A -->|text + media findings| LLM[OpenAI · Anthropic · Gemini · OpenRouter]
+```
+
+- **Sources** implement `SourceProvider` (`src/sources/source-provider.ts`): `resolve`, `fetchPage(cursor)`, optional `refreshMedia`. A new source is one class registered in `src/container.ts`. Each declares the content types it can produce; prompts are limited to those (YouTube: video only).
+- **Prompts**: one global prompt per content type (Admin) and optional channel overrides (channel → Prompts). Media prompts pick a Media Ingest provider; the text prompt picks an LLM provider and model.
+- **Analysis**: each media item becomes a Media Ingest understanding job; the text prompt then receives the post text plus the media findings. Posts without text use the media analysis as the summary. Every prompt gets the Admin categories appended and must end with a `Categories:` line, which is parsed into tags.
+- **Stored per post**: original text, permalink and links, media links (not files), per-media analysis, summary and categories. Full-text search over text and summary.
+- **Auto-follow** (per channel, off by default) polls every `POLL_INTERVAL_SECONDS` and queues posts published after it was switched on. Without it, analysis is manual per post.
+- **Secrets** (API keys/tokens) are entered in Admin → Integrations and stored AES-GCM-encrypted. The key comes from `APP_SECRET_KEY` or a generated `DATA_DIR/secret.key`; losing it means re-entering secrets.
+
+## Develop
+
+Node 22+, pnpm 11, Docker for the test database.
+
+```sh
+pnpm install
+docker compose -f compose.test.yml -p tldr-test up -d --wait
+DATABASE_URL=postgres://postgres:test-only@127.0.0.1:54331/postgres pnpm dev
+pnpm check       # typecheck, oxlint, oxfmt, unit tests
+pnpm test:e2e    # Playwright against fake upstreams; resets the tldr_test database
+```
+
+Migrations in `migrations/` run on startup. E2E needs `pnpm exec playwright install chromium` once; CI runs it only on pull requests and manual runs.
+
+## Deploy (lilfeel-ai-mf)
+
+```sh
+git pull --ff-only
+# Neon: put DATABASE_URL in .env. Until then the localdb profile runs Postgres in Compose.
+COMPOSE_PROFILES=localdb docker compose -f docker-compose.yml -f compose.server.yml up -d --build
+```
+
+`compose.server.yml` joins the Media Ingest and Telegram proxy Compose networks. The app listens on `127.0.0.1:4002`; `tailscale serve --bg --https=8448 http://127.0.0.1:4002` exposes it on the tailnet, and the `tldr-feed` short name (dotfiles `services.yaml` → `dots hosts --apply`) redirects there. Then fill Admin → Integrations.

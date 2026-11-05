@@ -1,0 +1,62 @@
+import { UserError } from '../../lib/errors.js';
+import { fetchJson } from '../../lib/http.js';
+import type { SettingsReader } from '../../settings/settings-store.js';
+import type { ChannelRef, PostPage, ResolvedChannel, SourceProvider } from '../source-provider.js';
+import { type PlaylistItem, youtubeChannelQuery, youtubePosts } from './youtube-mapper.js';
+
+const API = 'https://www.googleapis.com/youtube/v3';
+
+interface ChannelsResponse {
+  items?: { id: string; snippet: { title: string; customUrl?: string } }[];
+}
+
+interface PlaylistResponse {
+  items: PlaylistItem[];
+  nextPageToken?: string;
+}
+
+/** Channel uploads through the YouTube Data API v3. Videos only: no text prompts. */
+export class YouTubeProvider implements SourceProvider {
+  readonly id = 'youtube';
+  readonly label = 'YouTube';
+  readonly contentTypes = ['video'] as const;
+  readonly inputHint = '@handle or channel URL';
+
+  constructor(
+    private readonly settings: SettingsReader,
+    private readonly api = API,
+  ) {}
+
+  async resolve(input: string): Promise<ResolvedChannel> {
+    const query = youtubeChannelQuery(input);
+    const response = await this.get<ChannelsResponse>('/channels', { part: 'snippet', ...query });
+    const channel = response.items?.[0];
+    if (!channel) throw new UserError('YouTube channel not found');
+    const handle = channel.snippet.customUrl ?? channel.id;
+    return {
+      externalId: channel.id,
+      handle,
+      title: channel.snippet.title,
+      url: handle.startsWith('@')
+        ? `https://www.youtube.com/${handle}`
+        : `https://www.youtube.com/channel/${channel.id}`,
+    };
+  }
+
+  async fetchPage(channel: ChannelRef, cursor: string | null, limit: number): Promise<PostPage> {
+    const params: Record<string, string> = {
+      part: 'snippet,contentDetails,status',
+      // Every channel's uploads playlist id is its channel id with the `UC` prefix replaced by `UU`.
+      playlistId: `UU${channel.externalId.slice(2)}`,
+      maxResults: String(Math.min(limit, 50)),
+    };
+    if (cursor) params.pageToken = cursor;
+    const response = await this.get<PlaylistResponse>('/playlistItems', params);
+    return { posts: youtubePosts(response.items), nextCursor: response.nextPageToken ?? null };
+  }
+
+  private async get<T>(path: string, params: Record<string, string>): Promise<T> {
+    const key = await this.settings.require('youtube_api_key', 'YouTube API key');
+    return fetchJson(`${this.api}${path}?${new URLSearchParams({ ...params, key })}`);
+  }
+}

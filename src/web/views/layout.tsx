@@ -1,0 +1,41 @@
+import type { Child } from 'hono/jsx';
+
+export type Section = 'channels' | 'admin';
+
+interface LayoutProps {
+  title: string;
+  section: Section;
+  children: Child;
+}
+
+export function Layout({ title, section, children }: LayoutProps) {
+  return (
+    <html lang="en">
+      <head>
+        <meta charset="utf-8" />
+        <meta name="viewport" content="width=device-width, initial-scale=1" />
+        <title>{`${title} · tldr-feed`}</title>
+        <link rel="stylesheet" href="/static/app.css" />
+        <script src="/static/vendor/htmx.min.js" defer></script>
+        <script src="/static/app.js" defer></script>
+      </head>
+      <body hx-boost="true">
+        <header class="topbar">
+          <a class="brand" href="/">
+            tldr<span>feed</span>
+          </a>
+          <nav>
+            <a href="/" aria-current={section === 'channels' ? 'page' : undefined}>
+              Channels
+            </a>
+            <a href="/admin" aria-current={section === 'admin' ? 'page' : undefined}>
+              Admin
+            </a>
+          </nav>
+        </header>
+        <main>{children}</main>
+        <div id="toast" role="status" aria-live="polite"></div>
+      </body>
+    </html>
+  );
+}

@@ -1,0 +1,53 @@
+import type { SourceProvider } from '../../../sources/source-provider.js';
+import { Icon, sourceIcon } from './icon.js';
+
+export function AddChannelDialog({ sources }: { sources: SourceProvider[] }) {
+  return (
+    <dialog id="add-channel" class="dialog">
+      <form hx-post="/channels" hx-target="#preview">
+        <header>
+          <h2>Add channel</h2>
+          <button type="button" class="icon-btn" data-close aria-label="Close">
+            <Icon name="x" />
+          </button>
+        </header>
+        <div
+          class="add-fields"
+          hx-get="/channels/preview"
+          hx-trigger="input delay:600ms"
+          hx-include="closest form"
+          hx-target="#preview"
+          hx-sync="this:replace"
+          hx-indicator="#preview-loading"
+        >
+          <div class="segmented" role="radiogroup" aria-label="Source">
+            {sources.map((source, index) => (
+              <label>
+                <input
+                  type="radio"
+                  name="provider"
+                  value={source.id}
+                  checked={index === 0}
+                  data-hint={source.inputHint}
+                />
+                <Icon name={sourceIcon(source.id)} />
+                {source.label}
+              </label>
+            ))}
+          </div>
+          <div class="input-wrap">
+            <input
+              name="input"
+              required
+              autocomplete="off"
+              placeholder={sources[0]?.inputHint}
+              aria-label="Channel"
+            />
+            <span id="preview-loading" class="spinner htmx-indicator"></span>
+          </div>
+        </div>
+        <div id="preview"></div>
+      </form>
+    </dialog>
+  );
+}

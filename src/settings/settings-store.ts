@@ -1,0 +1,76 @@
+import type { Sql } from '../db/client.js';
+import { UserError } from '../lib/errors.js';
+import type { SettingKey } from './definitions.js';
+import type { SecretBox } from './secret-box.js';
+
+export interface SettingsReader {
+  get(key: SettingKey): Promise<string | null>;
+  /** Like `get`, but throws a user-facing error naming the missing setting. */
+  require(key: SettingKey, label: string): Promise<string>;
+}
+
+/**
+ * Admin-managed configuration. Values are encrypted at rest and cached in memory;
+ * environment defaults apply until a value is saved.
+ */
+export class SettingsStore implements SettingsReader {
+  private cache: Map<string, string> | null = null;
+
+  constructor(
+    private readonly sql: Sql,
+    private readonly box: SecretBox,
+    private readonly defaults: Partial<Record<SettingKey, string>> = {},
+  ) {}
+
+  async get(key: SettingKey): Promise<string | null> {
+    return (await this.load()).get(key) ?? this.defaults[key] ?? null;
+  }
+
+  async require(key: SettingKey, label: string): Promise<string> {
+    const value = await this.get(key);
+    if (!value) throw new UserError(`${label} is not configured (Admin → Integrations)`);
+    return value;
+  }
+
+  /** Whether a value is stored (as opposed to an environment default). */
+  async isStored(key: SettingKey): Promise<boolean> {
+    return (await this.load()).has(key);
+  }
+
+  defaultFor(key: SettingKey): string | null {
+    return this.defaults[key] ?? null;
+  }
+
+  async set(key: SettingKey, value: string): Promise<void> {
+    const sealed = this.box.encrypt(value);
+    await this.sql`
+      insert into settings (key, value) values (${key}, ${sealed})
+      on conflict (key) do update set value = excluded.value, updated_at = now()`;
+    this.cache = null;
+  }
+
+  async clear(key: SettingKey): Promise<void> {
+    await this.sql`delete from settings where key = ${key}`;
+    this.cache = null;
+  }
+
+  private async load(): Promise<Map<string, string>> {
+    if (!this.cache) {
+      const rows = await this.sql<
+        { key: string; value: string }[]
+      >`select key, value from settings`;
+      this.cache = new Map(rows.flatMap((row) => this.open(row.key, row.value)));
+    }
+    return this.cache;
+  }
+
+  /** A value sealed with a different key (e.g. a lost key file) reads as unset. */
+  private open(key: string, sealed: string): [string, string][] {
+    try {
+      return [[key, this.box.decrypt(sealed)]];
+    } catch {
+      console.warn(`settings: cannot decrypt "${key}"; re-enter it in Admin`);
+      return [];
+    }
+  }
+}

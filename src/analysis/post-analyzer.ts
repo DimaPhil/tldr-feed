@@ -1,0 +1,143 @@
+import { createHash } from 'node:crypto';
+import type { CategoriesRepo } from '../db/categories-repo.js';
+import type { ChannelsRepo } from '../db/channels-repo.js';
+import type { PostsRepo } from '../db/posts-repo.js';
+import type { PromptsRepo } from '../db/prompts-repo.js';
+import type { ContentType } from '../domain/content-type.js';
+import type { Category, Channel, Post, PostMedia, Prompt } from '../domain/models.js';
+import { UserError, errorMessage } from '../lib/errors.js';
+import type { SourceRegistry } from '../sources/source-registry.js';
+import { categoryInstruction, splitCategories } from './categories.js';
+import type { MediaAnalyzer } from './media-analyzer.js';
+import { effectivePrompts } from './prompt-resolver.js';
+import type { TextAnalyzer } from './text-analyzer.js';
+
+export interface PostAnalyzerDeps {
+  channels: ChannelsRepo;
+  posts: PostsRepo;
+  prompts: PromptsRepo;
+  categories: CategoriesRepo;
+  sources: SourceRegistry;
+  media: MediaAnalyzer;
+  text: TextAnalyzer;
+}
+
+interface Plan {
+  channel: Channel;
+  prompts: Map<ContentType, Prompt>;
+  categories: Category[];
+}
+
+interface MediaOutcome {
+  media: PostMedia;
+  text: string;
+  categories: string[];
+}
+
+/**
+ * Analyzes one post: every media item through Media Ingest, then the post text with the
+ * media findings through a text LLM. Without text, the media analysis is the summary.
+ */
+export class PostAnalyzer {
+  constructor(private readonly deps: PostAnalyzerDeps) {}
+
+  async analyze(post: Post): Promise<void> {
+    const plan = await this.plan(post);
+    const textPrompt = post.text.trim() ? plan.prompts.get('text') : undefined;
+    const media = await this.analyzeMedia(post, plan, !textPrompt);
+    if (textPrompt) {
+      const output = await this.deps.text.analyze(
+        textPrompt,
+        categoryInstruction(plan.categories),
+        textInput(post, media),
+      );
+      const result = splitCategories(output, plan.categories);
+      return this.deps.posts.complete(post.id, result.text, result.categories);
+    }
+    if (media.length === 0) throw new UserError('No prompt configured for this post’s content');
+    await this.deps.posts.complete(post.id, media.map((outcome) => outcome.text).join('\n\n'), [
+      ...new Set(media.flatMap((outcome) => outcome.categories)),
+    ]);
+  }
+
+  private async plan(post: Post): Promise<Plan> {
+    const channel = await this.deps.channels.get(post.channelId);
+    if (!channel) throw new Error(`Channel ${post.channelId} not found`);
+    const provider = this.deps.sources.get(channel.provider);
+    const [globalPrompts, channelPrompts, categories] = await Promise.all([
+      this.deps.prompts.list(null),
+      this.deps.prompts.list(channel.id),
+      this.deps.categories.list(),
+    ]);
+    const prompts = effectivePrompts(globalPrompts, channelPrompts, provider.contentTypes);
+    return { channel, prompts, categories };
+  }
+
+  private async analyzeMedia(post: Post, plan: Plan, categorize: boolean): Promise<MediaOutcome[]> {
+    const targets = post.media.filter((media) => plan.prompts.has(media.contentType));
+    if (targets.length === 0) return [];
+    const fresh = await this.freshSources(post, plan.channel);
+    const instruction = categorize ? categoryInstruction(plan.categories) : '';
+    const outcomes: MediaOutcome[] = [];
+    const failures: string[] = [];
+    for (const media of targets) {
+      const prompt = plan.prompts.get(media.contentType)!;
+      const fullPrompt = [prompt.prompt, instruction].filter(Boolean).join('\n\n');
+      try {
+        const output = await this.deps.media.analyze({
+          source: fresh.get(media.position) ?? media.source,
+          provider: prompt.provider,
+          prompt: fullPrompt,
+          idempotencyKey: mediaJobKey(plan.channel, post, media, prompt.provider, fullPrompt),
+          onJob: (jobId) => this.deps.posts.saveMediaResult(media.id, { jobId }),
+        });
+        const result = splitCategories(output, plan.categories);
+        await this.deps.posts.saveMediaResult(media.id, { analysis: result.text });
+        outcomes.push({ media, ...result });
+      } catch (error) {
+        await this.deps.posts.saveMediaResult(media.id, { error: errorMessage(error) });
+        failures.push(`${media.contentType} #${media.position + 1}: ${errorMessage(error)}`);
+      }
+    }
+    if (failures.length > 0) throw new Error(`Media analysis failed — ${failures.join('; ')}`);
+    return outcomes;
+  }
+
+  private async freshSources(post: Post, channel: Channel) {
+    const provider = this.deps.sources.get(channel.provider);
+    if (!provider.refreshMedia) return new Map();
+    const media = await provider.refreshMedia(channel, post);
+    return new Map(media.map((item, position) => [position, item.source]));
+  }
+}
+
+/**
+ * Stable across databases (source ids, not serial ids) and specific to the request, so Media
+ * Ingest replays a job only for the same media, prompt and analysis run.
+ */
+function mediaJobKey(
+  channel: Channel,
+  post: Post,
+  media: PostMedia,
+  provider: string,
+  prompt: string,
+): string {
+  const request = createHash('sha256')
+    .update(`${channel.provider}\0${channel.externalId}\0${post.externalId}\0${media.source.uri}`)
+    .update(`\0${provider}\0${prompt}`)
+    .digest('base64url')
+    .slice(0, 32);
+  return `tldr-feed:${request}:${post.analysisRun}`;
+}
+
+function textInput(post: Post, media: MediaOutcome[]): string {
+  const parts = [`Post:\n${post.text}`];
+  if (media.length > 0) {
+    const findings = media.map(
+      ({ media: item, text }) =>
+        `[${item.position + 1}] ${item.contentType} (${item.url}):\n${text}`,
+    );
+    parts.push(`Attached media analysis:\n${findings.join('\n\n')}`);
+  }
+  return parts.join('\n\n');
+}

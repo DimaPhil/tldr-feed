@@ -1,0 +1,147 @@
+import type { Post, PostMedia } from '../../../domain/models.js';
+import { Icon } from './icon.js';
+import { TimeAgo } from './time-ago.js';
+
+const PENDING = new Set(['queued', 'running']);
+
+export function PostCard({ post }: { post: Post }) {
+  const polling = PENDING.has(post.status)
+    ? { 'hx-get': `/posts/${post.id}`, 'hx-trigger': 'every 3s', 'hx-swap': 'outerHTML' }
+    : {};
+  return (
+    <article class="post" id={`post-${post.id}`} data-status={post.status} {...polling}>
+      <header class="post-head">
+        <TimeAgo date={post.publishedAt} />
+        <MediaChips media={post.media} />
+        <span class="spacer"></span>
+        <StatusBadge post={post} />
+        <a class="icon-btn" href={post.url} target="_blank" rel="noopener" data-tip="Open original">
+          <Icon name="external" />
+        </a>
+        <AnalyzeButton post={post} />
+      </header>
+      {post.text ? <div class="post-text clamp">{post.text}</div> : null}
+      <Links links={post.links.filter((link) => link !== post.url)} />
+      {post.summary ? <Result post={post} /> : null}
+    </article>
+  );
+}
+
+function AnalyzeButton({ post }: { post: Post }) {
+  const pending = PENDING.has(post.status);
+  const again = post.status === 'done' || post.status === 'failed';
+  return (
+    <button
+      type="button"
+      class="icon-btn accent"
+      data-tip={pending ? 'Analysis in progress' : again ? 'Re-analyze' : 'Analyze'}
+      aria-label={again ? 'Re-analyze' : 'Analyze'}
+      disabled={pending}
+      hx-post={`/posts/${post.id}/analyze`}
+      hx-target={`#post-${post.id}`}
+      hx-swap="outerHTML"
+    >
+      <Icon name={again ? 'refresh' : 'sparkles'} />
+    </button>
+  );
+}
+
+function StatusBadge({ post }: { post: Post }) {
+  if (post.status === 'queued') return <span class="badge">Queued</span>;
+  if (post.status === 'running')
+    return (
+      <span class="badge running">
+        <span class="spinner"></span>Analyzing
+      </span>
+    );
+  if (post.status === 'failed')
+    return (
+      <span class="badge danger" data-tip={post.error ?? 'Failed'}>
+        Failed
+      </span>
+    );
+  return null;
+}
+
+function MediaChips({ media }: { media: PostMedia[] }) {
+  if (media.length === 0) return null;
+  return (
+    <span class="chips">
+      {media.map((item) => (
+        <a
+          class={`chip${item.error ? ' danger' : item.analysis ? ' done' : ''}`}
+          href={item.url}
+          target="_blank"
+          rel="noopener"
+          data-tip={mediaTip(item)}
+        >
+          <Icon name={item.contentType} size={14} />
+        </a>
+      ))}
+    </span>
+  );
+}
+
+function mediaTip(item: PostMedia): string {
+  const label = item.contentType[0]!.toUpperCase() + item.contentType.slice(1);
+  if (item.error) return `${label} · failed: ${item.error}`;
+  return item.analysis ? `${label} · analyzed` : label;
+}
+
+function Links({ links }: { links: string[] }) {
+  if (links.length === 0) return null;
+  return (
+    <div class="links">
+      {links.map((link) => (
+        <a href={link} target="_blank" rel="noopener" data-tip={link}>
+          <Icon name="link" size={12} />
+          {linkLabel(link)}
+        </a>
+      ))}
+    </div>
+  );
+}
+
+const MAX_LINK_LABEL = 32;
+
+function linkLabel(url: string): string {
+  let label = url;
+  try {
+    const parsed = new URL(url);
+    label = parsed.hostname.replace(/^www\./, '') + parsed.pathname.replace(/\/$/, '');
+  } catch {
+    // Keep the raw text.
+  }
+  return label.length > MAX_LINK_LABEL ? `${label.slice(0, MAX_LINK_LABEL - 1)}…` : label;
+}
+
+function Result({ post }: { post: Post }) {
+  const analyzed = post.media.filter((item) => item.analysis);
+  return (
+    <section class="result">
+      {post.categories.length > 0 ? (
+        <div class="tags">
+          {post.categories.map((category) => (
+            <span class="tag">{category}</span>
+          ))}
+        </div>
+      ) : null}
+      <div class="summary">{post.summary}</div>
+      {analyzed.length > 0 ? (
+        <details class="media-analysis">
+          <summary>
+            {analyzed.length === 1 ? 'Media analysis' : `Media analysis (${analyzed.length})`}
+          </summary>
+          {analyzed.map((item) => (
+            <div class="media-item">
+              <a href={item.url} target="_blank" rel="noopener">
+                <Icon name={item.contentType} size={14} />
+              </a>
+              <div>{item.analysis}</div>
+            </div>
+          ))}
+        </details>
+      ) : null}
+    </section>
+  );
+}

@@ -1,0 +1,161 @@
+import { describe, expect, it, vi } from 'vitest';
+import { MediaAnalyzer } from '../../src/analysis/media-analyzer.js';
+import { PostAnalyzer, type PostAnalyzerDeps } from '../../src/analysis/post-analyzer.js';
+import type { Channel, Post, Prompt } from '../../src/domain/models.js';
+import type { MediaIngestClient, MediaJob } from '../../src/media-ingest/media-ingest-client.js';
+import { SourceRegistry } from '../../src/sources/source-registry.js';
+import type { SourceProvider } from '../../src/sources/source-provider.js';
+
+const job = (status: MediaJob['status'], text?: string): MediaJob => ({
+  id: 'job-1',
+  status,
+  result: text ? { text } : null,
+  error: status === 'failed' ? { code: 'x', message: 'boom' } : null,
+});
+
+function fakeClient(...responses: MediaJob[]) {
+  const [first, ...rest] = responses;
+  return {
+    submit: vi.fn(async () => first!),
+    get: vi.fn(async () => rest.shift()!),
+    retry: vi.fn(async () => job('queued')),
+  };
+}
+
+const request = {
+  source: { kind: 'telegram', uri: 'tg://chat/1/2' },
+  provider: 'codex',
+  prompt: 'p',
+  idempotencyKey: 'k',
+};
+
+describe('MediaAnalyzer', () => {
+  const options = { pollMs: 1, timeoutMs: 1000 };
+
+  it('polls until completion', async () => {
+    const client = fakeClient(job('queued'), job('running'), job('completed', 'done'));
+    const analyzer = new MediaAnalyzer(
+      client as unknown as MediaIngestClient,
+      options,
+      async () => {},
+    );
+    await expect(analyzer.analyze(request)).resolves.toBe('done');
+    expect(client.get).toHaveBeenCalledTimes(2);
+  });
+
+  it('retries a failed job replayed by the idempotency key', async () => {
+    const client = fakeClient(job('failed'), job('completed', 'ok'));
+    const analyzer = new MediaAnalyzer(
+      client as unknown as MediaIngestClient,
+      options,
+      async () => {},
+    );
+    await expect(analyzer.analyze(request)).resolves.toBe('ok');
+    expect(client.retry).toHaveBeenCalledWith('job-1');
+  });
+
+  it('surfaces job failures', async () => {
+    const client = fakeClient(job('running'), job('failed'));
+    const analyzer = new MediaAnalyzer(
+      client as unknown as MediaIngestClient,
+      options,
+      async () => {},
+    );
+    await expect(analyzer.analyze(request)).rejects.toThrow(/boom/);
+  });
+});
+
+const prompt = (contentType: Prompt['contentType'], provider: string): Prompt => ({
+  id: 1,
+  channelId: null,
+  contentType,
+  prompt: `${contentType} prompt`,
+  provider,
+  model: contentType === 'text' ? 'm' : null,
+});
+
+describe('PostAnalyzer', () => {
+  const channel = { id: 1, provider: 'fake', externalId: 'c', handle: 'c', url: 'u' } as Channel;
+  const basePost: Post = {
+    id: 5,
+    channelId: 1,
+    externalId: 'e',
+    publishedAt: new Date(),
+    text: '',
+    url: 'u',
+    links: [],
+    status: 'running',
+    summary: null,
+    categories: [],
+    error: null,
+    analysisRun: 2,
+    analyzedAt: null,
+    media: [
+      {
+        id: 9,
+        position: 0,
+        contentType: 'video',
+        url: 'v',
+        source: { kind: 'telegram', uri: 'tg://chat/1/2' },
+        jobId: null,
+        analysis: null,
+        error: null,
+      },
+    ],
+  };
+
+  function setup(prompts: Prompt[]) {
+    const source = { id: 'fake', contentTypes: ['text', 'video'] } as unknown as SourceProvider;
+    const posts = { saveMediaResult: vi.fn(async () => {}), complete: vi.fn(async () => {}) };
+    const media = { analyze: vi.fn(async () => 'Video findings\nCategories: AI') };
+    const text = { analyze: vi.fn(async () => 'Post summary\nCategories: Finance') };
+    const deps = {
+      channels: { get: async () => channel },
+      prompts: { list: async (id: number | null) => (id === null ? prompts : []) },
+      categories: {
+        list: async () => [
+          { id: 1, name: 'AI', description: '' },
+          { id: 2, name: 'Finance', description: '' },
+        ],
+      },
+      sources: new SourceRegistry([source]),
+      posts,
+      media,
+      text,
+    } as unknown as PostAnalyzerDeps;
+    return { analyzer: new PostAnalyzer(deps), posts, media, text };
+  }
+
+  it('uses media analysis as the summary when the post has no text', async () => {
+    const { analyzer, posts, media, text } = setup([
+      prompt('video', 'codex'),
+      prompt('text', 'openai'),
+    ]);
+    await analyzer.analyze(basePost);
+    expect(media.analyze).toHaveBeenCalledWith(
+      expect.objectContaining({
+        provider: 'codex',
+        idempotencyKey: expect.stringMatching(/^tldr-feed:[\w-]{32}:2$/),
+      }),
+    );
+    expect(text.analyze).not.toHaveBeenCalled();
+    expect(posts.saveMediaResult).toHaveBeenCalledWith(9, { analysis: 'Video findings' });
+    expect(posts.complete).toHaveBeenCalledWith(5, 'Video findings', ['AI']);
+  });
+
+  it('feeds media findings into the text prompt when the post has text', async () => {
+    const { analyzer, posts, text } = setup([prompt('video', 'codex'), prompt('text', 'openai')]);
+    await analyzer.analyze({ ...basePost, text: 'Hello' });
+    expect(text.analyze).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: 'openai' }),
+      expect.stringContaining('Categories:'),
+      expect.stringMatching(/Post:\nHello[\s\S]*Video findings/),
+    );
+    expect(posts.complete).toHaveBeenCalledWith(5, 'Post summary', ['Finance']);
+  });
+
+  it('fails when nothing can be analyzed', async () => {
+    const { analyzer } = setup([]);
+    await expect(analyzer.analyze(basePost)).rejects.toThrow(/No prompt configured/);
+  });
+});
