@@ -2,7 +2,7 @@
 services:
   app:
     environment:
-      MEDIA_INGEST_URL: ${MEDIA_INGEST_URL:-http://media-ingest-production-api-1:4000}
+      MEDIA_INGEST_URL: ${MEDIA_INGEST_URL:-http://media-ingester-api-1:4000}
       TELEGRAM_PROXY_URL: ${TELEGRAM_PROXY_URL:-http://telegram-proxy:4040}
     networks:
       - default
@@ -12,7 +12,7 @@ services:
 networks:
   media-ingest:
     external: true
-    name: ${MEDIA_INGEST_NETWORK:-media-ingest-production_default}
+    name: ${MEDIA_INGEST_NETWORK:-media-ingester_default}
   telegram-proxy:
     external: true
     name: ${TELEGRAM_PROXY_NETWORK:-telegram-proxy-api_default}
