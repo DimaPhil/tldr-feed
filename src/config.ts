@@ -1,7 +1,10 @@
 import { z } from 'zod';
 
 const schema = z.object({
+  /** Pooled connection (Neon `-pooler` host) for application traffic. */
   DATABASE_URL: z.string().min(1),
+  /** Direct connection for migrations; PgBouncer transaction mode breaks session state. */
+  DATABASE_URL_UNPOOLED: z.string().min(1).optional(),
   PORT: z.coerce.number().int().positive().default(4002),
   DATA_DIR: z.string().default('.data'),
   APP_SECRET_KEY: z.string().optional(),

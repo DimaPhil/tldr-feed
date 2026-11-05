@@ -36,14 +36,18 @@ pnpm check       # typecheck, oxlint, oxfmt, unit tests
 pnpm test:e2e    # Playwright against fake upstreams; resets the tldr_test database
 ```
 
-Migrations in `migrations/` run on startup. E2E needs `pnpm exec playwright install chromium` once; CI runs it only on pull requests and manual runs.
+Migrations in `migrations/` run on startup over `DATABASE_URL_UNPOOLED` when set. E2E needs `pnpm exec playwright install chromium` once; CI runs it only on pull requests and manual runs.
+
+## Database (Neon)
+
+`neon.ts` declares the Neon project (linked in `.neon`). `neon deploy` provisions it and writes `DATABASE_URL` (pooled, app traffic) and `DATABASE_URL_UNPOOLED` (direct, migrations) to `.env.local`, which Compose loads. The driver is postgres.js over TCP with prepared statements off for the PgBouncer pooler. Idle connections close after 60 s and the analysis queue is woken in-process instead of polling, so the compute can scale to zero between bursts.
 
 ## Deploy (lilfeel-ai-mf)
 
 ```sh
 git pull --ff-only
-# Neon: put DATABASE_URL in .env. Until then the localdb profile runs Postgres in Compose.
-COMPOSE_PROFILES=localdb docker compose -f docker-compose.yml -f compose.server.yml up -d --build
+neon deploy        # once, or after neon.ts changes; refreshes .env.local
+docker compose -f docker-compose.yml -f compose.server.yml up -d --build
 ```
 
 `compose.server.yml` joins the Media Ingest and Telegram proxy Compose networks. The app listens on `127.0.0.1:4002`; `tailscale serve --bg --https=8448 http://127.0.0.1:4002` exposes it on the tailnet, and the `tldr-feed` short name (dotfiles `services.yaml` → `dots hosts --apply`) redirects there. Then fill Admin → Integrations.

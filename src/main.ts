@@ -7,10 +7,8 @@ import { SecretBox, loadSecretKey } from './settings/secret-box.js';
 import { createApp } from './web/app.js';
 
 const config = loadConfig();
+await runMigrations(config.DATABASE_URL_UNPOOLED ?? config.DATABASE_URL);
 const sql = createSql(config.DATABASE_URL);
-
-const applied = await migrate(sql);
-if (applied.length > 0) console.info(`db: applied ${applied.join(', ')}`);
 
 const box = new SecretBox(await loadSecretKey(config.APP_SECRET_KEY, config.DATA_DIR));
 const container = createContainer(sql, box, config);
@@ -21,6 +19,16 @@ container.monitor.start();
 const server = serve({ fetch: createApp(container).fetch, port: config.PORT }, (info) =>
   console.info(`tldr-feed listening on :${info.port}`),
 );
+
+async function runMigrations(url: string) {
+  const direct = createSql(url, { max: 1 });
+  try {
+    const applied = await migrate(direct);
+    if (applied.length > 0) console.info(`db: applied ${applied.join(', ')}`);
+  } finally {
+    await direct.end({ timeout: 5 });
+  }
+}
 
 async function shutdown(signal: string) {
   console.info(`${signal}: shutting down`);

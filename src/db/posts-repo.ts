@@ -38,29 +38,52 @@ export class PostsRepo {
    * album split across pages) gains any media it is missing and a caption if it had none.
    */
   async insertMany(channelId: number, posts: FetchedPost[]): Promise<Post[]> {
+    // Sources list newest first; inserting oldest first makes ids follow publication order, which
+    // breaks ties between posts sharing a timestamp (Telegram dates have 1 s precision).
+    const batch = mergeDuplicates(posts).toReversed();
+    if (batch.length === 0) return [];
+    // Two statements per batch regardless of size: round trips dominate on a remote database.
     const ids = await this.sql.begin(async (tx) => {
-      const inserted: number[] = [];
-      for (const post of posts) {
-        const [row] = await tx<{ id: number; inserted: boolean }[]>`
-          insert into posts (channel_id, external_id, published_at, text, url, links)
-          values (${channelId}, ${post.externalId}, ${post.publishedAt}, ${post.text}, ${post.url},
-                  ${post.links})
-          on conflict (channel_id, external_id) do update set
-            text = case when posts.text = '' then excluded.text else posts.text end
-          returning id, (xmax = 0) as inserted`;
-        if (row!.inserted) inserted.push(row!.id);
-        for (const media of post.media) {
-          await tx`
-            insert into post_media (post_id, position, content_type, url, source_kind, source_uri)
-            select ${row!.id},
-              (select coalesce(max(position) + 1, 0) from post_media where post_id = ${row!.id}),
-              ${media.contentType}, ${media.url}, ${media.source.kind}, ${media.source.uri}
-            where not exists (
-              select 1 from post_media where post_id = ${row!.id} and source_uri = ${media.source.uri}
-            )`;
-        }
+      const rows = batch.map((post) => ({
+        external_id: post.externalId,
+        published_at: post.publishedAt.toISOString(),
+        text: post.text,
+        url: post.url,
+        links: post.links,
+      }));
+      const saved = await tx<{ id: number; externalId: string; inserted: boolean }[]>`
+        insert into posts (channel_id, external_id, published_at, text, url, links)
+        select ${channelId}, p.external_id, p.published_at, p.text, p.url, p.links
+        from jsonb_to_recordset(${tx.json(rows)}) as p(
+          external_id text, published_at timestamptz, text text, url text, links text[])
+        on conflict (channel_id, external_id) do update set
+          text = case when posts.text = '' then excluded.text else posts.text end
+        returning id, external_id, (xmax = 0) as inserted`;
+      const postIds = new Map(saved.map((row) => [row.externalId, row.id]));
+      const media = batch.flatMap((post) =>
+        post.media.map((item, ord) => ({
+          post_id: postIds.get(post.externalId),
+          ord,
+          content_type: item.contentType,
+          url: item.url,
+          source_kind: item.source.kind,
+          source_uri: item.source.uri,
+        })),
+      );
+      if (media.length > 0) {
+        // New media is appended after a post's existing media; known sources are skipped.
+        await tx`
+          insert into post_media (post_id, position, content_type, url, source_kind, source_uri)
+          select m.post_id,
+            coalesce((select max(e.position) + 1 from post_media e where e.post_id = m.post_id), 0)
+              + row_number() over (partition by m.post_id order by m.ord) - 1,
+            m.content_type, m.url, m.source_kind, m.source_uri
+          from jsonb_to_recordset(${tx.json(media)}) as m(
+            post_id int, ord int, content_type text, url text, source_kind text, source_uri text)
+          where not exists (
+            select 1 from post_media e where e.post_id = m.post_id and e.source_uri = m.source_uri)`;
       }
-      return inserted;
+      return saved.filter((row) => row.inserted).map((row) => row.id);
     });
     return this.getMany(ids);
   }
@@ -168,4 +191,20 @@ export class PostsRepo {
 function toPostMedia(row: MediaRow): PostMedia & { postId: number } {
   const { sourceKind, sourceUri, ...rest } = row;
   return { ...rest, source: { kind: sourceKind, uri: sourceUri } };
+}
+
+/** One row per external id (a single upsert cannot touch a row twice); media deduplicated. */
+function mergeDuplicates(posts: FetchedPost[]): FetchedPost[] {
+  const merged = new Map<string, FetchedPost>();
+  for (const post of posts) {
+    const existing = merged.get(post.externalId);
+    if (!existing) {
+      merged.set(post.externalId, { ...post, media: [...post.media] });
+      continue;
+    }
+    if (!existing.text) existing.text = post.text;
+    const known = new Set(existing.media.map((media) => media.source.uri));
+    existing.media.push(...post.media.filter((media) => !known.has(media.source.uri)));
+  }
+  return [...merged.values()];
 }

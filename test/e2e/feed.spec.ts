@@ -162,9 +162,12 @@ test('sync fills bursts larger than one page', async ({ page }) => {
 test('renaming a category retags analyzed posts', async ({ page }) => {
   await page.goto('/admin');
   const name = page.locator('#categories input[name=name]').first();
+  const saved = page.waitForResponse(
+    (r) => r.request().method() === 'POST' && /\/admin\/categories\/\d+$/.test(r.url()),
+  );
   await name.fill('Devices');
   await name.press('Tab');
-  await expect(page.locator('#categories input[name=name]').first()).toHaveValue('Devices');
+  expect((await saved).ok()).toBe(true);
 
   await page.goto('/');
   await page.goto((await page.getByRole('link', { name: /Demo Channel/ }).getAttribute('href'))!);

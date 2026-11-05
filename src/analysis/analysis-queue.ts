@@ -11,6 +11,7 @@ export interface QueueOptions {
   concurrency: number;
   /** A running post whose lease is not renewed for this long is requeued. */
   leaseMs?: number;
+  /** Fallback poll while idle; in-process enqueues wake workers immediately. */
   idleMs?: number;
   sleep?: Sleep;
 }
@@ -24,6 +25,9 @@ const STOP_WAIT_MS = 5000;
 export class AnalysisQueue {
   private running = false;
   private workers: Promise<void>[] = [];
+  private waiters: (() => void)[] = [];
+  /** Set when work arrives while no worker is waiting, so the next wait returns at once. */
+  private pendingWake = false;
   private readonly leaseMs: number;
   private readonly idleMs: number;
   private readonly sleep: Sleep;
@@ -34,7 +38,8 @@ export class AnalysisQueue {
     private readonly options: QueueOptions,
   ) {
     this.leaseMs = options.leaseMs ?? 5 * 60_000;
-    this.idleMs = options.idleMs ?? 1000;
+    // Rare idle polling lets Neon scale the compute to zero between bursts of work.
+    this.idleMs = options.idleMs ?? 60_000;
     this.sleep = options.sleep ?? defaultSleep;
   }
 
@@ -46,11 +51,13 @@ export class AnalysisQueue {
   /** Stops claiming work; in-flight runs are abandoned after a short wait and re-leased later. */
   async stop(): Promise<void> {
     this.running = false;
+    this.wake();
     await Promise.race([Promise.all(this.workers), this.sleep(STOP_WAIT_MS)]);
   }
 
-  enqueue(postId: number): Promise<void> {
-    return this.posts.enqueue(postId);
+  async enqueue(postId: number): Promise<void> {
+    await this.posts.enqueue(postId);
+    this.wake();
   }
 
   /** Processes one queued post; returns false when the queue is empty. */
@@ -80,7 +87,28 @@ export class AnalysisQueue {
         console.error(`analysis: worker error: ${errorMessage(error)}`);
         return false;
       });
-      if (!busy) await this.sleep(this.idleMs);
+      if (!busy) await this.idle();
     }
+  }
+
+  private wake(): void {
+    if (this.waiters.length === 0) this.pendingWake = true;
+    for (const resolve of this.waiters.splice(0)) resolve();
+  }
+
+  /** Waits for an enqueue in this process or the fallback poll interval. */
+  private idle(): Promise<void> {
+    if (this.pendingWake) {
+      this.pendingWake = false;
+      return Promise.resolve();
+    }
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        resolve();
+      };
+      const timer = setTimeout(done, this.idleMs);
+      this.waiters.push(done);
+    });
   }
 }
