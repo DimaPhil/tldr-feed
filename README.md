@@ -23,7 +23,8 @@ flowchart LR
 - **Stored per post**: original text, permalink and links, media links (not files), per-media analysis, summary and categories. Full-text search over text and summary.
 - **Sections** group channels on the channels page, Slack-style: drag channels between sections, drag section headers to reorder, collapse per browser; the channel page has a section menu too. A channel's section is passed to every prompt as a one-line context (`Channel section: AI`).
 - **Avatars** come from the source (`SourceProvider.avatar`: Telegram proxy `/chats/{id}/photo`, YouTube channel thumbnail, Discord server icon), are stored once in `channel_avatars` and served with a versioned URL. Missing ones are retried on startup.
-- **Auto-follow** (per channel, off by default) polls every `POLL_INTERVAL_SECONDS` and queues posts published after it was switched on. Without it, analysis is manual per post.
+- **Auto-follow** (per channel, off by default) keeps the channel current and queues posts published after it was switched on. Without it, analysis is manual per post.
+- **Cheap monitoring.** Every `POLL_INTERVAL_SECONDS` the monitor asks each source for batched newest-item markers (`SourceProvider.latestMarkers`) and fully syncs only channels whose marker changed, or that weren't fully synced for 6 h: YouTube reads the free channel RSS feeds (no API quota; ~15 min lag), Discord reads one channel list per server, Telegram asks the proxy once per 100 channels (`/chats/latest`). Telegram also pushes: following a channel joins it (muted, archived) and the monitor keeps one `/updates/stream` open for all followed channels, syncing exactly the channel that got a post. Manual refresh always syncs.
 - **Secrets** (API keys/tokens) are entered in Admin → Integrations and stored AES-GCM-encrypted. The key comes from `APP_SECRET_KEY` or a generated `DATA_DIR/secret.key`; losing it means re-entering secrets.
 
 ## Develop

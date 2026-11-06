@@ -148,6 +148,13 @@ test('auto-follow analyzes new posts automatically', async ({ page }) => {
     'true',
   );
 
+  // Following joins the channel and opens the push stream; polling is hourly in e2e, so the
+  // new post can only arrive through a push.
+  await expect(async () => {
+    const paths = await upstreamPaths(page);
+    expect(paths).toContain('/tg/chats/-1009000/join');
+    expect(paths).toContain('/tg/updates/stream');
+  }).toPass({ timeout: 10_000 });
   await page.request.post(`${FAKE}/control/telegram/messages`, {
     data: { text: 'Fresh gadget launch' },
   });

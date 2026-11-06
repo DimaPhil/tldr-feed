@@ -37,7 +37,8 @@ export default defineConfig({
         DATA_DIR: mkdtempSync(path.join(tmpdir(), 'tldr-e2e-')),
         TELEGRAM_PROXY_URL: `${fake}/tg`,
         MEDIA_INGEST_URL: `${fake}/mi`,
-        POLL_INTERVAL_SECONDS: '1',
+        // Only the startup tick polls: new posts must arrive through the push stream.
+        POLL_INTERVAL_SECONDS: '3600',
         MEDIA_JOB_POLL_MS: '100',
       },
     },

@@ -52,3 +52,8 @@ export function youtubeChannelQuery(input: string): { forHandle: string } | { id
     throw new UserError('Enter the channel @handle or its /channel/UC… URL');
   return { forHandle: `@${handle}` };
 }
+
+/** Newest video id in a channel's public Atom feed (entries are newest first). */
+export function youtubeFeedLatest(xml: string): string | null {
+  return /<yt:videoId>([\w-]+)<\/yt:videoId>/.exec(xml)?.[1] ?? null;
+}

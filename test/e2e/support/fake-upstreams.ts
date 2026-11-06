@@ -18,6 +18,8 @@ interface Message {
 const messages: Message[] = [];
 const requests: { path: string; body: unknown }[] = [];
 const jobs = new Map<string, { polls: number; prompt: string }>();
+const joined = new Set<string>();
+const streams = new Set<{ chats: Set<string>; res: ServerResponse }>();
 
 function addMessage(text: string | null, video: boolean, date = new Date()): Message {
   const message: Message = {
@@ -56,7 +58,45 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
   return raw ? JSON.parse(raw) : null;
 }
 
-function telegram(url: URL, res: ServerResponse) {
+function push(message: Message) {
+  const event = { chat_id: message.chat_id, message_id: Number(message.id), grouped_id: null };
+  for (const stream of streams)
+    if (stream.chats.has(message.chat_id))
+      stream.res.write(
+        `event: message\ndata: ${JSON.stringify({ ...event, date: message.date })}\n\n`,
+      );
+}
+
+function telegram(url: URL, req: IncomingMessage, res: ServerResponse) {
+  const join = /^\/tg\/chats\/(-?\d+)\/join$/.exec(url.pathname);
+  if (req.method === 'POST' && join) {
+    const already = joined.has(join[1]!);
+    joined.add(join[1]!);
+    return send(res, 200, {
+      data: { chat_id: join[1], already_member: already, muted: true, archived: true },
+      meta: {},
+    });
+  }
+  if (url.pathname === '/tg/chats/latest') {
+    const ids = (url.searchParams.get('chat_ids') ?? '').split(',');
+    const top = (id: string) => (id === CHAT_ID ? Number(messages.at(-1)?.id ?? 0) || null : null);
+    return send(res, 200, {
+      data: ids.map((id) => ({
+        chat_id: id,
+        member: joined.has(id),
+        top_message_id: joined.has(id) ? top(id) : null,
+      })),
+      meta: {},
+    });
+  }
+  if (url.pathname === '/tg/updates/stream') {
+    const stream = { chats: new Set((url.searchParams.get('chat_ids') ?? '').split(',')), res };
+    res.writeHead(200, { 'content-type': 'text/event-stream', 'cache-control': 'no-cache' });
+    res.write('event: ready\ndata: {}\n\n');
+    streams.add(stream);
+    req.on('close', () => streams.delete(stream));
+    return;
+  }
   if (url.pathname === '/tg/resolve' && url.searchParams.get('value') === '@second') {
     return send(res, 200, {
       data: { peer: { id: SECOND_CHAT_ID, display_name: 'Second Channel', username: 'second' } },
@@ -133,10 +173,12 @@ createServer(async (req, res) => {
   if (url.pathname === '/healthz') return send(res, 200, { ok: true });
   if (url.pathname === '/control/telegram/messages') {
     const { text, video } = body as { text: string; video?: boolean };
-    return send(res, 200, addMessage(text, Boolean(video)));
+    const message = addMessage(text, Boolean(video));
+    push(message);
+    return send(res, 200, message);
   }
   if (url.pathname === '/control/requests') return send(res, 200, requests);
-  if (url.pathname.startsWith('/tg/')) return telegram(url, res);
+  if (url.pathname.startsWith('/tg/')) return telegram(url, req, res);
   if (url.pathname.startsWith('/mi/')) return mediaIngest(url, req, body, res);
   if (url.pathname.startsWith('/llm/')) return llm(url, req, body, res);
   send(res, 404, {});

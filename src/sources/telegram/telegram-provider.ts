@@ -1,6 +1,7 @@
 import { CONTENT_TYPES } from '../../domain/content-type.js';
 import { UserError } from '../../lib/errors.js';
-import { type Image, fetchImage, fetchJson, joinUrl } from '../../lib/http.js';
+import { HttpError, type Image, fetchImage, fetchJson, joinUrl } from '../../lib/http.js';
+import { readEventStream } from '../../lib/sse.js';
 import type { SettingsReader } from '../../settings/settings-store.js';
 import type { ChannelRef, PostPage, ResolvedChannel, SourceProvider } from '../source-provider.js';
 import { type TelegramMessage, telegramPosts } from './telegram-mapper.js';
@@ -9,6 +10,15 @@ interface Envelope<T> {
   data: T;
   meta: { next_before_id?: number | null };
 }
+
+interface ChatLatest {
+  chat_id: string;
+  member: boolean;
+  top_message_id: number | null;
+}
+
+/** `chats_latest` answers up to this many chats in one call. */
+const LATEST_BATCH = 100;
 
 interface Peer {
   id: string;
@@ -57,6 +67,59 @@ export class TelegramProvider implements SourceProvider {
       `/chats/${encodeURIComponent(channel.externalId)}/photo`,
     );
     return fetchImage(url, { headers });
+  }
+
+  /** One proxy call per 100 channels; only joined channels report their newest message. */
+  async latestMarkers(channels: ChannelRef[]): Promise<Map<string, string | null>> {
+    const markers = new Map<string, string | null>();
+    const ids = channels.map((channel) => channel.externalId);
+    for (let i = 0; i < ids.length; i += LATEST_BATCH) {
+      const batch = ids.slice(i, i + LATEST_BATCH);
+      const { data } = await this.get<ChatLatest[]>(
+        `/chats/latest?chat_ids=${encodeURIComponent(batch.join(','))}`,
+      );
+      for (const chat of data)
+        markers.set(
+          chat.chat_id,
+          chat.member && chat.top_message_id !== null ? String(chat.top_message_id) : null,
+        );
+    }
+    return markers;
+  }
+
+  /** Joins (muted, archived) so the channel shows up in batched checks and pushes updates. */
+  async subscribe(channel: ChannelRef): Promise<void> {
+    const { url, headers } = await this.request(
+      `/chats/${encodeURIComponent(channel.externalId)}/join`,
+    );
+    await fetchJson(url, { method: 'POST', headers });
+  }
+
+  /** New-message notifications for joined channels, streamed by the proxy. */
+  async watch(
+    channels: ChannelRef[],
+    onPost: (externalId: string, marker: string | null) => void,
+    signal: AbortSignal,
+  ): Promise<void> {
+    const ids = channels.map((channel) => channel.externalId).join(',');
+    const { url, headers } = await this.request(
+      `/updates/stream?chat_ids=${encodeURIComponent(ids)}`,
+    );
+    const response = await fetch(url, {
+      headers: { ...headers, accept: 'text/event-stream' },
+      signal,
+    });
+    if (!response.ok)
+      throw new HttpError(response.status, `${response.status} ${response.statusText}`);
+    await readEventStream(response, ({ event, data }) => {
+      if (event !== 'message') return;
+      const message = JSON.parse(data) as { chat_id?: unknown; message_id?: unknown };
+      if (typeof message.chat_id !== 'string') return;
+      onPost(
+        message.chat_id,
+        typeof message.message_id === 'number' ? String(message.message_id) : null,
+      );
+    });
   }
 
   private async get<T>(path: string): Promise<Envelope<T>> {

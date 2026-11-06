@@ -95,9 +95,10 @@ export class ChannelService {
 
   /**
    * Stores posts published since the last check, paging back until it reaches a stored
-   * post so bursts and downtime leave no gaps. Returns the new posts.
+   * post so bursts and downtime leave no gaps. Returns the new posts. `marker` is the
+   * source's newest-item marker seen before syncing; it is stored once the sync succeeds.
    */
-  async syncLatest(channel: Channel): Promise<Post[]> {
+  async syncLatest(channel: Channel, marker: string | null = null): Promise<Post[]> {
     const provider = this.sources.get(channel.provider);
     const fresh: Post[] = [];
     try {
@@ -109,7 +110,7 @@ export class ChannelService {
         if (inserted.length < page.posts.length || !page.nextCursor) break;
         cursor = page.nextCursor;
       }
-      await this.channels.markChecked(channel.id, null);
+      await this.channels.markSynced(channel.id, marker);
       return fresh;
     } catch (error) {
       await this.channels.markChecked(channel.id, errorMessage(error));

@@ -95,6 +95,8 @@ export function channelsRoutes(deps: WebDeps): Hono {
   app.post('/channels/:id/follow', async (c) => {
     const { enabled } = await formFields(c);
     const channel = found(await deps.channels.setAutoFollow(intParam(c, 'id'), enabled === 'true'));
+    // Joining and restarting pushes runs in the background; failures only log.
+    void deps.monitor.followChanged(channel).catch(() => {});
     return c.html(<FollowToggle channel={channel} />);
   });
 

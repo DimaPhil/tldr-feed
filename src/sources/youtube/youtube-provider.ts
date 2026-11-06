@@ -2,9 +2,17 @@ import { UserError } from '../../lib/errors.js';
 import { type Image, fetchImage, fetchJson } from '../../lib/http.js';
 import type { SettingsReader } from '../../settings/settings-store.js';
 import type { ChannelRef, PostPage, ResolvedChannel, SourceProvider } from '../source-provider.js';
-import { type PlaylistItem, youtubeChannelQuery, youtubePosts } from './youtube-mapper.js';
+import {
+  type PlaylistItem,
+  youtubeChannelQuery,
+  youtubeFeedLatest,
+  youtubePosts,
+} from './youtube-mapper.js';
 
 const API = 'https://www.googleapis.com/youtube/v3';
+/** Public per-channel Atom feed: no API key, no quota, cached by YouTube for ~15 minutes. */
+const FEEDS = 'https://www.youtube.com/feeds/videos.xml';
+const FEED_CONCURRENCY = 4;
 
 interface ChannelsResponse {
   items?: {
@@ -28,6 +36,7 @@ export class YouTubeProvider implements SourceProvider {
   constructor(
     private readonly settings: SettingsReader,
     private readonly api = API,
+    private readonly feeds = FEEDS,
   ) {}
 
   async resolve(input: string): Promise<ResolvedChannel> {
@@ -67,6 +76,23 @@ export class YouTubeProvider implements SourceProvider {
     });
     const url = response.items?.[0]?.snippet.thumbnails?.default?.url;
     return url ? fetchImage(url) : null;
+  }
+
+  /** Newest video per channel from the free RSS feeds; the Data API is only used on change. */
+  async latestMarkers(channels: ChannelRef[]): Promise<Map<string, string | null>> {
+    const markers = new Map<string, string | null>();
+    const queue = [...channels];
+    const worker = async () => {
+      for (let channel = queue.shift(); channel; channel = queue.shift()) {
+        const url = `${this.feeds}?channel_id=${encodeURIComponent(channel.externalId)}`;
+        const marker = await fetch(url, { signal: AbortSignal.timeout(15_000) })
+          .then(async (response) => (response.ok ? youtubeFeedLatest(await response.text()) : null))
+          .catch(() => null);
+        markers.set(channel.externalId, marker);
+      }
+    };
+    await Promise.all(Array.from({ length: FEED_CONCURRENCY }, worker));
+    return markers;
   }
 
   private async get<T>(path: string, params: Record<string, string>): Promise<T> {

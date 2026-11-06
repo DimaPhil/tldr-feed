@@ -24,5 +24,5 @@ export interface WebDeps {
   promptService: PromptService;
   feed: PostFeed;
   queue: Enqueuer;
-  monitor: Pick<ChannelMonitor, 'check'>;
+  monitor: Pick<ChannelMonitor, 'check' | 'followChanged'>;
 }

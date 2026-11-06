@@ -36,4 +36,22 @@ export interface SourceProvider {
   refreshMedia?(channel: ChannelRef, post: Post): Promise<FetchedMedia[]>;
   /** Small channel picture; `null` when the channel has none. */
   avatar?(channel: ChannelRef): Promise<Image | null>;
+  /**
+   * Cheap, batched change detection: a marker of each channel's newest item, keyed by
+   * `externalId`. Equal markers mean nothing new; a missing or `null` entry means "unknown,
+   * sync it". Must cost far less than `fetchPage` per channel.
+   */
+  latestMarkers?(channels: ChannelRef[]): Promise<Map<string, string | null>>;
+  /** Prepares a followed channel for cheap checks and push (Telegram: join it). */
+  subscribe?(channel: ChannelRef): Promise<void>;
+  /**
+   * Push: calls `onPost(externalId, marker)` whenever one of `channels` gets a new item;
+   * `marker` matches what `latestMarkers` would now report. Resolves or rejects when the
+   * connection ends; the caller reconnects. Stops when `signal` aborts.
+   */
+  watch?(
+    channels: ChannelRef[],
+    onPost: (externalId: string, marker: string | null) => void,
+    signal: AbortSignal,
+  ): Promise<void>;
 }

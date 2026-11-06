@@ -96,6 +96,21 @@ export class ChannelsRepo {
     await this.sql`update channels set last_checked_at = now(), last_error = ${error} where id = ${id}`;
   }
 
+  /** A full sync succeeded; a `null` marker keeps the previous one. */
+  async markSynced(id: number, marker: string | null): Promise<void> {
+    await this.sql`
+      update channels set last_checked_at = now(), last_error = null, synced_at = now(),
+        latest_marker = coalesce(${marker}, latest_marker)
+      where id = ${id}`;
+  }
+
+  /** Cheap checks found nothing new for these channels. */
+  async markCheckedMany(ids: number[]): Promise<void> {
+    if (ids.length === 0) return;
+    await this.sql`
+      update channels set last_checked_at = now(), last_error = null where id = any(${ids})`;
+  }
+
   async delete(id: number): Promise<void> {
     await this.sql`delete from channels where id = ${id}`;
   }

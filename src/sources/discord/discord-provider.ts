@@ -17,6 +17,12 @@ interface DiscordChannel {
   id: string;
   name?: string;
   guild_id?: string;
+  last_message_id?: string | null;
+}
+
+/** Server id from a stored link: discord.com/channels/<guild>/<channel>. */
+function guildOf(channel: ChannelRef): string | null {
+  return /\/channels\/(\d+)\//.exec(channel.url)?.[1] ?? null;
 }
 
 /** Text channels readable by a bot token. */
@@ -66,13 +72,27 @@ export class DiscordProvider implements SourceProvider {
 
   /** Channels have no picture of their own; the server icon identifies them. */
   async avatar(channel: ChannelRef): Promise<Image | null> {
-    // The stored link already carries the server id: discord.com/channels/<guild>/<channel>.
-    const guildId = /\/channels\/(\d+)\//.exec(channel.url)?.[1];
+    const guildId = guildOf(channel);
     if (!guildId) return null;
     const guild = await this.get<{ icon: string | null }>(`/guilds/${guildId}`);
     return guild.icon
       ? fetchImage(`https://cdn.discordapp.com/icons/${guildId}/${guild.icon}.png?size=64`)
       : null;
+  }
+
+  /** One call per server: its channel list carries every channel's newest message id. */
+  async latestMarkers(channels: ChannelRef[]): Promise<Map<string, string | null>> {
+    const markers = new Map<string, string | null>();
+    const byGuild = Map.groupBy(channels, (channel) => guildOf(channel));
+    for (const [guildId, members] of byGuild) {
+      if (!guildId) continue;
+      const listed = await this.get<DiscordChannel[]>(`/guilds/${guildId}/channels`).catch(
+        () => [],
+      );
+      const latest = new Map(listed.map((channel) => [channel.id, channel.last_message_id]));
+      for (const { externalId } of members) markers.set(externalId, latest.get(externalId) ?? null);
+    }
+    return markers;
   }
 
   private async get<T>(path: string): Promise<T> {

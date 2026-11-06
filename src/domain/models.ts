@@ -14,6 +14,9 @@ export interface Channel {
   historyExhausted: boolean;
   lastCheckedAt: Date | null;
   lastError: string | null;
+  /** Source's newest-item marker at the last full sync (see `SourceProvider.latestMarkers`). */
+  latestMarker: string | null;
+  syncedAt: Date | null;
   avatarUpdatedAt: Date | null;
   createdAt: Date;
 }

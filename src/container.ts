@@ -85,12 +85,9 @@ export function createContainer(sql: Sql, box: SecretBox, config: Config): Conta
   const queue = new AnalysisQueue(posts, analyzer, { concurrency: config.ANALYSIS_CONCURRENCY });
   const avatars = new AvatarService(sources, channels);
   const channelService = new ChannelService(sources, channels, posts, avatars);
-  const monitor = new ChannelMonitor(
-    channels,
-    channelService,
-    queue,
-    config.POLL_INTERVAL_SECONDS * 1000,
-  );
+  const monitor = new ChannelMonitor(channels, sources, channelService, queue, {
+    intervalMs: config.POLL_INTERVAL_SECONDS * 1000,
+  });
 
   return {
     channels,
