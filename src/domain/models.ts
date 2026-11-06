@@ -31,6 +31,8 @@ export interface FetchedMedia {
   contentType: MediaContentType;
   /** Human-facing link to the media. */
   url: string;
+  /** Directly loadable preview image, when the source offers one. */
+  thumbnailUrl?: string | null;
   source: MediaSource;
 }
 

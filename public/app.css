@@ -496,6 +496,21 @@ a:focus-visible {
   color: var(--muted);
   font-size: 13px;
 }
+.post-body.with-thumb {
+  display: grid;
+  grid-template-columns: 200px minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+.thumb img {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  object-fit: cover;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
 .post-text {
   white-space: pre-wrap;
   overflow-wrap: anywhere;
@@ -876,6 +891,9 @@ a:focus-visible {
   .handle,
   .stats {
     display: none;
+  }
+  .post-body.with-thumb {
+    grid-template-columns: minmax(0, 1fr);
   }
   .row input.name,
   .setting-label {

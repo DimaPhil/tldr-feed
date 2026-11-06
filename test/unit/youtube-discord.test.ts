@@ -47,6 +47,7 @@ describe('youtube', () => {
           {
             contentType: 'video',
             url: 'https://www.youtube.com/watch?v=abc',
+            thumbnailUrl: 'https://i.ytimg.com/vi/abc/mqdefault.jpg',
             source: { kind: 'youtube', uri: 'https://www.youtube.com/watch?v=abc' },
           },
         ],

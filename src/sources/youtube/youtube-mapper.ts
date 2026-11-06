@@ -14,15 +14,24 @@ export function youtubePosts(items: PlaylistItem[]): FetchedPost[] {
   return items
     .filter((item) => !UNAVAILABLE.has(item.status?.privacyStatus ?? 'public'))
     .map((item) => {
-      const url = `https://www.youtube.com/watch?v=${item.contentDetails.videoId}`;
+      const { videoId } = item.contentDetails;
+      const url = `https://www.youtube.com/watch?v=${videoId}`;
       const { title, description } = item.snippet;
       return {
-        externalId: item.contentDetails.videoId,
+        externalId: videoId,
         publishedAt: new Date(item.contentDetails.videoPublishedAt ?? item.snippet.publishedAt),
         text: [title, description].filter(Boolean).join('\n\n'),
         url,
         links: uniqueStrings(extractUrls(description)),
-        media: [{ contentType: 'video', url, source: { kind: 'youtube', uri: url } }],
+        media: [
+          {
+            contentType: 'video',
+            url,
+            // Stable public URL; mqdefault (320×180) exists for every video.
+            thumbnailUrl: `https://i.ytimg.com/vi/${videoId}/mqdefault.jpg`,
+            source: { kind: 'youtube', uri: url },
+          },
+        ],
       };
     });
 }

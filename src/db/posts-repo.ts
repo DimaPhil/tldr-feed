@@ -10,6 +10,7 @@ interface MediaRow {
   position: number;
   contentType: MediaContentType;
   url: string;
+  thumbnailUrl: string | null;
   sourceKind: string;
   sourceUri: string;
   jobId: string | null;
@@ -66,6 +67,7 @@ export class PostsRepo {
           ord,
           content_type: item.contentType,
           url: item.url,
+          thumbnail_url: item.thumbnailUrl ?? null,
           source_kind: item.source.kind,
           source_uri: item.source.uri,
         })),
@@ -73,13 +75,15 @@ export class PostsRepo {
       if (media.length > 0) {
         // New media is appended after a post's existing media; known sources are skipped.
         await tx`
-          insert into post_media (post_id, position, content_type, url, source_kind, source_uri)
+          insert into post_media (
+            post_id, position, content_type, url, thumbnail_url, source_kind, source_uri)
           select m.post_id,
             coalesce((select max(e.position) + 1 from post_media e where e.post_id = m.post_id), 0)
               + row_number() over (partition by m.post_id order by m.ord) - 1,
-            m.content_type, m.url, m.source_kind, m.source_uri
+            m.content_type, m.url, m.thumbnail_url, m.source_kind, m.source_uri
           from jsonb_to_recordset(${tx.json(media)}) as m(
-            post_id int, ord int, content_type text, url text, source_kind text, source_uri text)
+            post_id int, ord int, content_type text, url text, thumbnail_url text,
+            source_kind text, source_uri text)
           where not exists (
             select 1 from post_media e where e.post_id = m.post_id and e.source_uri = m.source_uri)`;
       }

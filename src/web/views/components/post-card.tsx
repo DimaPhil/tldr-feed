@@ -8,6 +8,7 @@ export function PostCard({ post }: { post: Post }) {
   const polling = PENDING.has(post.status)
     ? { 'hx-get': `/posts/${post.id}`, 'hx-trigger': 'every 3s', 'hx-swap': 'outerHTML' }
     : {};
+  const thumbnail = post.media.find((item) => item.thumbnailUrl);
   return (
     <article class="post" id={`post-${post.id}`} data-status={post.status} {...polling}>
       <header class="post-head">
@@ -20,8 +21,17 @@ export function PostCard({ post }: { post: Post }) {
         </a>
         <AnalyzeButton post={post} />
       </header>
-      {post.text ? <div class="post-text clamp">{post.text}</div> : null}
-      <Links links={post.links.filter((link) => link !== post.url)} />
+      <div class={thumbnail ? 'post-body with-thumb' : 'post-body'}>
+        {thumbnail ? (
+          <a class="thumb" href={thumbnail.url} target="_blank" rel="noopener">
+            <img src={thumbnail.thumbnailUrl!} alt="" loading="lazy" />
+          </a>
+        ) : null}
+        <div>
+          {post.text ? <div class="post-text clamp">{post.text}</div> : null}
+          <Links links={post.links.filter((link) => link !== post.url)} />
+        </div>
+      </div>
       {post.summary ? <Result post={post} /> : null}
     </article>
   );
