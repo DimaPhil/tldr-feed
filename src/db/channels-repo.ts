@@ -9,6 +9,7 @@ export interface NewChannel {
   title: string;
   url: string;
   historyCursor: string | null;
+  sectionId: number | null;
 }
 
 export type ChannelWithStats = Channel & ChannelStats;
@@ -41,9 +42,11 @@ export class ChannelsRepo {
 
   async create(channel: NewChannel): Promise<Channel> {
     const [row] = await this.sql<Channel[]>`
-      insert into channels (provider, external_id, handle, title, url, history_cursor, history_exhausted)
+      insert into channels (
+        provider, external_id, handle, title, url, history_cursor, history_exhausted, section_id)
       values (${channel.provider}, ${channel.externalId}, ${channel.handle}, ${channel.title},
-              ${channel.url}, ${channel.historyCursor}, ${channel.historyCursor === null})
+              ${channel.url}, ${channel.historyCursor}, ${channel.historyCursor === null},
+              ${channel.sectionId})
       returning *`;
     return row!;
   }

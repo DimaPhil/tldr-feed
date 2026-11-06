@@ -1,7 +1,9 @@
+import type { Section } from '../../../domain/models.js';
 import type { SourceProvider } from '../../../sources/source-provider.js';
 import { Icon, sourceIcon } from './icon.js';
 
-export function AddChannelDialog({ sources }: { sources: SourceProvider[] }) {
+export function AddChannelDialog(props: { sources: SourceProvider[]; sections: Section[] }) {
+  const { sources, sections } = props;
   return (
     <dialog id="add-channel" class="dialog">
       <form hx-post="/channels" hx-target="#preview">
@@ -46,6 +48,15 @@ export function AddChannelDialog({ sources }: { sources: SourceProvider[] }) {
             <span id="preview-loading" class="spinner htmx-indicator"></span>
           </div>
         </div>
+        {/* Outside the preview trigger: choosing a section must not refetch the preview. */}
+        {sections.length > 0 ? (
+          <select name="sectionId" aria-label="Section" class="add-section">
+            <option value="">No section</option>
+            {sections.map((section) => (
+              <option value={String(section.id)}>{section.name}</option>
+            ))}
+          </select>
+        ) : null}
         <div id="preview"></div>
       </form>
     </dialog>

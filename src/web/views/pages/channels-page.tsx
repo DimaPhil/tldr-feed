@@ -35,7 +35,7 @@ export function ChannelsPage({ channels, sections, sources }: Props) {
       </div>
       <ChannelGroups sections={sections} channels={channels} sources={sources} />
       <NewSectionDialog />
-      <AddChannelDialog sources={sources} />
+      <AddChannelDialog sources={sources} sections={sections} />
     </Layout>
   );
 }

@@ -36,9 +36,10 @@ export function channelsRoutes(deps: WebDeps): Hono {
   });
 
   app.post('/channels', async (c) => {
-    const { provider = '', input = '' } = await formFields(c);
+    const { provider = '', input = '', sectionId = '' } = await formFields(c);
+    const section = sectionId ? found(await deps.sections.get(Number(sectionId) || 0)) : null;
     try {
-      const channel = await deps.channelService.add(provider, input);
+      const channel = await deps.channelService.add(provider, input, section?.id ?? null);
       c.header('HX-Redirect', `/channels/${channel.id}`);
       return c.body(null, 204);
     } catch (error) {

@@ -928,6 +928,10 @@ details.menu {
   cursor: default;
 }
 
+.add-section {
+  width: 100%;
+  margin-top: 10px;
+}
 .add-fields {
   display: flex;
   flex-direction: column;

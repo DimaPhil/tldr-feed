@@ -39,8 +39,11 @@ export class ChannelService {
     return { provider: provider.id, channel, posts: page.posts, existing };
   }
 
-  /** Creates the channel with its latest posts; returns the existing one if already added. */
-  async add(providerId: string, input: string): Promise<Channel> {
+  /**
+   * Creates the channel with its latest posts, optionally in a section; returns the existing
+   * one (unchanged) if already added.
+   */
+  async add(providerId: string, input: string, sectionId: number | null = null): Promise<Channel> {
     const provider = this.sources.get(providerId);
     const resolved = await provider.resolve(input);
     const existing = await this.channels.findByExternalId(provider.id, resolved.externalId);
@@ -50,6 +53,7 @@ export class ChannelService {
       provider: provider.id,
       ...resolved,
       historyCursor: page.nextCursor,
+      sectionId,
     });
     await Promise.all([
       this.posts.insertMany(channel.id, page.posts),

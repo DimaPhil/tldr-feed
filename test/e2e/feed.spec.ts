@@ -217,6 +217,17 @@ test('channels are grouped into Slack-style sections', async ({ page }) => {
   await group('Later').getByRole('button', { name: 'Delete section' }).click();
   await expect(names).toHaveText(['Gadget news', 'Channels']);
 
+  // A channel can be filed into a section when it is added.
+  await page.getByRole('button', { name: 'Add' }).click();
+  await page.locator('#add-channel').getByLabel('Section').selectOption('Gadget news');
+  await page.locator('#add-channel').getByLabel('Channel', { exact: true }).fill('@second');
+  await page.locator('.preview').getByRole('button', { name: 'Add' }).click();
+  await expect(page.locator('h1')).toContainText('Second Channel');
+  await expect(page.locator('#section-picker summary')).toHaveText('Gadget news');
+  page.once('dialog', (dialog) => void dialog.accept());
+  await page.getByRole('button', { name: 'Delete channel' }).click();
+  await expect(page).toHaveURL(/\/$/);
+
   // The section is analysis context and can be changed from the channel page.
   await page.goto((await page.getByRole('link', { name: /Demo Channel/ }).getAttribute('href'))!);
   const picker = page.locator('#section-picker');

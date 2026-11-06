@@ -4,6 +4,7 @@ import { createServer, type IncomingMessage, type ServerResponse } from 'node:ht
 
 const PORT = Number(process.env.FAKE_PORT ?? 4599);
 const CHAT_ID = '-1009000';
+const SECOND_CHAT_ID = '-1009001';
 
 interface Message {
   id: string;
@@ -56,6 +57,15 @@ async function readBody(req: IncomingMessage): Promise<unknown> {
 }
 
 function telegram(url: URL, res: ServerResponse) {
+  if (url.pathname === '/tg/resolve' && url.searchParams.get('value') === '@second') {
+    return send(res, 200, {
+      data: { peer: { id: SECOND_CHAT_ID, display_name: 'Second Channel', username: 'second' } },
+      meta: {},
+    });
+  }
+  if (url.pathname === `/tg/chats/${SECOND_CHAT_ID}/messages`) {
+    return send(res, 200, { data: [], meta: { next_before_id: null } });
+  }
   if (url.pathname === '/tg/resolve') {
     if (url.searchParams.get('value') !== '@demo') return send(res, 404, { detail: 'Not found' });
     return send(res, 200, {
