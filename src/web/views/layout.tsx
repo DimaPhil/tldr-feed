@@ -16,6 +16,9 @@ export function Layout({ title, section, children }: LayoutProps) {
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <title>{`${title} · tldr-feed`}</title>
+        <link rel="icon" href={assetUrl('/static/favicon.ico')} sizes="32x32" />
+        <link rel="icon" href={assetUrl('/static/favicon.svg')} type="image/svg+xml" />
+        <link rel="apple-touch-icon" href={assetUrl('/static/apple-touch-icon.png')} />
         <link rel="stylesheet" href={assetUrl('/static/app.css')} />
         <script src={assetUrl('/static/vendor/htmx.min.js')} defer></script>
         <script src={assetUrl('/static/app.js')} defer></script>

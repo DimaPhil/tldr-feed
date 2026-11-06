@@ -253,6 +253,19 @@ test('channels are grouped into Slack-style sections', async ({ page }) => {
   await expect(page.locator('#section-picker summary')).toHaveText('No section');
 });
 
+test('favicons are served', async ({ page }) => {
+  await page.goto('/');
+  const hrefs = await page
+    .locator('link[rel~=icon]')
+    .evaluateAll((links) => links.map((link) => (link as HTMLLinkElement).href));
+  expect(hrefs).toHaveLength(2);
+  for (const href of [...hrefs, '/favicon.ico']) {
+    const response = await page.request.get(href);
+    expect(response.ok()).toBe(true);
+    expect(response.headers()['content-type']).toMatch(/^image\//);
+  }
+});
+
 test('cross-site writes are rejected', async ({ page }) => {
   const response = await page.request.post('/admin/settings/openai_base_url', {
     form: { value: 'https://evil.example' },

@@ -21,6 +21,14 @@ export function createApp(deps: WebDeps): Hono {
 
   app.use(csrfGuard());
   app.get('/healthz', (c) => c.json({ ok: true }));
+  // Browsers and feed readers probe the root path regardless of <link rel="icon">.
+  app.get(
+    '/favicon.ico',
+    serveStatic({
+      path: path.relative(process.cwd(), path.join(PUBLIC_DIR, 'favicon.ico')),
+      onFound,
+    }),
+  );
   app.get(
     '/static/vendor/htmx.min.js',
     serveStatic({ path: path.relative(process.cwd(), HTMX_FILE), onFound }),

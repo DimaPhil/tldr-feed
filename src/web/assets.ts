@@ -7,12 +7,11 @@ export const PUBLIC_DIR = path.resolve(import.meta.dirname, '../../public');
 export const HTMX_FILE = createRequire(import.meta.url).resolve('htmx.org/dist/htmx.min.js');
 
 /** Content hash of the shipped assets, so every deploy gets fresh URLs and caches can be long. */
-const VERSION = createHash('sha256')
-  .update(readFileSync(path.join(PUBLIC_DIR, 'app.css')))
-  .update(readFileSync(path.join(PUBLIC_DIR, 'app.js')))
-  .update(readFileSync(HTMX_FILE))
-  .digest('base64url')
-  .slice(0, 10);
+const VERSIONED = ['app.css', 'app.js', 'favicon.ico', 'favicon.svg', 'apple-touch-icon.png'];
+const hash = createHash('sha256');
+for (const file of [...VERSIONED.map((name) => path.join(PUBLIC_DIR, name)), HTMX_FILE])
+  hash.update(readFileSync(file));
+const VERSION = hash.digest('base64url').slice(0, 10);
 
 export function assetUrl(urlPath: string): string {
   return `${urlPath}?v=${VERSION}`;
