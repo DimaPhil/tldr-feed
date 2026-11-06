@@ -28,9 +28,10 @@ export class PostFeed {
     const filtered = Boolean(filter.query || filter.category);
     let rows = await this.posts.page(channel.id, FEED_PAGE_SIZE + 1, before, filter);
     let current = channel;
-    // Storage ran out: pull a few older pages from the source (unfiltered views only).
+    // Storage cannot fill the page: pull a few older pages from the source (unfiltered views
+    // only). A full page is served from storage alone; the next "Load more" fetches if needed.
     let attempts = filtered ? 0 : MAX_HISTORY_FETCHES;
-    while (attempts-- > 0 && rows.length <= FEED_PAGE_SIZE && !current.historyExhausted) {
+    while (attempts-- > 0 && rows.length < FEED_PAGE_SIZE && !current.historyExhausted) {
       // A failing source still shows stored posts; the error lands on the channel status.
       if (!(await this.service.loadHistory(current))) break;
       current = (await this.channels.get(channel.id)) ?? current;

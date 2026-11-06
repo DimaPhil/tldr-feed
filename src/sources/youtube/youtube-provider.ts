@@ -36,6 +36,7 @@ export class YouTubeProvider implements SourceProvider {
     const channel = response.items?.[0];
     if (!channel) throw new UserError('YouTube channel not found');
     const handle = channel.snippet.customUrl ?? channel.id;
+    const avatarUrl = channel.snippet.thumbnails?.default?.url;
     return {
       externalId: channel.id,
       handle,
@@ -43,6 +44,7 @@ export class YouTubeProvider implements SourceProvider {
       url: handle.startsWith('@')
         ? `https://www.youtube.com/${handle}`
         : `https://www.youtube.com/channel/${channel.id}`,
+      ...(avatarUrl ? { avatarUrl } : {}),
     };
   }
 

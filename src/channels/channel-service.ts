@@ -2,11 +2,15 @@ import type { ChannelsRepo } from '../db/channels-repo.js';
 import type { PostsRepo } from '../db/posts-repo.js';
 import type { Channel, FetchedPost, Post } from '../domain/models.js';
 import { UserError, errorMessage } from '../lib/errors.js';
-import type { ResolvedChannel } from '../sources/source-provider.js';
+import type { PostPage, ResolvedChannel } from '../sources/source-provider.js';
 import type { SourceRegistry } from '../sources/source-registry.js';
 import type { AvatarService } from './avatar-service.js';
 
 export const PREVIEW_SIZE = 10;
+/** Posts fetched when previewing/adding: a full feed page, so the first view needs no source call. */
+const INITIAL_SIZE = 20;
+/** How long a preview's source data is reused by the Add that usually follows it. */
+const PREVIEW_TTL_MS = 10 * 60_000;
 const SYNC_SIZE = 20;
 /** Upper bound of pages read per sync when many posts arrived since the last one. */
 const MAX_SYNC_PAGES = 5;
@@ -19,13 +23,23 @@ export interface ChannelPreview {
   existing: Channel | null;
 }
 
+interface Fetched {
+  channel: ResolvedChannel;
+  page: PostPage;
+  at: number;
+}
+
 /** Adds channels and moves posts from sources into storage. */
 export class ChannelService {
+  /** Source data of recent previews, keyed by provider and input; Add consumes it. */
+  private readonly previews = new Map<string, Fetched>();
+
   constructor(
     private readonly sources: SourceRegistry,
     private readonly channels: ChannelsRepo,
     private readonly posts: PostsRepo,
     private readonly avatars: AvatarService,
+    private readonly now: () => number = Date.now,
   ) {}
 
   async preview(providerId: string, input: string): Promise<ChannelPreview> {
@@ -33,33 +47,50 @@ export class ChannelService {
     const provider = this.sources.get(providerId);
     const channel = await provider.resolve(input);
     const [page, existing] = await Promise.all([
-      provider.fetchPage(channel, null, PREVIEW_SIZE),
+      provider.fetchPage(channel, null, INITIAL_SIZE),
       this.channels.findByExternalId(provider.id, channel.externalId),
     ]);
-    return { provider: provider.id, channel, posts: page.posts, existing };
+    this.remember(previewKey(provider.id, input), { channel, page, at: this.now() });
+    return {
+      provider: provider.id,
+      channel,
+      posts: page.posts.slice(0, PREVIEW_SIZE),
+      existing,
+    };
   }
 
   /**
    * Creates the channel with its latest posts, optionally in a section; returns the existing
-   * one (unchanged) if already added.
+   * one (unchanged) if already added. Reuses the preview's source data when it is fresh.
    */
   async add(providerId: string, input: string, sectionId: number | null = null): Promise<Channel> {
     const provider = this.sources.get(providerId);
-    const resolved = await provider.resolve(input);
+    const key = previewKey(provider.id, input);
+    const cached = this.previews.get(key);
+    this.previews.delete(key);
+    const fresh = cached && this.now() - cached.at < PREVIEW_TTL_MS ? cached : null;
+    const resolved = fresh?.channel ?? (await provider.resolve(input));
     const existing = await this.channels.findByExternalId(provider.id, resolved.externalId);
     if (existing) return existing;
-    const page = await provider.fetchPage(resolved, null, PREVIEW_SIZE);
+    const page = fresh?.page ?? (await provider.fetchPage(resolved, null, INITIAL_SIZE));
+    const { avatarUrl, ...identity } = resolved;
     const channel = await this.channels.create({
       provider: provider.id,
-      ...resolved,
+      ...identity,
       historyCursor: page.nextCursor,
       sectionId,
     });
     await Promise.all([
       this.posts.insertMany(channel.id, page.posts),
-      this.avatars.refresh(channel),
+      this.avatars.refresh(channel, avatarUrl),
     ]);
     return channel;
+  }
+
+  private remember(key: string, entry: Fetched): void {
+    for (const [other, { at }] of this.previews)
+      if (entry.at - at >= PREVIEW_TTL_MS) this.previews.delete(other);
+    this.previews.set(key, entry);
   }
 
   /**
@@ -100,4 +131,8 @@ export class ChannelService {
       return false;
     }
   }
+}
+
+function previewKey(provider: string, input: string): string {
+  return `${provider}\n${input.trim()}`;
 }

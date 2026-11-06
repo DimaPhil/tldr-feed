@@ -31,6 +31,13 @@ async function mediaPrompts(page: Page): Promise<string[]> {
   return requests.filter((r) => r.path === '/mi/v1/jobs').map((r) => r.body!.request!.prompt);
 }
 
+async function upstreamPaths(page: Page): Promise<string[]> {
+  const requests: { path: string }[] = await (
+    await page.request.get(`${FAKE}/control/requests`)
+  ).json();
+  return requests.map((r) => r.path);
+}
+
 test('admin configures integrations, categories and global prompts', async ({ page }) => {
   await page.goto('/admin');
   await saveSetting(page, 'media_ingest_token', 'media-token');
@@ -73,11 +80,18 @@ test('adding a channel previews its latest posts', async ({ page }) => {
   await expect(preview).toContainText('Demo Channel');
   await expect(preview.locator('.preview-posts li')).toHaveCount(10);
 
+  const historyCalls = async () =>
+    (await upstreamPaths(page)).filter((path) => path.endsWith('/messages')).length;
+  const beforeAdd = await historyCalls();
   await preview.getByRole('button', { name: 'Add' }).click();
   await expect(page).toHaveURL(/\/channels\/\d+$/);
   await expect(page.locator('h1')).toContainText('Demo Channel');
+  await expect(page.locator('article.post')).toHaveCount(20);
   const avatar = page.locator('h1 .channel-avatar img');
   await expect(avatar).toHaveJSProperty('naturalWidth', 1);
+  // Adding reuses the preview's posts and the first page renders from storage.
+  await page.reload();
+  expect(await historyCalls()).toBe(beforeAdd);
 });
 
 test('channel view pages through history and filters', async ({ page }) => {

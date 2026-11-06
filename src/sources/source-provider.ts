@@ -7,6 +7,8 @@ export interface ResolvedChannel {
   handle: string;
   title: string;
   url: string;
+  /** Picture URL when resolving already returned one, so adding needs no avatar lookup. */
+  avatarUrl?: string;
 }
 
 export interface PostPage {

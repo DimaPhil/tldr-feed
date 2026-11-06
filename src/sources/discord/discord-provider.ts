@@ -66,7 +66,8 @@ export class DiscordProvider implements SourceProvider {
 
   /** Channels have no picture of their own; the server icon identifies them. */
   async avatar(channel: ChannelRef): Promise<Image | null> {
-    const { guild_id: guildId } = await this.get<DiscordChannel>(`/channels/${channel.externalId}`);
+    // The stored link already carries the server id: discord.com/channels/<guild>/<channel>.
+    const guildId = /\/channels\/(\d+)\//.exec(channel.url)?.[1];
     if (!guildId) return null;
     const guild = await this.get<{ icon: string | null }>(`/guilds/${guildId}`);
     return guild.icon

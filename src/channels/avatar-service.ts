@@ -1,6 +1,7 @@
 import type { ChannelsRepo } from '../db/channels-repo.js';
 import type { Channel } from '../domain/models.js';
 import { errorMessage } from '../lib/errors.js';
+import { fetchImage } from '../lib/http.js';
 import type { SourceRegistry } from '../sources/source-registry.js';
 
 /** Fetches channel avatars from their sources. Best effort: failures only log. */
@@ -10,11 +11,12 @@ export class AvatarService {
     private readonly channels: ChannelsRepo,
   ) {}
 
-  async refresh(channel: Channel): Promise<void> {
+  /** `knownUrl` skips the source lookup when resolving the channel already returned it. */
+  async refresh(channel: Channel, knownUrl?: string): Promise<void> {
     const provider = this.sources.get(channel.provider);
-    if (!provider.avatar) return;
+    if (!knownUrl && !provider.avatar) return;
     try {
-      const avatar = await provider.avatar(channel);
+      const avatar = knownUrl ? await fetchImage(knownUrl) : await provider.avatar!(channel);
       if (avatar) await this.channels.saveAvatar(channel.id, avatar);
     } catch (error) {
       console.warn(`avatar: ${channel.provider} ${channel.handle}: ${errorMessage(error)}`);
