@@ -3,6 +3,7 @@ import type { CategoriesRepo } from '../db/categories-repo.js';
 import type { ChannelsRepo } from '../db/channels-repo.js';
 import type { PostsRepo } from '../db/posts-repo.js';
 import type { PromptsRepo } from '../db/prompts-repo.js';
+import type { SectionsRepo } from '../db/sections-repo.js';
 import type { ContentType } from '../domain/content-type.js';
 import type { Category, Channel, Post, PostMedia, Prompt } from '../domain/models.js';
 import { UserError, errorMessage } from '../lib/errors.js';
@@ -17,6 +18,7 @@ export interface PostAnalyzerDeps {
   posts: PostsRepo;
   prompts: PromptsRepo;
   categories: CategoriesRepo;
+  sections: SectionsRepo;
   sources: SourceRegistry;
   media: MediaAnalyzer;
   text: TextAnalyzer;
@@ -26,6 +28,8 @@ interface Plan {
   channel: Channel;
   prompts: Map<ContentType, Prompt>;
   categories: Category[];
+  /** Short channel context line for every prompt, e.g. its section. */
+  context: string;
 }
 
 interface MediaOutcome {
@@ -49,7 +53,7 @@ export class PostAnalyzer {
       const output = await this.deps.text.analyze(
         textPrompt,
         categoryInstruction(plan.categories),
-        textInput(post, media),
+        textInput(post, media, plan.context),
       );
       const result = splitCategories(output, plan.categories);
       return this.deps.posts.complete(post.id, result.text, result.categories);
@@ -64,13 +68,15 @@ export class PostAnalyzer {
     const channel = await this.deps.channels.get(post.channelId);
     if (!channel) throw new Error(`Channel ${post.channelId} not found`);
     const provider = this.deps.sources.get(channel.provider);
-    const [globalPrompts, channelPrompts, categories] = await Promise.all([
+    const [globalPrompts, channelPrompts, categories, section] = await Promise.all([
       this.deps.prompts.list(null),
       this.deps.prompts.list(channel.id),
       this.deps.categories.list(),
+      channel.sectionId ? this.deps.sections.get(channel.sectionId) : null,
     ]);
     const prompts = effectivePrompts(globalPrompts, channelPrompts, provider.contentTypes);
-    return { channel, prompts, categories };
+    const context = section ? `Channel section: ${section.name}` : '';
+    return { channel, prompts, categories, context };
   }
 
   private async analyzeMedia(post: Post, plan: Plan, categorize: boolean): Promise<MediaOutcome[]> {
@@ -82,7 +88,7 @@ export class PostAnalyzer {
     const failures: string[] = [];
     for (const media of targets) {
       const prompt = plan.prompts.get(media.contentType)!;
-      const fullPrompt = [prompt.prompt, instruction].filter(Boolean).join('\n\n');
+      const fullPrompt = [prompt.prompt, plan.context, instruction].filter(Boolean).join('\n\n');
       try {
         const output = await this.deps.media.analyze({
           source: fresh.get(media.position) ?? media.source,
@@ -130,8 +136,8 @@ function mediaJobKey(
   return `tldr-feed:${request}:${post.analysisRun}`;
 }
 
-function textInput(post: Post, media: MediaOutcome[]): string {
-  const parts = [`Post:\n${post.text}`];
+function textInput(post: Post, media: MediaOutcome[], context: string): string {
+  const parts = [context, `Post:\n${post.text}`].filter(Boolean);
   if (media.length > 0) {
     const findings = media.map(
       ({ media: item, text }) =>

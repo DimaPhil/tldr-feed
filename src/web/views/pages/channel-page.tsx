@@ -1,5 +1,5 @@
 import type { FeedPage } from '../../../channels/post-feed.js';
-import type { Category, Channel, Prompt } from '../../../domain/models.js';
+import type { Category, Channel, Prompt, Section } from '../../../domain/models.js';
 import type { SourceProvider } from '../../../sources/source-provider.js';
 import { CheckStatus } from '../components/check-status.js';
 import { FollowToggle } from '../components/follow-toggle.js';
@@ -13,13 +13,14 @@ interface Props {
   source: SourceProvider;
   page: FeedPage;
   categories: Category[];
+  sections: Section[];
   prompts: Prompt[];
   globalPrompts: Prompt[];
   llmProviders: ProviderOption[];
 }
 
 export function ChannelPage(props: Props) {
-  const { channel, source, page, categories } = props;
+  const { channel, source, page, categories, sections } = props;
   return (
     <Layout title={channel.title} section="channels">
       <div class="page-head">
@@ -36,6 +37,22 @@ export function ChannelPage(props: Props) {
           </a>
         </div>
         <div class="toolbar">
+          {sections.length > 0 ? (
+            <select
+              name="sectionId"
+              aria-label="Section"
+              hx-post={`/channels/${channel.id}/section`}
+              hx-trigger="change"
+              hx-swap="none"
+            >
+              <option value="">No section</option>
+              {sections.map((section) => (
+                <option value={String(section.id)} selected={section.id === channel.sectionId}>
+                  {section.name}
+                </option>
+              ))}
+            </select>
+          ) : null}
           <CheckStatus channel={channel} />
           <FollowToggle channel={channel} />
           <button

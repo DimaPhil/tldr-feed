@@ -10,6 +10,7 @@ import { adminRoutes } from './routes/admin-routes.js';
 import { channelsRoutes } from './routes/channels-routes.js';
 import { postsRoutes } from './routes/posts-routes.js';
 import { promptsRoutes } from './routes/prompts-routes.js';
+import { sectionsRoutes } from './routes/sections-routes.js';
 
 const PUBLIC_DIR = path.resolve(import.meta.dirname, '../../public');
 const HTMX_FILE = createRequire(import.meta.url).resolve('htmx.org/dist/htmx.min.js');
@@ -34,6 +35,7 @@ export function createApp(deps: WebDeps): Hono {
   app.route('/', channelsRoutes(deps));
   app.route('/', postsRoutes(deps));
   app.route('/', promptsRoutes(deps));
+  app.route('/', sectionsRoutes(deps));
   app.route('/', adminRoutes(deps));
 
   app.onError((error, c) => {

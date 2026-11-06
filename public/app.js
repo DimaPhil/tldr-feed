@@ -59,6 +59,45 @@ document.addEventListener('change', (event) => {
   if (input) input.placeholder = radio.dataset.hint;
 });
 
+// Drag channels between sections; the server re-renders the groups after a move.
+let dragged = null;
+const dropZone = (event) => (dragged ? event.target.closest?.('[data-section]') : null);
+function markDropTarget(zone) {
+  for (const el of document.querySelectorAll('.drop-target')) {
+    if (el !== zone) el.classList.remove('drop-target');
+  }
+  zone?.classList.add('drop-target');
+}
+document.addEventListener('dragstart', (event) => {
+  dragged = event.target.closest?.('[data-channel-id]') ?? null;
+  if (!dragged) return;
+  event.dataTransfer.effectAllowed = 'move';
+  event.dataTransfer.setData('text/plain', dragged.dataset.channelId);
+  dragged.classList.add('dragging');
+});
+document.addEventListener('dragover', (event) => {
+  const zone = dropZone(event);
+  markDropTarget(zone);
+  if (zone) event.preventDefault();
+});
+document.addEventListener('dragend', () => {
+  dragged?.classList.remove('dragging');
+  dragged = null;
+  markDropTarget(null);
+});
+document.addEventListener('drop', (event) => {
+  const zone = dropZone(event);
+  if (!zone) return;
+  event.preventDefault();
+  if (zone === dragged.closest('[data-section]')) return;
+  zone.querySelector('.channel-list').append(dragged); // optimistic until the swap
+  htmx.ajax('POST', `/channels/${dragged.dataset.channelId}/section`, {
+    target: '#channel-groups',
+    swap: 'outerHTML',
+    values: { sectionId: zone.dataset.section },
+  });
+});
+
 document.addEventListener('DOMContentLoaded', () => formatTimes(document));
 document.addEventListener('htmx:load', (event) => formatTimes(event.detail.elt));
 document.addEventListener('toast', (event) => showToast(event.detail.value));

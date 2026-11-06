@@ -175,6 +175,40 @@ test('renaming a category retags analyzed posts', async ({ page }) => {
   await expect(page.locator('article.post').first().locator('.tag')).toHaveText('Devices');
 });
 
+test('channels are grouped into sections that give analysis context', async ({ page }) => {
+  await page.goto('/');
+  await page.getByRole('button', { name: 'New section' }).click();
+  const dialog = page.locator('#new-section');
+  await dialog.getByLabel('Section name').fill('Gadget news');
+  await dialog.getByRole('button', { name: 'Create' }).click();
+  await expect(dialog).not.toBeVisible();
+
+  const section = page.locator('.channel-group', { has: page.locator('input.group-name') });
+  await expect(section.locator('input.group-name')).toHaveValue('Gadget news');
+  await page
+    .locator('.channel-row', { hasText: 'Demo Channel' })
+    .dragTo(section.locator('.channel-list'));
+  await expect(section.locator('.channel-row')).toContainText('Demo Channel');
+  await page.reload();
+  await expect(section.locator('.channel-row')).toContainText('Demo Channel');
+
+  await page.goto((await page.getByRole('link', { name: /Demo Channel/ }).getAttribute('href'))!);
+  const select = page.getByLabel('Section', { exact: true });
+  await expect(select.locator('option:checked')).toHaveText('Gadget news');
+  await page
+    .locator('article.post')
+    .first()
+    .getByRole('button', { name: /analyze/i })
+    .click();
+  await expect(async () => {
+    const requests = await (await page.request.get(`${FAKE}/control/requests`)).text();
+    expect(requests).toContain('Channel section: Gadget news');
+  }).toPass({ timeout: 15_000 });
+
+  await select.selectOption('');
+  await expect(page.locator('#toast')).toHaveText('Moved to Channels');
+});
+
 test('cross-site writes are rejected', async ({ page }) => {
   const response = await page.request.post('/admin/settings/openai_base_url', {
     form: { value: 'https://evil.example' },

@@ -12,12 +12,16 @@ import { ChannelsPage } from '../views/pages/channels-page.js';
 export function channelsRoutes(deps: WebDeps): Hono {
   const app = new Hono();
 
-  app.get('/', async (c) =>
-    renderPage(
+  app.get('/', async (c) => {
+    const [channels, sections] = await Promise.all([
+      deps.channels.listWithStats(),
+      deps.sections.list(),
+    ]);
+    return renderPage(
       c,
-      <ChannelsPage channels={await deps.channels.listWithStats()} sources={deps.sources.list()} />,
-    ),
-  );
+      <ChannelsPage channels={channels} sections={sections} sources={deps.sources.list()} />,
+    );
+  });
 
   app.get('/channels/preview', async (c) => {
     const { provider = '', input = '' } = c.req.query();
@@ -44,9 +48,10 @@ export function channelsRoutes(deps: WebDeps): Hono {
 
   app.get('/channels/:id', async (c) => {
     const channel = found(await deps.channels.get(intParam(c, 'id')));
-    const [page, categories, prompts, globalPrompts, llmProviders] = await Promise.all([
+    const [page, categories, sections, prompts, globalPrompts, llmProviders] = await Promise.all([
       deps.feed.page(channel, null),
       deps.categories.list(),
+      deps.sections.list(),
       deps.prompts.list(channel.id),
       deps.prompts.list(null),
       llmOptions(deps.llms),
@@ -58,6 +63,7 @@ export function channelsRoutes(deps: WebDeps): Hono {
         source={deps.sources.get(channel.provider)}
         page={page}
         categories={categories}
+        sections={sections}
         prompts={prompts}
         globalPrompts={globalPrompts}
         llmProviders={llmProviders}

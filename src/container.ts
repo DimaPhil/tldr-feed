@@ -11,6 +11,7 @@ import { ChannelsRepo } from './db/channels-repo.js';
 import type { Sql } from './db/client.js';
 import { PostsRepo } from './db/posts-repo.js';
 import { PromptsRepo } from './db/prompts-repo.js';
+import { SectionsRepo } from './db/sections-repo.js';
 import { AnthropicProvider } from './llm/anthropic-provider.js';
 import { GeminiProvider } from './llm/gemini-provider.js';
 import { LlmRegistry } from './llm/llm-registry.js';
@@ -42,6 +43,7 @@ export function createContainer(sql: Sql, box: SecretBox, config: Config): Conta
   const posts = new PostsRepo(sql);
   const prompts = new PromptsRepo(sql);
   const categories = new CategoriesRepo(sql);
+  const sections = new SectionsRepo(sql);
 
   const sources = new SourceRegistry([
     new TelegramProvider(settings),
@@ -70,6 +72,7 @@ export function createContainer(sql: Sql, box: SecretBox, config: Config): Conta
     posts,
     prompts,
     categories,
+    sections,
     sources,
     media: new MediaAnalyzer(new MediaIngestClient(settings), {
       pollMs: config.MEDIA_JOB_POLL_MS,
@@ -91,6 +94,7 @@ export function createContainer(sql: Sql, box: SecretBox, config: Config): Conta
     posts,
     prompts,
     categories,
+    sections,
     settings,
     sources,
     llms,

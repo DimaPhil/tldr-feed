@@ -373,7 +373,80 @@ a:focus-visible {
   flex: 0 0 180px;
 }
 
-/* Channels list */
+/* Channels list, grouped into sections */
+.channel-groups {
+  display: flex;
+  flex-direction: column;
+  gap: 18px;
+}
+.group-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 28px;
+  margin-bottom: 6px;
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+.group-head form {
+  display: contents;
+}
+.group-name {
+  padding: 2px 6px;
+}
+input.group-name {
+  field-sizing: content;
+  min-width: 4ch;
+  max-width: 60%;
+  border-color: transparent;
+  background: transparent;
+  font: inherit;
+  letter-spacing: inherit;
+  text-transform: inherit;
+}
+input.group-name:hover {
+  border-color: var(--border);
+}
+input.group-name:focus {
+  background: var(--surface);
+  color: var(--text);
+}
+.group-head .icon-btn {
+  width: 24px;
+  height: 24px;
+}
+@media (hover: hover) {
+  .group-head .icon-btn {
+    opacity: 0;
+  }
+  .channel-group:hover .group-head .icon-btn,
+  .group-head .icon-btn:focus-visible {
+    opacity: 1;
+  }
+}
+.channel-list:empty {
+  min-height: 44px;
+  border-style: dashed;
+  background: transparent;
+  box-shadow: none;
+}
+.channel-row[draggable='true'] {
+  cursor: grab;
+}
+.channel-row.dragging {
+  opacity: 0.4;
+}
+.drop-target .channel-list {
+  border-color: var(--accent);
+  background: var(--accent-soft);
+}
+.dialog.small {
+  width: min(420px, calc(100vw - 32px));
+}
+
 .channel-list {
   list-style: none;
   margin: 0;

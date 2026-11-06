@@ -7,6 +7,7 @@ export interface Channel {
   handle: string;
   title: string;
   url: string;
+  sectionId: number | null;
   autoFollow: boolean;
   autoFollowSince: Date | null;
   historyCursor: string | null;
@@ -14,6 +15,11 @@ export interface Channel {
   lastCheckedAt: Date | null;
   lastError: string | null;
   createdAt: Date;
+}
+
+export interface Section {
+  id: number;
+  name: string;
 }
 
 export interface ChannelStats {

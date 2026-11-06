@@ -104,13 +104,14 @@ describe('PostAnalyzer', () => {
     ],
   };
 
-  function setup(prompts: Prompt[]) {
+  function setup(prompts: Prompt[], channelOverrides: Partial<Channel> = {}) {
     const source = { id: 'fake', contentTypes: ['text', 'video'] } as unknown as SourceProvider;
     const posts = { saveMediaResult: vi.fn(async () => {}), complete: vi.fn(async () => {}) };
     const media = { analyze: vi.fn(async () => 'Video findings\nCategories: AI') };
     const text = { analyze: vi.fn(async () => 'Post summary\nCategories: Finance') };
     const deps = {
-      channels: { get: async () => channel },
+      channels: { get: async () => ({ ...channel, ...channelOverrides }) },
+      sections: { get: async (id: number) => ({ id, name: 'AI news' }) },
       prompts: { list: async (id: number | null) => (id === null ? prompts : []) },
       categories: {
         list: async () => [
@@ -152,6 +153,21 @@ describe('PostAnalyzer', () => {
       expect.stringMatching(/Post:\nHello[\s\S]*Video findings/),
     );
     expect(posts.complete).toHaveBeenCalledWith(5, 'Post summary', ['Finance']);
+  });
+
+  it('gives every prompt the channel section as context', async () => {
+    const { analyzer, media, text } = setup([prompt('video', 'codex'), prompt('text', 'openai')], {
+      sectionId: 3,
+    });
+    await analyzer.analyze({ ...basePost, text: 'Hello' });
+    expect(media.analyze).toHaveBeenCalledWith(
+      expect.objectContaining({ prompt: 'video prompt\n\nChannel section: AI news' }),
+    );
+    expect(text.analyze).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.anything(),
+      expect.stringMatching(/^Channel section: AI news\n\nPost:\nHello/),
+    );
   });
 
   it('fails when nothing can be analyzed', async () => {

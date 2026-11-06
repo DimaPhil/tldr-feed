@@ -55,6 +55,12 @@ export class ChannelsRepo {
     return row ?? null;
   }
 
+  async setSection(id: number, sectionId: number | null): Promise<Channel | null> {
+    const [row] = await this.sql<Channel[]>`
+      update channels set section_id = ${sectionId} where id = ${id} returning *`;
+    return row ?? null;
+  }
+
   async setHistoryCursor(id: number, cursor: string | null): Promise<void> {
     await this.sql`
       update channels set history_cursor = ${cursor}, history_exhausted = ${cursor === null}

@@ -5,6 +5,7 @@ import type { CategoriesRepo } from '../db/categories-repo.js';
 import type { ChannelsRepo } from '../db/channels-repo.js';
 import type { PostsRepo } from '../db/posts-repo.js';
 import type { PromptsRepo } from '../db/prompts-repo.js';
+import type { SectionsRepo } from '../db/sections-repo.js';
 import type { LlmRegistry } from '../llm/llm-registry.js';
 import type { ChannelMonitor, Enqueuer } from '../monitor/channel-monitor.js';
 import type { SettingsStore } from '../settings/settings-store.js';
@@ -15,6 +16,7 @@ export interface WebDeps {
   posts: PostsRepo;
   prompts: PromptsRepo;
   categories: CategoriesRepo;
+  sections: SectionsRepo;
   settings: SettingsStore;
   sources: SourceRegistry;
   llms: LlmRegistry;
