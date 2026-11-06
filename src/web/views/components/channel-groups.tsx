@@ -58,6 +58,16 @@ function Group(props: {
         </button>
         <span class="count">{channels.length}</span>
         {section ? <SectionActions section={section} /> : null}
+        <button
+          type="button"
+          class="icon-btn add-to-section"
+          data-open="add-channel"
+          data-section-id={section?.id ?? ''}
+          data-tip={`Add channel to ${name}`}
+          aria-label={`Add channel to ${name}`}
+        >
+          <Icon name="plus" size={15} />
+        </button>
       </header>
       <ul class="channel-list">
         {channels.map((channel) => (

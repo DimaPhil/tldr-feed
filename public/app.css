@@ -248,7 +248,11 @@ textarea {
 input,
 select {
   height: 32px;
+}
+select {
+  padding-block: 0;
   padding-right: 30px;
+  line-height: normal;
   appearance: none;
   background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='12' height='12' viewBox='0 0 24 24' fill='none' stroke='%238b8b96' stroke-width='2' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M6 9l6 6 6-6'/%3E%3C/svg%3E");
   background-position: right 10px center;
@@ -444,6 +448,18 @@ a:focus-visible {
   display: inline-flex;
   margin-left: auto;
 }
+/* Right-aligned with the rows' controls; follows the hover-only actions when present. */
+.add-to-section {
+  width: 26px;
+  height: 26px;
+  margin-right: 16px; /* centers the + over the rows' follow switches */
+}
+.group-actions + .add-to-section {
+  margin-left: 0;
+}
+.count + .add-to-section {
+  margin-left: auto;
+}
 .group-actions .icon-btn {
   width: 26px;
   height: 26px;
@@ -460,7 +476,8 @@ a:focus-visible {
 }
 .group-head.renaming .group-toggle,
 .group-head.renaming .count,
-.group-head.renaming .group-actions {
+.group-head.renaming .group-actions,
+.group-head.renaming .add-to-section {
   display: none;
 }
 form.rename {
@@ -930,6 +947,7 @@ details.menu {
 
 .add-section {
   width: 100%;
+  height: 38px;
   margin-top: 10px;
 }
 .add-fields {

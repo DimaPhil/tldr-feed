@@ -27,7 +27,7 @@ export function ChannelsPage({ channels, sections, sources }: Props) {
           >
             <Icon name="folder" />
           </button>
-          <button type="button" class="btn primary" data-open="add-channel">
+          <button type="button" class="btn primary" data-open="add-channel" data-section-id="">
             <Icon name="plus" />
             Add
           </button>

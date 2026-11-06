@@ -37,6 +37,8 @@ document.addEventListener('click', (event) => {
   const opener = event.target.closest('[data-open]');
   if (opener) {
     const dialog = document.getElementById(opener.dataset.open);
+    const section = dialog?.querySelector('select[name=sectionId]');
+    if (section && opener.dataset.sectionId !== undefined) section.value = opener.dataset.sectionId;
     dialog?.showModal();
     dialog?.querySelector('input:not([type=radio]), textarea')?.focus();
     return;

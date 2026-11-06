@@ -218,8 +218,13 @@ test('channels are grouped into Slack-style sections', async ({ page }) => {
   await expect(names).toHaveText(['Gadget news', 'Channels']);
 
   // A channel can be filed into a section when it is added.
-  await page.getByRole('button', { name: 'Add' }).click();
-  await page.locator('#add-channel').getByLabel('Section').selectOption('Gadget news');
+  // The top Add starts unsectioned; a section's + preselects that section.
+  await page.getByRole('button', { name: 'Add', exact: true }).click();
+  const sectionSelect = page.locator('#add-channel').getByLabel('Section');
+  await expect(sectionSelect.locator('option:checked')).toHaveText('No section');
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Add channel to Gadget news' }).click();
+  await expect(sectionSelect.locator('option:checked')).toHaveText('Gadget news');
   await page.locator('#add-channel').getByLabel('Channel', { exact: true }).fill('@second');
   await page.locator('.preview').getByRole('button', { name: 'Add' }).click();
   await expect(page.locator('h1')).toContainText('Second Channel');
