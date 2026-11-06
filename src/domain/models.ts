@@ -14,6 +14,7 @@ export interface Channel {
   historyExhausted: boolean;
   lastCheckedAt: Date | null;
   lastError: string | null;
+  avatarUpdatedAt: Date | null;
   createdAt: Date;
 }
 

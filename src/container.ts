@@ -3,6 +3,7 @@ import { MediaAnalyzer } from './analysis/media-analyzer.js';
 import { PostAnalyzer } from './analysis/post-analyzer.js';
 import { PromptService } from './analysis/prompt-service.js';
 import { TextAnalyzer } from './analysis/text-analyzer.js';
+import { AvatarService } from './channels/avatar-service.js';
 import { ChannelService } from './channels/channel-service.js';
 import { PostFeed } from './channels/post-feed.js';
 import type { Config } from './config.js';
@@ -27,6 +28,7 @@ import { YouTubeProvider } from './sources/youtube/youtube-provider.js';
 import type { WebDeps } from './web/deps.js';
 
 export interface Container extends WebDeps {
+  avatars: AvatarService;
   queue: AnalysisQueue;
   monitor: ChannelMonitor;
 }
@@ -81,7 +83,8 @@ export function createContainer(sql: Sql, box: SecretBox, config: Config): Conta
     text: new TextAnalyzer(llms),
   });
   const queue = new AnalysisQueue(posts, analyzer, { concurrency: config.ANALYSIS_CONCURRENCY });
-  const channelService = new ChannelService(sources, channels, posts);
+  const avatars = new AvatarService(sources, channels);
+  const channelService = new ChannelService(sources, channels, posts, avatars);
   const monitor = new ChannelMonitor(
     channels,
     channelService,
@@ -103,5 +106,6 @@ export function createContainer(sql: Sql, box: SecretBox, config: Config): Conta
     feed: new PostFeed(posts, channels, channelService),
     queue,
     monitor,
+    avatars,
   };
 }

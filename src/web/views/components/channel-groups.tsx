@@ -1,9 +1,10 @@
 import type { ChannelWithStats } from '../../../db/channels-repo.js';
 import type { Section } from '../../../domain/models.js';
 import type { SourceProvider } from '../../../sources/source-provider.js';
+import { ChannelAvatar } from './channel-avatar.js';
 import { CheckStatus } from './check-status.js';
 import { FollowToggle } from './follow-toggle.js';
-import { Icon, sourceIcon } from './icon.js';
+import { Icon } from './icon.js';
 
 interface Props {
   sections: Section[];
@@ -11,9 +12,11 @@ interface Props {
   sources: SourceProvider[];
 }
 
-/** Channels grouped by section, unsectioned ones last; rows are dragged between groups. */
+/**
+ * Slack-style sections: channels are dragged between them, sections are dragged to reorder
+ * and collapse per browser. Unsectioned channels are listed last under "Channels".
+ */
 export function ChannelGroups({ sections, channels, sources }: Props) {
-  const labels = new Map(sources.map((source) => [source.id, source.label]));
   if (channels.length === 0 && sections.length === 0)
     return (
       <div id="channel-groups" class="empty-state">
@@ -21,6 +24,7 @@ export function ChannelGroups({ sections, channels, sources }: Props) {
         <p>No channels yet</p>
       </div>
     );
+  const labels = new Map(sources.map((source) => [source.id, source.label]));
   const bySection = Map.groupBy(channels, (channel) => channel.sectionId);
   return (
     <div id="channel-groups" class="channel-groups">
@@ -38,37 +42,22 @@ function Group(props: {
   labels: Map<string, string>;
 }) {
   const { section, channels, labels } = props;
+  const name = section?.name ?? 'Channels';
   return (
     <section class="channel-group" data-section={section?.id ?? ''}>
-      <header class="group-head">
-        {section ? (
-          <form hx-post={`/sections/${section.id}`} hx-trigger="change" hx-swap="none">
-            <input
-              class="group-name"
-              name="name"
-              value={section.name}
-              required
-              aria-label="Section name"
-            />
-          </form>
-        ) : (
-          <span class="group-name">Channels</span>
-        )}
-        <span class="muted count">{channels.length}</span>
-        {section ? (
-          <button
-            type="button"
-            class="icon-btn"
-            data-tip="Delete section"
-            aria-label="Delete section"
-            hx-delete={`/sections/${section.id}`}
-            hx-target="#channel-groups"
-            hx-swap="outerHTML"
-            hx-confirm={`Delete section “${section.name}”? Its channels move to Channels.`}
-          >
-            <Icon name="trash" size={14} />
-          </button>
-        ) : null}
+      <header class="group-head" draggable={section ? 'true' : undefined}>
+        <button
+          type="button"
+          class="group-toggle"
+          data-collapse
+          aria-expanded="true"
+          aria-label={`Collapse ${name}`}
+        >
+          <Icon name="chevron" size={14} />
+          <span class="group-name">{name}</span>
+        </button>
+        <span class="count">{channels.length}</span>
+        {section ? <SectionActions section={section} /> : null}
       </header>
       <ul class="channel-list">
         {channels.map((channel) => (
@@ -79,13 +68,50 @@ function Group(props: {
   );
 }
 
+function SectionActions({ section }: { section: Section }) {
+  return (
+    <>
+      <form
+        class="rename"
+        hidden
+        hx-post={`/sections/${section.id}`}
+        hx-target="#channel-groups"
+        hx-swap="outerHTML"
+      >
+        <input name="name" value={section.name} required aria-label="Section name" />
+      </form>
+      <span class="group-actions">
+        <button
+          type="button"
+          class="icon-btn"
+          data-rename
+          data-tip="Rename"
+          aria-label="Rename section"
+        >
+          <Icon name="pencil" size={13} />
+        </button>
+        <button
+          type="button"
+          class="icon-btn"
+          data-tip="Delete section"
+          aria-label="Delete section"
+          hx-delete={`/sections/${section.id}`}
+          hx-target="#channel-groups"
+          hx-swap="outerHTML"
+          hx-confirm={`Delete section “${section.name}”? Its channels move to Channels.`}
+        >
+          <Icon name="trash" size={13} />
+        </button>
+      </span>
+    </>
+  );
+}
+
 function ChannelRow({ channel, label }: { channel: ChannelWithStats; label: string }) {
   return (
     <li class="channel-row" draggable="true" data-channel-id={channel.id}>
-      <a class="channel-link" href={`/channels/${channel.id}`} draggable="false">
-        <span class="source-icon" data-tip={label}>
-          <Icon name={sourceIcon(channel.provider)} />
-        </span>
+      <a class="channel-link" href={`/channels/${channel.id}`}>
+        <ChannelAvatar channel={channel} label={label} />
         <span class="title">{channel.title}</span>
         <span class="muted handle">{channel.handle}</span>
       </a>

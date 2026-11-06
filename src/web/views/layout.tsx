@@ -1,4 +1,5 @@
 import type { Child } from 'hono/jsx';
+import { assetUrl } from '../assets.js';
 
 export type Section = 'channels' | 'admin';
 
@@ -15,9 +16,9 @@ export function Layout({ title, section, children }: LayoutProps) {
         <meta charset="utf-8" />
         <meta name="viewport" content="width=device-width, initial-scale=1" />
         <title>{`${title} · tldr-feed`}</title>
-        <link rel="stylesheet" href="/static/app.css" />
-        <script src="/static/vendor/htmx.min.js" defer></script>
-        <script src="/static/app.js" defer></script>
+        <link rel="stylesheet" href={assetUrl('/static/app.css')} />
+        <script src={assetUrl('/static/vendor/htmx.min.js')} defer></script>
+        <script src={assetUrl('/static/app.js')} defer></script>
       </head>
       <body hx-boost="true">
         <header class="topbar">

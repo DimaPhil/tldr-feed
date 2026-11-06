@@ -71,6 +71,13 @@ export function channelsRoutes(deps: WebDeps): Hono {
     );
   });
 
+  app.get('/channels/:id/avatar', async (c) => {
+    const avatar = found(await deps.channels.getAvatar(intParam(c, 'id')));
+    // The page links avatars with a version, so a stored one never changes under its URL.
+    c.header('Cache-Control', 'public, max-age=31536000, immutable');
+    return c.body(avatar.data, 200, { 'Content-Type': avatar.contentType });
+  });
+
   app.get('/channels/:id/posts', async (c) => {
     const channel = found(await deps.channels.get(intParam(c, 'id')));
     const { q = '', category = '', cursor = null } = c.req.query();

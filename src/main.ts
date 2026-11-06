@@ -15,6 +15,7 @@ const container = createContainer(sql, box, config);
 
 container.queue.start();
 container.monitor.start();
+void container.avatars.backfill();
 
 const server = serve({ fetch: createApp(container).fetch, port: config.PORT }, (info) =>
   console.info(`tldr-feed listening on :${info.port}`),

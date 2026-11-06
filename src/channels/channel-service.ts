@@ -4,6 +4,7 @@ import type { Channel, FetchedPost, Post } from '../domain/models.js';
 import { UserError, errorMessage } from '../lib/errors.js';
 import type { ResolvedChannel } from '../sources/source-provider.js';
 import type { SourceRegistry } from '../sources/source-registry.js';
+import type { AvatarService } from './avatar-service.js';
 
 export const PREVIEW_SIZE = 10;
 const SYNC_SIZE = 20;
@@ -24,6 +25,7 @@ export class ChannelService {
     private readonly sources: SourceRegistry,
     private readonly channels: ChannelsRepo,
     private readonly posts: PostsRepo,
+    private readonly avatars: AvatarService,
   ) {}
 
   async preview(providerId: string, input: string): Promise<ChannelPreview> {
@@ -49,7 +51,10 @@ export class ChannelService {
       ...resolved,
       historyCursor: page.nextCursor,
     });
-    await this.posts.insertMany(channel.id, page.posts);
+    await Promise.all([
+      this.posts.insertMany(channel.id, page.posts),
+      this.avatars.refresh(channel),
+    ]);
     return channel;
   }
 

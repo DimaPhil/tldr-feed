@@ -1,5 +1,5 @@
 import { UserError } from '../../lib/errors.js';
-import { fetchJson } from '../../lib/http.js';
+import { type Image, fetchImage, fetchJson } from '../../lib/http.js';
 import type { SettingsReader } from '../../settings/settings-store.js';
 import type { ChannelRef, PostPage, ResolvedChannel, SourceProvider } from '../source-provider.js';
 import { type PlaylistItem, youtubeChannelQuery, youtubePosts } from './youtube-mapper.js';
@@ -7,7 +7,10 @@ import { type PlaylistItem, youtubeChannelQuery, youtubePosts } from './youtube-
 const API = 'https://www.googleapis.com/youtube/v3';
 
 interface ChannelsResponse {
-  items?: { id: string; snippet: { title: string; customUrl?: string } }[];
+  items?: {
+    id: string;
+    snippet: { title: string; customUrl?: string; thumbnails?: { default?: { url: string } } };
+  }[];
 }
 
 interface PlaylistResponse {
@@ -53,6 +56,15 @@ export class YouTubeProvider implements SourceProvider {
     if (cursor) params.pageToken = cursor;
     const response = await this.get<PlaylistResponse>('/playlistItems', params);
     return { posts: youtubePosts(response.items), nextCursor: response.nextPageToken ?? null };
+  }
+
+  async avatar(channel: ChannelRef): Promise<Image | null> {
+    const response = await this.get<ChannelsResponse>('/channels', {
+      part: 'snippet',
+      id: channel.externalId,
+    });
+    const url = response.items?.[0]?.snippet.thumbnails?.default?.url;
+    return url ? fetchImage(url) : null;
   }
 
   private async get<T>(path: string, params: Record<string, string>): Promise<T> {

@@ -1,6 +1,6 @@
 import { CONTENT_TYPES } from '../../domain/content-type.js';
 import { UserError } from '../../lib/errors.js';
-import { fetchJson, joinUrl } from '../../lib/http.js';
+import { type Image, fetchImage, fetchJson, joinUrl } from '../../lib/http.js';
 import type { SettingsReader } from '../../settings/settings-store.js';
 import type { ChannelRef, PostPage, ResolvedChannel, SourceProvider } from '../source-provider.js';
 import { type TelegramMessage, telegramPosts } from './telegram-mapper.js';
@@ -52,12 +52,23 @@ export class TelegramProvider implements SourceProvider {
     };
   }
 
+  async avatar(channel: ChannelRef): Promise<Image | null> {
+    const { url, headers } = await this.request(
+      `/chats/${encodeURIComponent(channel.externalId)}/photo`,
+    );
+    return fetchImage(url, { headers });
+  }
+
   private async get<T>(path: string): Promise<Envelope<T>> {
+    const { url, headers } = await this.request(path);
+    return fetchJson(url, { headers });
+  }
+
+  private async request(path: string) {
     const base = await this.settings.require('telegram_proxy_url', 'Telegram proxy URL');
     const token = await this.settings.get('telegram_proxy_token');
-    return fetchJson(joinUrl(base, path), {
-      headers: token ? { authorization: `Bearer ${token}` } : {},
-    });
+    const headers: Record<string, string> = token ? { authorization: `Bearer ${token}` } : {};
+    return { url: joinUrl(base, path), headers };
   }
 }
 

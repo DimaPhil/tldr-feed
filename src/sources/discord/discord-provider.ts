@@ -1,7 +1,7 @@
 import { CONTENT_TYPES } from '../../domain/content-type.js';
 import type { FetchedMedia, Post } from '../../domain/models.js';
 import { UserError } from '../../lib/errors.js';
-import { fetchJson } from '../../lib/http.js';
+import { type Image, fetchImage, fetchJson } from '../../lib/http.js';
 import type { SettingsReader } from '../../settings/settings-store.js';
 import type { ChannelRef, PostPage, ResolvedChannel, SourceProvider } from '../source-provider.js';
 import {
@@ -62,6 +62,16 @@ export class DiscordProvider implements SourceProvider {
       `/channels/${channel.externalId}/messages/${post.externalId}`,
     );
     return discordMedia(message);
+  }
+
+  /** Channels have no picture of their own; the server icon identifies them. */
+  async avatar(channel: ChannelRef): Promise<Image | null> {
+    const { guild_id: guildId } = await this.get<DiscordChannel>(`/channels/${channel.externalId}`);
+    if (!guildId) return null;
+    const guild = await this.get<{ icon: string | null }>(`/guilds/${guildId}`);
+    return guild.icon
+      ? fetchImage(`https://cdn.discordapp.com/icons/${guildId}/${guild.icon}.png?size=64`)
+      : null;
   }
 
   private async get<T>(path: string): Promise<T> {

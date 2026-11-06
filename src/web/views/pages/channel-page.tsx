@@ -1,10 +1,12 @@
 import type { FeedPage } from '../../../channels/post-feed.js';
 import type { Category, Channel, Prompt, Section } from '../../../domain/models.js';
 import type { SourceProvider } from '../../../sources/source-provider.js';
+import { ChannelAvatar } from '../components/channel-avatar.js';
 import { CheckStatus } from '../components/check-status.js';
 import { FollowToggle } from '../components/follow-toggle.js';
-import { Icon, sourceIcon } from '../components/icon.js';
+import { Icon } from '../components/icon.js';
 import { PostList } from '../components/post-list.js';
+import { SectionPicker } from '../components/section-picker.js';
 import { type ProviderOption, PromptRow } from '../components/prompt-row.js';
 import { Layout } from '../layout.js';
 
@@ -26,9 +28,7 @@ export function ChannelPage(props: Props) {
       <div class="page-head">
         <div class="title-block">
           <h1>
-            <span class="source-icon" data-tip={source.label}>
-              <Icon name={sourceIcon(source.id)} size={20} />
-            </span>
+            <ChannelAvatar channel={channel} label={source.label} size={32} />
             {channel.title}
           </h1>
           <a class="muted handle-link" href={channel.url} target="_blank" rel="noopener">
@@ -37,22 +37,7 @@ export function ChannelPage(props: Props) {
           </a>
         </div>
         <div class="toolbar">
-          {sections.length > 0 ? (
-            <select
-              name="sectionId"
-              aria-label="Section"
-              hx-post={`/channels/${channel.id}/section`}
-              hx-trigger="change"
-              hx-swap="none"
-            >
-              <option value="">No section</option>
-              {sections.map((section) => (
-                <option value={String(section.id)} selected={section.id === channel.sectionId}>
-                  {section.name}
-                </option>
-              ))}
-            </select>
-          ) : null}
+          {sections.length > 0 ? <SectionPicker channel={channel} sections={sections} /> : null}
           <CheckStatus channel={channel} />
           <FollowToggle channel={channel} />
           <button

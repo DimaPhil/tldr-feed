@@ -1,4 +1,5 @@
 import type { Channel, ChannelStats } from '../domain/models.js';
+import type { Image } from '../lib/http.js';
 import type { Sql } from './client.js';
 
 export interface NewChannel {
@@ -59,6 +60,27 @@ export class ChannelsRepo {
     const [row] = await this.sql<Channel[]>`
       update channels set section_id = ${sectionId} where id = ${id} returning *`;
     return row ?? null;
+  }
+
+  listWithoutAvatar(): Promise<Channel[]> {
+    return this.sql<Channel[]>`select * from channels where avatar_updated_at is null order by id`;
+  }
+
+  async saveAvatar(id: number, avatar: Image): Promise<void> {
+    await this.sql.begin(async (tx) => {
+      await tx`
+        insert into channel_avatars (channel_id, content_type, data)
+        values (${id}, ${avatar.contentType}, ${Buffer.from(avatar.data)})
+        on conflict (channel_id) do update
+          set content_type = excluded.content_type, data = excluded.data`;
+      await tx`update channels set avatar_updated_at = now() where id = ${id}`;
+    });
+  }
+
+  async getAvatar(id: number): Promise<Image | null> {
+    const [row] = await this.sql<{ contentType: string; data: Buffer }[]>`
+      select content_type, data from channel_avatars where channel_id = ${id}`;
+    return row ? { contentType: row.contentType, data: new Uint8Array(row.data) } : null;
   }
 
   async setHistoryCursor(id: number, cursor: string | null): Promise<void> {

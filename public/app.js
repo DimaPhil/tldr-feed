@@ -59,47 +59,143 @@ document.addEventListener('change', (event) => {
   if (input) input.placeholder = radio.dataset.hint;
 });
 
-// Drag channels between sections; the server re-renders the groups after a move.
-let dragged = null;
-const dropZone = (event) => (dragged ? event.target.closest?.('[data-section]') : null);
+// Slack-style sections: drag channels between sections, drag section headers to reorder.
+// The server re-renders #channel-groups after every change.
+let drag = null; // { kind: 'channel' | 'section', el }
+function dropZone(event) {
+  const group = event.target.closest?.('.channel-group');
+  if (!drag || !group) return null;
+  if (drag.kind === 'section' && group === drag.el) return null;
+  return group;
+}
 function markDropTarget(zone) {
-  for (const el of document.querySelectorAll('.drop-target')) {
-    if (el !== zone) el.classList.remove('drop-target');
+  for (const el of document.querySelectorAll('.drop-target, .drop-before')) {
+    if (el !== zone) el.classList.remove('drop-target', 'drop-before');
   }
-  zone?.classList.add('drop-target');
+  zone?.classList.add(drag?.kind === 'section' ? 'drop-before' : 'drop-target');
 }
 document.addEventListener('dragstart', (event) => {
-  dragged = event.target.closest?.('[data-channel-id]') ?? null;
-  if (!dragged) return;
+  const row = event.target.closest?.('[data-channel-id]');
+  const head = row ? null : event.target.closest?.('.group-head[draggable=true]');
+  const el = row ?? head?.closest('.channel-group');
+  if (!el) return;
+  drag = { kind: row ? 'channel' : 'section', el };
   event.dataTransfer.effectAllowed = 'move';
-  event.dataTransfer.setData('text/plain', dragged.dataset.channelId);
-  dragged.classList.add('dragging');
+  event.dataTransfer.setData('text/plain', el.dataset.channelId ?? el.dataset.section);
+  event.dataTransfer.setDragImage(row ?? head, 16, 16);
+  el.classList.add('dragging');
 });
 document.addEventListener('dragover', (event) => {
   const zone = dropZone(event);
   markDropTarget(zone);
-  if (zone) event.preventDefault();
+  if (zone) {
+    event.preventDefault();
+    event.dataTransfer.dropEffect = 'move';
+  }
 });
 document.addEventListener('dragend', () => {
-  dragged?.classList.remove('dragging');
-  dragged = null;
+  drag?.el.classList.remove('dragging');
+  drag = null;
   markDropTarget(null);
 });
 document.addEventListener('drop', (event) => {
   const zone = dropZone(event);
   if (!zone) return;
   event.preventDefault();
-  if (zone === dragged.closest('[data-section]')) return;
-  zone.querySelector('.channel-list').append(dragged); // optimistic until the swap
-  htmx.ajax('POST', `/channels/${dragged.dataset.channelId}/section`, {
-    target: '#channel-groups',
-    swap: 'outerHTML',
-    values: { sectionId: zone.dataset.section },
-  });
+  const { kind, el } = drag;
+  const target = { target: '#channel-groups', swap: 'outerHTML' };
+  if (kind === 'channel') {
+    if (zone === el.closest('.channel-group')) return;
+    zone.querySelector('.channel-list').append(el); // optimistic until the swap
+    zone.classList.remove('collapsed');
+    htmx.ajax('POST', `/channels/${el.dataset.channelId}/section`, {
+      ...target,
+      values: { sectionId: zone.dataset.section },
+    });
+  } else {
+    zone.before(el);
+    htmx.ajax('POST', `/sections/${el.dataset.section}/move`, {
+      ...target,
+      values: { before: zone.dataset.section },
+    });
+  }
 });
 
-document.addEventListener('DOMContentLoaded', () => formatTimes(document));
-document.addEventListener('htmx:load', (event) => formatTimes(event.detail.elt));
+// Collapsed sections are remembered per browser.
+const COLLAPSED_KEY = 'collapsed-sections';
+function collapsedSections() {
+  try {
+    return new Set(JSON.parse(localStorage.getItem(COLLAPSED_KEY) ?? '[]'));
+  } catch {
+    return new Set();
+  }
+}
+function applyCollapsed(root) {
+  const collapsed = collapsedSections();
+  for (const group of root.querySelectorAll?.('.channel-group') ?? []) {
+    setCollapsed(group, collapsed.has(group.dataset.section));
+  }
+}
+function setCollapsed(group, collapsed) {
+  group.classList.toggle('collapsed', collapsed);
+  group.querySelector('[data-collapse]')?.setAttribute('aria-expanded', String(!collapsed));
+}
+document.addEventListener('click', (event) => {
+  const toggle = event.target.closest('[data-collapse]');
+  if (!toggle) return;
+  const group = toggle.closest('.channel-group');
+  const collapsed = !group.classList.contains('collapsed');
+  setCollapsed(group, collapsed);
+  const stored = collapsedSections();
+  stored[collapsed ? 'add' : 'delete'](group.dataset.section);
+  try {
+    localStorage.setItem(COLLAPSED_KEY, JSON.stringify([...stored]));
+  } catch {
+    // Private mode: collapse just isn't remembered.
+  }
+});
+
+// Inline section rename: the pencil swaps the header label for an input.
+function setRenaming(head, renaming) {
+  head.classList.toggle('renaming', renaming);
+  const form = head.querySelector('form.rename');
+  form.hidden = !renaming;
+  if (renaming) form.querySelector('input').select();
+}
+document.addEventListener('click', (event) => {
+  const button = event.target.closest('[data-rename]');
+  if (button) setRenaming(button.closest('.group-head'), true);
+});
+document.addEventListener('keydown', (event) => {
+  const form = event.target.closest?.('form.rename');
+  if (form && event.key === 'Escape') {
+    form.reset();
+    setRenaming(form.closest('.group-head'), false);
+  }
+});
+document.addEventListener('focusout', (event) => {
+  const form = event.target.closest?.('form.rename');
+  if (!form || form.classList.contains('htmx-request')) return;
+  const input = form.querySelector('input');
+  if (input.value.trim() && input.value !== input.defaultValue) htmx.trigger(form, 'submit');
+  else setRenaming(form.closest('.group-head'), false);
+});
+
+// Dropdown menus (<details class="menu">) close on outside click.
+document.addEventListener('click', (event) => {
+  for (const menu of document.querySelectorAll('details.menu[open]')) {
+    if (!menu.contains(event.target)) menu.open = false;
+  }
+});
+
+document.addEventListener('DOMContentLoaded', () => {
+  formatTimes(document);
+  applyCollapsed(document);
+});
+document.addEventListener('htmx:load', (event) => {
+  formatTimes(event.detail.elt);
+  applyCollapsed(event.detail.elt.parentNode ?? event.detail.elt);
+});
 document.addEventListener('toast', (event) => showToast(event.detail.value));
 document.addEventListener('htmx:responseError', (event) => {
   const text = event.detail.xhr.responseText || event.detail.xhr.statusText;

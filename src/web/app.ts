@@ -1,9 +1,9 @@
-import { createRequire } from 'node:module';
 import path from 'node:path';
 import { serveStatic } from '@hono/node-server/serve-static';
-import { Hono } from 'hono';
+import { type Context, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { UserError } from '../lib/errors.js';
+import { HTMX_FILE, PUBLIC_DIR, cacheControl } from './assets.js';
 import { csrfGuard } from './csrf-guard.js';
 import type { WebDeps } from './deps.js';
 import { adminRoutes } from './routes/admin-routes.js';
@@ -12,8 +12,9 @@ import { postsRoutes } from './routes/posts-routes.js';
 import { promptsRoutes } from './routes/prompts-routes.js';
 import { sectionsRoutes } from './routes/sections-routes.js';
 
-const PUBLIC_DIR = path.resolve(import.meta.dirname, '../../public');
-const HTMX_FILE = createRequire(import.meta.url).resolve('htmx.org/dist/htmx.min.js');
+function onFound(_path: string, c: Context): void {
+  c.header('Cache-Control', cacheControl(c.req.query('v')));
+}
 
 export function createApp(deps: WebDeps): Hono {
   const app = new Hono();
@@ -22,13 +23,14 @@ export function createApp(deps: WebDeps): Hono {
   app.get('/healthz', (c) => c.json({ ok: true }));
   app.get(
     '/static/vendor/htmx.min.js',
-    serveStatic({ path: path.relative(process.cwd(), HTMX_FILE) }),
+    serveStatic({ path: path.relative(process.cwd(), HTMX_FILE), onFound }),
   );
   app.use(
     '/static/*',
     serveStatic({
       root: path.relative(process.cwd(), PUBLIC_DIR),
       rewriteRequestPath: (p) => p.replace(/^\/static/, ''),
+      onFound,
     }),
   );
 

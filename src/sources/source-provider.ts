@@ -1,5 +1,6 @@
 import type { ContentType } from '../domain/content-type.js';
 import type { Channel, FetchedMedia, FetchedPost, Post } from '../domain/models.js';
+import type { Image } from '../lib/http.js';
 
 export interface ResolvedChannel {
   externalId: string;
@@ -31,4 +32,6 @@ export interface SourceProvider {
   fetchPage(channel: ChannelRef, cursor: string | null, limit: number): Promise<PostPage>;
   /** Fresh media sources right before analysis, for sources whose media links expire. */
   refreshMedia?(channel: ChannelRef, post: Post): Promise<FetchedMedia[]>;
+  /** Small channel picture; `null` when the channel has none. */
+  avatar?(channel: ChannelRef): Promise<Image | null>;
 }

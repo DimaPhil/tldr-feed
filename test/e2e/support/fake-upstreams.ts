@@ -38,6 +38,12 @@ for (let i = 1; i <= 25; i++) {
   addMessage(`Widget update ${i}\nDetails about widget ${i}`, i % 5 === 0, date);
 }
 
+// 1×1 PNG.
+const AVATAR_PNG = Buffer.from(
+  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
+  'base64',
+);
+
 function send(res: ServerResponse, status: number, body: unknown) {
   res.writeHead(status, { 'content-type': 'application/json' });
   res.end(JSON.stringify(body));
@@ -67,6 +73,10 @@ function telegram(url: URL, res: ServerResponse) {
       data: page,
       meta: { next_before_id: more ? Number(page.at(-1)!.id) : null },
     });
+  }
+  if (url.pathname === `/tg/chats/${CHAT_ID}/photo`) {
+    res.writeHead(200, { 'content-type': 'image/png' });
+    return res.end(AVATAR_PNG);
   }
   send(res, 404, {});
 }

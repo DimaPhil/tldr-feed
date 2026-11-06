@@ -3,6 +3,7 @@ import { UserError } from '../../lib/errors.js';
 import type { WebDeps } from '../deps.js';
 import { formFields, found, intParam, toast } from '../http-helpers.js';
 import { ChannelGroups } from '../views/components/channel-groups.js';
+import { SectionPicker } from '../views/components/section-picker.js';
 
 /** Sections group channels on the channels page; a channel belongs to at most one. */
 export function sectionsRoutes(deps: WebDeps): Hono {
@@ -27,7 +28,15 @@ export function sectionsRoutes(deps: WebDeps): Hono {
     const id = intParam(c, 'id');
     found(await deps.sections.get(id));
     await deps.sections.rename(id, await sectionName(c));
-    return c.body(null, 204);
+    return groups(c);
+  });
+
+  app.post('/sections/:id/move', async (c) => {
+    const id = intParam(c, 'id');
+    found(await deps.sections.get(id));
+    const { before = '' } = await formFields(c);
+    await deps.sections.move(id, before ? Number(before) || null : null);
+    return groups(c);
   });
 
   app.delete('/sections/:id', async (c) => {
@@ -38,11 +47,11 @@ export function sectionsRoutes(deps: WebDeps): Hono {
   app.post('/channels/:id/section', async (c) => {
     const { sectionId = '' } = await formFields(c);
     const section = sectionId ? found(await deps.sections.get(Number(sectionId) || 0)) : null;
-    found(await deps.channels.setSection(intParam(c, 'id'), section?.id ?? null));
-    // Drag and drop re-renders the groups; other callers (the channel page) just confirm.
+    const channel = found(await deps.channels.setSection(intParam(c, 'id'), section?.id ?? null));
+    // Dragging re-renders the groups; the channel page re-renders its section menu.
     if (c.req.header('HX-Target') === 'channel-groups') return groups(c);
-    toast(c, section ? `Moved to ${section.name}` : 'Moved to Channels');
-    return c.body(null, 204);
+    toast(c, section ? `Moved to ${section.name}` : 'Removed from section');
+    return c.html(<SectionPicker channel={channel} sections={await deps.sections.list()} />);
   });
 
   return app;

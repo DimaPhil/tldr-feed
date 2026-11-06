@@ -76,6 +76,8 @@ test('adding a channel previews its latest posts', async ({ page }) => {
   await preview.getByRole('button', { name: 'Add' }).click();
   await expect(page).toHaveURL(/\/channels\/\d+$/);
   await expect(page.locator('h1')).toContainText('Demo Channel');
+  const avatar = page.locator('h1 .channel-avatar img');
+  await expect(avatar).toHaveJSProperty('naturalWidth', 1);
 });
 
 test('channel view pages through history and filters', async ({ page }) => {
@@ -175,26 +177,50 @@ test('renaming a category retags analyzed posts', async ({ page }) => {
   await expect(page.locator('article.post').first().locator('.tag')).toHaveText('Devices');
 });
 
-test('channels are grouped into sections that give analysis context', async ({ page }) => {
-  await page.goto('/');
-  await page.getByRole('button', { name: 'New section' }).click();
-  const dialog = page.locator('#new-section');
-  await dialog.getByLabel('Section name').fill('Gadget news');
-  await dialog.getByRole('button', { name: 'Create' }).click();
-  await expect(dialog).not.toBeVisible();
+test('channels are grouped into Slack-style sections', async ({ page }) => {
+  const group = (name: string) =>
+    page.locator('.channel-group', { has: page.locator('.group-name', { hasText: name }) });
+  const names = page.locator('.channel-group .group-name');
 
-  const section = page.locator('.channel-group', { has: page.locator('input.group-name') });
-  await expect(section.locator('input.group-name')).toHaveValue('Gadget news');
+  await page.goto('/');
+  for (const name of ['Gadget news', 'Second']) {
+    await page.getByRole('button', { name: 'New section' }).click();
+    const dialog = page.locator('#new-section');
+    await dialog.getByLabel('Section name').fill(name);
+    await dialog.getByRole('button', { name: 'Create' }).click();
+    await expect(dialog).not.toBeVisible();
+  }
+  await expect(names).toHaveText(['Gadget news', 'Second', 'Channels']);
+
   await page
     .locator('.channel-row', { hasText: 'Demo Channel' })
-    .dragTo(section.locator('.channel-list'));
-  await expect(section.locator('.channel-row')).toContainText('Demo Channel');
-  await page.reload();
-  await expect(section.locator('.channel-row')).toContainText('Demo Channel');
+    .dragTo(group('Gadget news').locator('.channel-list'));
+  await expect(group('Gadget news').locator('.channel-row')).toContainText('Demo Channel');
 
+  await group('Second').locator('.group-head').dragTo(group('Gadget news').locator('.group-head'));
+  await expect(names).toHaveText(['Second', 'Gadget news', 'Channels']);
+
+  await group('Second').getByRole('button', { name: 'Rename section' }).click();
+  await group('Second').getByLabel('Section name').fill('Later');
+  await page.keyboard.press('Enter');
+  await expect(names).toHaveText(['Later', 'Gadget news', 'Channels']);
+
+  await group('Gadget news').getByRole('button', { name: 'Collapse Gadget news' }).click();
+  await expect(group('Gadget news').locator('.channel-row')).toBeHidden();
+  await page.reload();
+  await expect(group('Gadget news').locator('.channel-row')).toBeHidden();
+  await expect(group('Gadget news').locator('.count')).toHaveText('1');
+  await group('Gadget news').getByRole('button', { name: 'Collapse Gadget news' }).click();
+  await expect(group('Gadget news').locator('.channel-row')).toContainText('Demo Channel');
+
+  page.once('dialog', (dialog) => void dialog.accept());
+  await group('Later').getByRole('button', { name: 'Delete section' }).click();
+  await expect(names).toHaveText(['Gadget news', 'Channels']);
+
+  // The section is analysis context and can be changed from the channel page.
   await page.goto((await page.getByRole('link', { name: /Demo Channel/ }).getAttribute('href'))!);
-  const select = page.getByLabel('Section', { exact: true });
-  await expect(select.locator('option:checked')).toHaveText('Gadget news');
+  const picker = page.locator('#section-picker');
+  await expect(picker.locator('summary')).toHaveText('Gadget news');
   await page
     .locator('article.post')
     .first()
@@ -205,8 +231,10 @@ test('channels are grouped into sections that give analysis context', async ({ p
     expect(requests).toContain('Channel section: Gadget news');
   }).toPass({ timeout: 15_000 });
 
-  await select.selectOption('');
-  await expect(page.locator('#toast')).toHaveText('Moved to Channels');
+  await picker.locator('summary').click();
+  await page.getByRole('menuitemradio', { name: 'No section' }).click();
+  await expect(page.locator('#toast')).toHaveText('Removed from section');
+  await expect(page.locator('#section-picker summary')).toHaveText('No section');
 });
 
 test('cross-site writes are rejected', async ({ page }) => {
