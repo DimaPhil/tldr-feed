@@ -1,0 +1,167 @@
+import type { FetchedMedia, FetchedPost } from '../../domain/models.js';
+import { UserError } from '../../lib/errors.js';
+import { extractUrls, uniqueStrings } from '../../lib/links.js';
+
+/** The subset of the FxTwitter v2 API (`api.fxtwitter.com/2`) this source reads. */
+export interface FxUser {
+  id: string;
+  screen_name: string;
+  name?: string;
+  avatar_url?: string | null;
+  protected?: boolean;
+}
+
+export interface FxMediaFormat {
+  url: string;
+  container?: string;
+  bitrate?: number;
+}
+
+export interface FxMedia {
+  type: string;
+  url: string;
+  thumbnail_url?: string | null;
+  formats?: FxMediaFormat[];
+}
+
+export interface FxStatus {
+  type?: 'status';
+  id: string;
+  url: string;
+  text: string;
+  created_timestamp: number;
+  author: { id: string; screen_name: string };
+  replying_to?: unknown;
+  reposted_by?: unknown;
+  quote?: FxStatus | null;
+  media?: { all?: FxMedia[] } | null;
+}
+
+/** A self-thread grouped by `groupthreads=true`, oldest status first. */
+export interface FxThread {
+  type: 'thread';
+  conversation_id: string;
+  statuses: FxStatus[];
+}
+
+export type FxTimelineEntry = FxStatus | FxThread;
+
+/** Short side of the videos sent for analysis: enough for frames, far below 4K downloads. */
+const MAX_VIDEO_SIDE = 720;
+
+/**
+ * Maps a grouped timeline page (newest first) to the account's own posts. Reposts and replies
+ * to other accounts are skipped; a self-thread becomes one post keyed by its first status.
+ */
+export function xPosts(entries: FxTimelineEntry[], authorId: string): FetchedPost[] {
+  return entries.flatMap((entry) => {
+    const statuses = entry.type === 'thread' ? threadStatuses(entry, authorId) : [entry];
+    const first = statuses[0];
+    return first && isOwnPost(first, authorId) ? [toPost(statuses)] : [];
+  });
+}
+
+function threadStatuses(thread: FxThread, authorId: string): FxStatus[] {
+  return thread.statuses
+    .filter((status) => status.author.id === authorId && !status.reposted_by)
+    .toSorted((a, b) => (BigInt(a.id) < BigInt(b.id) ? -1 : 1));
+}
+
+function isOwnPost(status: FxStatus, authorId: string): boolean {
+  return status.author.id === authorId && !status.reposted_by && !status.replying_to;
+}
+
+function toPost(statuses: FxStatus[]): FetchedPost {
+  const first = statuses[0]!;
+  const quotes = statuses.flatMap((status) => (status.quote ? [status.quote] : []));
+  const text = [
+    ...statuses.map((status) => status.text.trim()),
+    ...quotes.map((quote) => `Quoting @${quote.author.screen_name}: ${quote.text.trim()}`),
+  ]
+    .filter(Boolean)
+    .join('\n\n');
+  return {
+    externalId: first.id,
+    publishedAt: new Date(first.created_timestamp * 1000),
+    text,
+    url: first.url,
+    links: uniqueStrings([
+      ...statuses.flatMap((status) => extractUrls(status.text)),
+      ...quotes.map((quote) => quote.url),
+    ]),
+    media: [...statuses, ...quotes].flatMap(statusMedia),
+  };
+}
+
+function statusMedia(status: FxStatus): FetchedMedia[] {
+  return (status.media?.all ?? []).flatMap((media): FetchedMedia[] => {
+    if (media.type === 'photo') {
+      const uri = photoSize(media.url, 'large');
+      return [
+        {
+          contentType: 'image',
+          url: uri,
+          thumbnailUrl: photoSize(media.url, 'small'),
+          source: { kind: 'http', uri },
+        },
+      ];
+    }
+    if (media.type === 'video' || media.type === 'gif')
+      return [
+        {
+          contentType: 'video',
+          url: status.url,
+          thumbnailUrl: media.thumbnail_url ?? null,
+          source: { kind: 'http', uri: videoUrl(media) },
+        },
+      ];
+    return [];
+  });
+}
+
+function photoSize(url: string, name: 'large' | 'small'): string {
+  const sized = new URL(url);
+  sized.searchParams.set('name', name);
+  return sized.href;
+}
+
+/** Best MP4 whose short side fits `MAX_VIDEO_SIDE`, else the lightest MP4. */
+export function videoUrl(media: FxMedia): string {
+  const mp4 = (media.formats ?? []).filter(
+    (format) => format.container === 'mp4' || /\.mp4(?:\?|$)/.test(format.url),
+  );
+  const fitting = mp4
+    .filter((format) => (shortSide(format.url) ?? Infinity) <= MAX_VIDEO_SIDE)
+    .toSorted((a, b) => (b.bitrate ?? 0) - (a.bitrate ?? 0));
+  const lightest = mp4.toSorted((a, b) => (a.bitrate ?? 0) - (b.bitrate ?? 0));
+  return fitting[0]?.url ?? lightest[0]?.url ?? media.url;
+}
+
+function shortSide(url: string): number | null {
+  const size = /\/(\d+)x(\d+)\//.exec(url);
+  return size ? Math.min(Number(size[1]), Number(size[2])) : null;
+}
+
+const RESERVED = new Set([
+  'compose',
+  'explore',
+  'hashtag',
+  'home',
+  'i',
+  'intent',
+  'messages',
+  'notifications',
+  'search',
+  'settings',
+  'share',
+]);
+const PROFILE =
+  /^(?:(?:https?:\/\/)?(?:www\.|mobile\.)?(?:x|twitter)\.com\/)?@?([A-Za-z0-9_]{1,15})(?:[/?#].*)?$/i;
+
+/** Accepts `@handle`, `handle` and x.com / twitter.com profile URLs; returns the bare handle. */
+export function xHandle(input: string): string {
+  const handle = PROFILE.exec(input.trim())?.[1];
+  if (!handle || RESERVED.has(handle.toLowerCase()))
+    throw new UserError('Enter the X @handle or profile URL');
+  return handle;
+}

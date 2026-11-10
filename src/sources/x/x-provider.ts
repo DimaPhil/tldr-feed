@@ -1,0 +1,80 @@
+import { UserError } from '../../lib/errors.js';
+import { HttpError, type Image, fetchImage, fetchJson } from '../../lib/http.js';
+import type { ChannelRef, PostPage, ResolvedChannel, SourceProvider } from '../source-provider.js';
+import { type FxTimelineEntry, type FxUser, xHandle, xPosts } from './x-mapper.js';
+
+/** Public FxTwitter API: no account or key; media links point at X's own CDN. */
+const API = 'https://api.fxtwitter.com/2';
+
+interface ProfileResponse {
+  user?: FxUser;
+}
+
+interface TimelineResponse {
+  results?: FxTimelineEntry[];
+  cursor?: { bottom?: string | null };
+}
+
+/**
+ * X accounts through FxTwitter. Own posts and self-threads only (no reposts or replies).
+ * Photos and videos go to Media Ingest as direct CDN links. No `latestMarkers`: a marker would
+ * cost the same single request as a sync.
+ */
+export class XProvider implements SourceProvider {
+  readonly id = 'x';
+  readonly label = 'X';
+  readonly contentTypes = ['text', 'image', 'video'] as const;
+  readonly inputHint = '@handle or profile URL';
+
+  constructor(private readonly api = API) {}
+
+  async resolve(input: string): Promise<ResolvedChannel> {
+    const user = await this.profile(xHandle(input));
+    if (user.protected) throw new UserError('Protected X accounts are not supported');
+    return {
+      externalId: user.id,
+      handle: `@${user.screen_name}`,
+      title: user.name || user.screen_name,
+      url: `https://x.com/${user.screen_name}`,
+      ...(user.avatar_url ? { avatarUrl: user.avatar_url } : {}),
+    };
+  }
+
+  async fetchPage(channel: ChannelRef, cursor: string | null, limit: number): Promise<PostPage> {
+    const params = new URLSearchParams({
+      count: String(Math.min(limit, 100)),
+      groupthreads: 'true',
+    });
+    if (cursor) params.set('cursor', cursor);
+    const page = await fetchJson<TimelineResponse>(
+      `${this.api}/profile/${encodeURIComponent(bareHandle(channel))}/statuses?${params}`,
+    );
+    const entries = page.results ?? [];
+    const next = page.cursor?.bottom ?? null;
+    return {
+      posts: xPosts(entries, channel.externalId),
+      nextCursor: entries.length > 0 && next !== cursor ? next : null,
+    };
+  }
+
+  async avatar(channel: ChannelRef): Promise<Image | null> {
+    const url = (await this.profile(bareHandle(channel))).avatar_url;
+    return url ? fetchImage(url) : null;
+  }
+
+  private async profile(handle: string): Promise<FxUser> {
+    try {
+      const { user } = await fetchJson<ProfileResponse>(
+        `${this.api}/profile/${encodeURIComponent(handle)}`,
+      );
+      if (user) return user;
+    } catch (error) {
+      if (!(error instanceof HttpError && error.status === 404)) throw error;
+    }
+    throw new UserError(`X account @${handle} not found`);
+  }
+}
+
+function bareHandle(channel: ChannelRef): string {
+  return channel.handle.replace(/^@/, '');
+}

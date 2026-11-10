@@ -1,12 +1,12 @@
 # tldr-feed
 
-Monitors channels (Telegram, YouTube, Discord), stores their posts and analyzes them: media through [Media Ingest](https://github.com/DimaPhil/media-ingester), post text through an LLM called directly. Single user, no auth — keep it on a private network.
+Monitors channels (Telegram, YouTube, Discord, X), stores their posts and analyzes them: media through [Media Ingest](https://github.com/DimaPhil/media-ingester), post text through an LLM called directly. Single user, no auth — keep it on a private network.
 
 ## How it works
 
 ```mermaid
 flowchart LR
-  S[Source provider<br/>Telegram · YouTube · Discord] -->|fetchPage| C[ChannelService]
+  S[Source provider<br/>Telegram · YouTube · Discord · X] -->|fetchPage| C[ChannelService]
   M[ChannelMonitor<br/>auto-followed channels] --> C
   C --> DB[(Postgres / Neon)]
   UI[Web UI<br/>Hono JSX + htmx] --> C
@@ -22,9 +22,10 @@ flowchart LR
 - **Analysis**: each media item becomes a Media Ingest understanding job; the text prompt then receives the post text plus the media findings. Posts without text use the media analysis as the summary. Every prompt gets the Admin categories appended and must end with a `Categories:` line, which is parsed into tags.
 - **Stored per post**: original text, permalink and links, media links (not files), per-media analysis, summary and categories. Full-text search over text and summary.
 - **Sections** group channels on the channels page, Slack-style: drag channels between sections, drag section headers to reorder, collapse per browser; the channel page has a section menu too. A channel's section is passed to every prompt as a one-line context (`Channel section: AI`).
-- **Avatars** come from the source (`SourceProvider.avatar`: Telegram proxy `/chats/{id}/photo`, YouTube channel thumbnail, Discord server icon), are stored once in `channel_avatars` and served with a versioned URL. Missing ones are retried on startup.
+- **X** reads the public [FxTwitter API](https://github.com/FxEmbed/FxEmbed) (`api.fxtwitter.com/2`, no account or key). Only the account's own posts are stored: reposts and replies are skipped, and a self-thread becomes one post keyed by its first status (`groupthreads=true`). Quotes are inlined into the text. Photos and videos go to Media Ingest as direct `twimg.com` links (`http` source); videos use the best MP4 whose short side is at most 720 px. Protected accounts are not supported; a renamed account must be re-added.
+- **Avatars** come from the source (`SourceProvider.avatar`: Telegram proxy `/chats/{id}/photo`, YouTube channel thumbnail, Discord server icon, X profile picture), are stored once in `channel_avatars` and served with a versioned URL. Missing ones are retried on startup.
 - **Auto-follow** (per channel, off by default) keeps the channel current and queues posts published after it was switched on. Without it, analysis is manual per post.
-- **Cheap monitoring.** Every `POLL_INTERVAL_SECONDS` the monitor asks each source for batched newest-item markers (`SourceProvider.latestMarkers`) and fully syncs only channels whose marker changed, or that weren't fully synced for 6 h: YouTube reads the free channel RSS feeds (no API quota; ~15 min lag), Discord reads one channel list per server, Telegram asks the proxy once per 100 channels (`/chats/latest`). Telegram also pushes: following a channel joins it (muted, archived) and the monitor keeps one `/updates/stream` open for all followed channels, syncing exactly the channel that got a post. Manual refresh always syncs.
+- **Cheap monitoring.** Every `POLL_INTERVAL_SECONDS` the monitor asks each source for batched newest-item markers (`SourceProvider.latestMarkers`) and fully syncs only channels whose marker changed, or that weren't fully synced for 6 h: YouTube reads the free channel RSS feeds (no API quota; ~15 min lag), Discord reads one channel list per server, Telegram asks the proxy once per 100 channels (`/chats/latest`). X has no markers: a marker would cost the same single request as a sync, so X channels sync every poll. Telegram also pushes: following a channel joins it (muted, archived) and the monitor keeps one `/updates/stream` open for all followed channels, syncing exactly the channel that got a post. Manual refresh always syncs.
 - **Secrets** (API keys/tokens) are entered in Admin → Integrations and stored AES-GCM-encrypted. The key comes from `APP_SECRET_KEY` or a generated `DATA_DIR/secret.key`; losing it means re-entering secrets.
 
 ## Develop
