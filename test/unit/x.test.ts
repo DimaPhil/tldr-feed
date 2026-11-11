@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { UserError } from '../../src/lib/errors.js';
+import { findToggle, readOptions } from '../../src/sources/channel-options.js';
 import {
   type FxStatus,
   type FxTimelineEntry,
@@ -163,6 +164,51 @@ describe('x posts', () => {
     ]);
   });
 
+  it('keeps reposts when asked, dated just before the newer entry above them', () => {
+    const hour = 3600;
+    const entries: FxTimelineEntry[] = [
+      status('50', { created_timestamp: 10 * hour }),
+      status('49', { author: OTHER, reposted_by: OWNER, created_timestamp: 2 * hour }),
+      status('48', { author: OWNER, reposted_by: OWNER, created_timestamp: 1 * hour }),
+      status('47', { author: OTHER, reposted_by: OWNER, created_timestamp: 9 * hour }),
+      status('46', { created_timestamp: 8 * hour }),
+    ];
+    const posts = xPosts(entries, '1', { reposts: true, newest: null });
+    expect(posts.map((post) => [post.externalId, post.publishedAt.getTime()])).toEqual([
+      ['50', 10 * hour * 1000],
+      ['49', 10 * hour * 1000 - 1],
+      ['47', 10 * hour * 1000 - 3],
+      ['46', 8 * hour * 1000],
+    ]);
+    expect(posts[1]?.text).toBe('Repost of @other:\n\npost 49');
+    expect(xPosts(entries, '1').map((post) => post.externalId)).toEqual(['50', '46']);
+  });
+
+  it('dates a repost below a thread before the thread’s first status', () => {
+    const thread: FxTimelineEntry = {
+      type: 'thread',
+      conversation_id: '80',
+      statuses: [
+        status('80', { created_timestamp: 100 }),
+        status('81', { created_timestamp: 300 }),
+      ],
+    };
+    const repost = status('79', { author: OTHER, reposted_by: OWNER, created_timestamp: 50 });
+    const posts = xPosts([thread, repost], '1', { reposts: true, newest: null });
+    expect(posts.map((post) => post.publishedAt.getTime())).toEqual([100_000, 99_999]);
+  });
+
+  it('caps the newest reposts by the fetch time, or the page itself on older pages', () => {
+    const entries = [status('60', { author: OTHER, reposted_by: OWNER, created_timestamp: 100 })];
+    const newest = new Date(500_000);
+    expect(xPosts(entries, '1', { reposts: true, newest })[0]?.publishedAt).toEqual(
+      new Date(499_999),
+    );
+    expect(xPosts(entries, '1', { reposts: true, newest: null })[0]?.publishedAt).toEqual(
+      new Date(100_000),
+    );
+  });
+
   it('falls back to the lightest mp4, then the media url', () => {
     const big = VIDEO_FORMATS.filter(
       (format) => !format.url.includes('x270') && !format.url.includes('x720'),
@@ -171,6 +217,22 @@ describe('x posts', () => {
       'https://video.twimg.com/v/vid/avc1/1920x1080/c.mp4',
     );
     expect(videoUrl({ type: 'video', url: 'https://v/default.mp4' })).toBe('https://v/default.mp4');
+  });
+});
+
+describe('channel options', () => {
+  const toggles = [{ key: 'reposts', label: 'Reposts', tip: '', default: false }] as const;
+
+  it('reads stored JSON leniently: unknown keys ignored, missing or malformed ones defaulted', () => {
+    expect(readOptions(toggles, { reposts: true, removed: 1 })).toEqual({ reposts: true });
+    expect(readOptions(toggles, { reposts: 'yes' })).toEqual({ reposts: false });
+    expect(readOptions(toggles, null)).toEqual({ reposts: false });
+    expect(readOptions(toggles, undefined)).toEqual({ reposts: false });
+  });
+
+  it('rejects options the source does not declare', () => {
+    expect(findToggle(toggles, 'reposts').key).toBe('reposts');
+    expect(() => findToggle(toggles, 'replies')).toThrow(UserError);
   });
 });
 
@@ -234,5 +296,26 @@ describe('x provider', () => {
     expect(first.nextCursor).toBe('B1');
     expect((await provider.fetchPage(channel, 'B1', 20)).nextCursor).toBeNull();
     expect(calls).toHaveLength(2);
+  });
+
+  it('includes reposts only for channels that opted in', async () => {
+    stubFetch({
+      '/profile/owner/statuses?count=20&groupthreads=true': {
+        body: {
+          results: [status('71', { author: OTHER, reposted_by: OWNER }), status('70')],
+          cursor: { bottom: 'B1' },
+        },
+      },
+    });
+    const provider = new XProvider('https://fx.test/2', () => 2_000_000_000_000);
+    const ids = async (options?: Record<string, unknown>) =>
+      (await provider.fetchPage({ ...channel, options }, null, 20)).posts.map((p) => p.externalId);
+    expect(await ids()).toEqual(['70']);
+    expect(await ids({ reposts: false })).toEqual(['70']);
+    expect(await ids({ reposts: true })).toEqual(['71', '70']);
+    expect(
+      (await provider.fetchPage({ ...channel, options: { reposts: true } }, null, 20)).posts[0]
+        ?.publishedAt,
+    ).toEqual(new Date(2_000_000_000_000 - 1));
   });
 });

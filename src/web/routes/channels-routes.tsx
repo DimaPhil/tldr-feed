@@ -3,6 +3,8 @@ import { errorMessage } from '../../lib/errors.js';
 import type { WebDeps } from '../deps.js';
 import { formFields, found, intParam, renderPage, toast } from '../http-helpers.js';
 import { llmOptions } from '../llm-options.js';
+import { findToggle } from '../../sources/channel-options.js';
+import { ChannelOptionsMenu } from '../views/components/channel-options-menu.js';
 import { ChannelPreview, PreviewError } from '../views/components/channel-preview.js';
 import { FollowToggle } from '../views/components/follow-toggle.js';
 import { PostList } from '../views/components/post-list.js';
@@ -98,6 +100,16 @@ export function channelsRoutes(deps: WebDeps): Hono {
     // Joining and restarting pushes runs in the background; failures only log.
     void deps.monitor.followChanged(channel).catch(() => {});
     return c.html(<FollowToggle channel={channel} />);
+  });
+
+  app.post('/channels/:id/options', async (c) => {
+    const id = intParam(c, 'id');
+    const { key = '', enabled } = await formFields(c);
+    const { toggles = [] } = deps.sources.get(found(await deps.channels.get(id)).provider);
+    const toggle = findToggle(toggles, key);
+    // Takes effect from the next sync; posts already stored stay as they are.
+    const channel = found(await deps.channels.setOption(id, toggle.key, enabled === 'true'));
+    return c.html(<ChannelOptionsMenu channel={channel} toggles={toggles} />);
   });
 
   app.post('/channels/:id/sync', async (c) => {

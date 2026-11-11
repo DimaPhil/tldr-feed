@@ -3,6 +3,7 @@ import type { Category, Channel, Prompt, Section } from '../../../domain/models.
 import type { SourceProvider } from '../../../sources/source-provider.js';
 import { ChannelAvatar } from '../components/channel-avatar.js';
 import { CheckStatus } from '../components/check-status.js';
+import { ChannelOptionsMenu } from '../components/channel-options-menu.js';
 import { FollowToggle } from '../components/follow-toggle.js';
 import { Icon } from '../components/icon.js';
 import { PostList } from '../components/post-list.js';
@@ -38,6 +39,7 @@ export function ChannelPage(props: Props) {
         </div>
         <div class="toolbar">
           {sections.length > 0 ? <SectionPicker channel={channel} sections={sections} /> : null}
+          <ChannelOptionsMenu channel={channel} toggles={source.toggles} />
           <CheckStatus channel={channel} />
           <FollowToggle channel={channel} />
           <button

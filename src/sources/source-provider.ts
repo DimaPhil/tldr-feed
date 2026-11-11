@@ -1,6 +1,7 @@
 import type { ContentType } from '../domain/content-type.js';
 import type { Channel, FetchedMedia, FetchedPost, Post } from '../domain/models.js';
 import type { Image } from '../lib/http.js';
+import type { ChannelToggle } from './channel-options.js';
 
 export interface ResolvedChannel {
   externalId: string;
@@ -18,7 +19,9 @@ export interface PostPage {
   nextCursor: string | null;
 }
 
-export type ChannelRef = Pick<Channel, 'externalId' | 'handle' | 'url'>;
+/** `options` is absent before the channel is stored (preview, add): toggles take their defaults. */
+export type ChannelRef = Pick<Channel, 'externalId' | 'handle' | 'url'> &
+  Partial<Pick<Channel, 'options'>>;
 
 /** A place posts come from (Telegram, YouTube, ...). Adding a source = one implementation. */
 export interface SourceProvider {
@@ -28,6 +31,8 @@ export interface SourceProvider {
   readonly contentTypes: readonly ContentType[];
   /** Example of accepted channel input, shown as a placeholder. */
   readonly inputHint: string;
+  /** Per-channel settings this source honours; read them with `readOptions`. */
+  readonly toggles?: readonly ChannelToggle[];
 
   resolve(input: string): Promise<ResolvedChannel>;
   /** `cursor = null` returns the latest posts. */

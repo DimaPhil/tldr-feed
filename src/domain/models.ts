@@ -18,6 +18,8 @@ export interface Channel {
   latestMarker: string | null;
   syncedAt: Date | null;
   avatarUpdatedAt: Date | null;
+  /** Source-specific settings as stored (loose JSON); typed through the source's toggles. */
+  options: Record<string, unknown>;
   createdAt: Date;
 }
 

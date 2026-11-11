@@ -1,5 +1,6 @@
 import { UserError } from '../../lib/errors.js';
 import { HttpError, type Image, fetchImage, fetchJson } from '../../lib/http.js';
+import { type ChannelToggle, readOptions } from '../channel-options.js';
 import type { ChannelRef, PostPage, ResolvedChannel, SourceProvider } from '../source-provider.js';
 import { type FxTimelineEntry, type FxUser, xHandle, xPosts } from './x-mapper.js';
 
@@ -15,8 +16,18 @@ interface TimelineResponse {
   cursor?: { bottom?: string | null };
 }
 
+const TOGGLES = [
+  {
+    key: 'reposts',
+    label: 'Include reposts',
+    tip: 'Also keep posts this account reposts from others',
+    default: false,
+  },
+] as const satisfies readonly ChannelToggle[];
+
 /**
- * X accounts through FxTwitter. Own posts and self-threads only (no reposts or replies).
+ * X accounts through FxTwitter. Own posts and self-threads, plus reposts when the channel opts
+ * in; replies to others are skipped.
  * Photos and videos go to Media Ingest as direct CDN links. No `latestMarkers`: a marker would
  * cost the same single request as a sync.
  */
@@ -25,8 +36,12 @@ export class XProvider implements SourceProvider {
   readonly label = 'X';
   readonly contentTypes = ['text', 'image', 'video'] as const;
   readonly inputHint = '@handle or profile URL';
+  readonly toggles = TOGGLES;
 
-  constructor(private readonly api = API) {}
+  constructor(
+    private readonly api = API,
+    private readonly now: () => number = Date.now,
+  ) {}
 
   async resolve(input: string): Promise<ResolvedChannel> {
     const user = await this.profile(xHandle(input));
@@ -51,8 +66,12 @@ export class XProvider implements SourceProvider {
     );
     const entries = page.results ?? [];
     const next = page.cursor?.bottom ?? null;
+    const { reposts } = readOptions(TOGGLES, channel.options);
     return {
-      posts: xPosts(entries, channel.externalId),
+      posts: xPosts(entries, channel.externalId, {
+        reposts,
+        newest: cursor ? null : new Date(this.now()),
+      }),
       nextCursor: entries.length > 0 && next !== cursor ? next : null,
     };
   }

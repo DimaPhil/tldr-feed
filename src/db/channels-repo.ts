@@ -65,6 +65,14 @@ export class ChannelsRepo {
     return row ?? null;
   }
 
+  /** Sets one option, keeping the others (including ones the code no longer declares). */
+  async setOption(id: number, key: string, value: boolean): Promise<Channel | null> {
+    const [row] = await this.sql<Channel[]>`
+      update channels set options = options || jsonb_build_object(${key}::text, ${value}::boolean)
+      where id = ${id} returning *`;
+    return row ?? null;
+  }
+
   listWithoutAvatar(): Promise<Channel[]> {
     return this.sql<Channel[]>`select * from channels where avatar_updated_at is null order by id`;
   }

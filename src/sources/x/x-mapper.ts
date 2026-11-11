@@ -49,16 +49,48 @@ export type FxTimelineEntry = FxStatus | FxThread;
 /** Short side of the videos sent for analysis: enough for frames, far below 4K downloads. */
 const MAX_VIDEO_SIDE = 720;
 
+export interface XPostOptions {
+  /** Include other accounts' posts this account reposted. */
+  reposts: boolean;
+  /** Fetch time when the page is the newest one; caps the newest reposts' estimated time. */
+  newest: Date | null;
+}
+
 /**
- * Maps a grouped timeline page (newest first) to the account's own posts. Reposts and replies
- * to other accounts are skipped; a self-thread becomes one post keyed by its first status.
+ * Maps a grouped timeline page (newest first) to the account's posts: own posts, self-threads as
+ * one post keyed by their first status, and optionally reposts. Replies to others are skipped.
  */
-export function xPosts(entries: FxTimelineEntry[], authorId: string): FetchedPost[] {
-  return entries.flatMap((entry) => {
+export function xPosts(
+  entries: FxTimelineEntry[],
+  authorId: string,
+  { reposts, newest }: XPostOptions = { reposts: false, newest: null },
+): FetchedPost[] {
+  const times = entries.map(entryTime);
+  // FxTwitter gives a repost only its original's time, but the timeline is in repost order: a
+  // repost happened before the entry above it. Each repost takes the latest time that allows.
+  let bound = newest?.getTime() ?? Math.max(0, ...times) + 1;
+  return entries.flatMap((entry, index) => {
+    const time = times[index]!;
+    if (entry.type !== 'thread' && entry.reposted_by) {
+      bound = Math.max(time, bound - 1);
+      // Self-reposts repeat a post the channel already has.
+      return reposts && entry.author.id !== authorId ? [toPost([entry], new Date(bound))] : [];
+    }
+    bound = time;
     const statuses = entry.type === 'thread' ? threadStatuses(entry, authorId) : [entry];
     const first = statuses[0];
     return first && isOwnPost(first, authorId) ? [toPost(statuses)] : [];
   });
+}
+
+/**
+ * An entry's date in milliseconds; a thread is dated by its first status like its post, so
+ * reposts below it keep the feed in timeline order.
+ */
+function entryTime(entry: FxTimelineEntry): number {
+  const statuses = entry.type === 'thread' ? entry.statuses : [entry];
+  const seconds = statuses.map((status) => status.created_timestamp);
+  return seconds.length > 0 ? Math.min(...seconds) * 1000 : 0;
 }
 
 function threadStatuses(thread: FxThread, authorId: string): FxStatus[] {
@@ -71,7 +103,8 @@ function isOwnPost(status: FxStatus, authorId: string): boolean {
   return status.author.id === authorId && !status.reposted_by && !status.replying_to;
 }
 
-function toPost(statuses: FxStatus[]): FetchedPost {
+/** `repostedAt` marks a repost: attributed to the original author and dated by the repost. */
+function toPost(statuses: FxStatus[], repostedAt?: Date): FetchedPost {
   const first = statuses[0]!;
   const quotes = statuses.flatMap((status) => (status.quote ? [status.quote] : []));
   const text = [
@@ -82,8 +115,8 @@ function toPost(statuses: FxStatus[]): FetchedPost {
     .join('\n\n');
   return {
     externalId: first.id,
-    publishedAt: new Date(first.created_timestamp * 1000),
-    text,
+    publishedAt: repostedAt ?? new Date(first.created_timestamp * 1000),
+    text: repostedAt ? `Repost of @${first.author.screen_name}:\n\n${text}` : text,
     url: first.url,
     links: uniqueStrings([
       ...statuses.flatMap((status) => extractUrls(status.text)),
