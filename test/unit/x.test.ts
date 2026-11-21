@@ -6,6 +6,7 @@ import {
   type FxTimelineEntry,
   videoUrl,
   xHandle,
+  xPageMarker,
   xPosts,
 } from '../../src/sources/x/x-mapper.js';
 import { XProvider } from '../../src/sources/x/x-provider.js';
@@ -252,6 +253,21 @@ function stubFetch(responses: Record<string, { status?: number; body: unknown }>
 
 const channel = { externalId: '1', handle: '@owner', url: 'https://x.com/owner' };
 
+const ownPosts = (...ids: string[]) =>
+  xPosts(
+    ids.map((id) => status(id)),
+    '1',
+  );
+
+describe('xPageMarker', () => {
+  it('is stable for the same page and changes when a post arrives or the order moves', () => {
+    expect(xPageMarker(ownPosts('9', '8'))).toBe(xPageMarker(ownPosts('9', '8')));
+    expect(xPageMarker(ownPosts('10', '9', '8'))).not.toBe(xPageMarker(ownPosts('9', '8')));
+    expect(xPageMarker(ownPosts('8', '9'))).not.toBe(xPageMarker(ownPosts('9', '8')));
+    expect(xPageMarker([])).toEqual(expect.any(String));
+  });
+});
+
 describe('x provider', () => {
   afterEach(() => vi.unstubAllGlobals());
 
@@ -295,6 +311,20 @@ describe('x provider', () => {
     expect(first.posts.map((post) => post.externalId)).toEqual(['8']);
     expect(first.nextCursor).toBe('B1');
     expect((await provider.fetchPage(channel, 'B1', 20)).nextCursor).toBeNull();
+    expect(calls).toHaveLength(2);
+  });
+
+  it('marks each channel by its newest page, leaving failed ones unknown', async () => {
+    const calls = stubFetch({
+      '/profile/owner/statuses?count=10&groupthreads=true': {
+        body: { results: [status('9'), status('8')] },
+      },
+    });
+    const provider = new XProvider('https://fx.test/2');
+    const missing = { ...channel, externalId: '4', handle: '@missing' };
+    const markers = await provider.latestMarkers([channel, missing]);
+    expect(markers.get('1')).toBe(xPageMarker(xPosts([status('9'), status('8')], '1')));
+    expect(markers.get('4')).toBeNull();
     expect(calls).toHaveLength(2);
   });
 

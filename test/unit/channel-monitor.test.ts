@@ -6,7 +6,15 @@ import { ChannelMonitor } from '../../src/monitor/channel-monitor.js';
 import type { SourceProvider } from '../../src/sources/source-provider.js';
 import type { SourceRegistry } from '../../src/sources/source-registry.js';
 
-const HOUR = 60 * 60_000;
+const MINUTE = 60_000;
+const HOUR = 60 * MINUTE;
+
+const ago = (ms: number) => new Date(Date.now() - ms);
+/** Every listed channel reports marker `m1`, i.e. unchanged for the default channel. */
+const unchangedMarkers =
+  (...ids: number[]) =>
+  async () =>
+    new Map(ids.map((id) => [`ext${id}`, 'm1'] as [string, string]));
 
 function channel(id: number, overrides: Partial<Channel> = {}): Channel {
   return {
@@ -18,6 +26,8 @@ function channel(id: number, overrides: Partial<Channel> = {}): Channel {
     autoFollowSince: null,
     latestMarker: 'm1',
     syncedAt: new Date(),
+    lastCheckedAt: new Date(),
+    lastError: null,
     ...overrides,
   } as Channel;
 }
@@ -69,6 +79,55 @@ describe('ChannelMonitor', () => {
     expect(latestMarkers).toHaveBeenCalledTimes(1);
     expect(synced).toEqual([{ id: 2, marker: 'm2' }]);
     expect(repo.markCheckedMany).toHaveBeenCalledWith([1]);
+  });
+
+  it('issues no database writes on a tick where nothing changed', async () => {
+    const { monitor, repo, synced } = setup([channel(1), channel(2)], {
+      latestMarkers: unchangedMarkers(1, 2),
+    });
+    await monitor.runOnce();
+    expect(synced).toEqual([]);
+    expect(repo.markCheckedMany).not.toHaveBeenCalled();
+  });
+
+  it('writes "last checked" once it is a refresh interval old or an error must be cleared', async () => {
+    const markers = unchangedMarkers(1, 2);
+    const stale = setup([channel(1), channel(2, { lastCheckedAt: ago(31 * MINUTE) })], {
+      latestMarkers: markers,
+    });
+    await stale.monitor.runOnce();
+    expect(stale.repo.markCheckedMany).toHaveBeenCalledWith([1, 2]);
+
+    const failed = setup([channel(1), channel(2, { lastError: 'boom' })], {
+      latestMarkers: markers,
+    });
+    await failed.monitor.runOnce();
+    expect(failed.repo.markCheckedMany).toHaveBeenCalledWith([1, 2]);
+  });
+
+  it('batches full syncs due within the refresh window', async () => {
+    const { monitor, synced } = setup(
+      [
+        channel(1, { syncedAt: ago(6 * HOUR + MINUTE) }),
+        channel(2, { syncedAt: ago(5 * HOUR + 45 * MINUTE) }),
+        channel(3, { syncedAt: ago(HOUR) }),
+      ],
+      { latestMarkers: unchangedMarkers(1, 2, 3) },
+    );
+    await monitor.runOnce();
+    expect(synced.map((s) => s.id)).toEqual([1, 2]);
+  });
+
+  it('does not pull full syncs forward for a channel that keeps failing', async () => {
+    const { monitor, synced } = setup(
+      [
+        channel(1, { syncedAt: ago(9 * HOUR), lastError: 'gone', latestMarker: null }),
+        channel(2, { syncedAt: ago(5 * HOUR + 45 * MINUTE) }),
+      ],
+      { latestMarkers: unchangedMarkers(2) },
+    );
+    await monitor.runOnce();
+    expect(synced.map((s) => s.id)).toEqual([1]);
   });
 
   it('still syncs unchanged channels when the last full sync is old', async () => {

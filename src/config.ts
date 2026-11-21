@@ -11,7 +11,15 @@ const schema = z.object({
   MEDIA_INGEST_URL: z.string().url().optional(),
   TELEGRAM_PROXY_URL: z.string().url().optional(),
   POLL_INTERVAL_SECONDS: z.coerce.number().int().min(1).default(300),
+  /**
+   * While idle, the database is touched at most about this often, so Neon (which suspends after
+   * 5 idle minutes) can scale to zero: followed channels are cached in memory for this long, and
+   * "last checked" times and due full syncs are written in batches at this granularity.
+   */
+  MONITOR_DB_REFRESH_SECONDS: z.coerce.number().int().min(60).default(1800),
   ANALYSIS_CONCURRENCY: z.coerce.number().int().min(1).max(16).default(2),
+  /** Fallback queue poll while idle (other instances' work); local enqueues wake workers at once. */
+  ANALYSIS_IDLE_POLL_SECONDS: z.coerce.number().int().min(10).default(1800),
   MEDIA_JOB_POLL_MS: z.coerce.number().int().min(10).default(5000),
   MEDIA_JOB_TIMEOUT_MS: z.coerce
     .number()

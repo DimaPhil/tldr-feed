@@ -44,7 +44,8 @@ export interface SourceProvider {
   /**
    * Cheap, batched change detection: a marker of each channel's newest item, keyed by
    * `externalId`. Equal markers mean nothing new; a missing or `null` entry means "unknown,
-   * sync it". Must cost far less than `fetchPage` per channel.
+   * sync it". Should cost less than `fetchPage` per channel, and at most its first request:
+   * an unchanged marker also spares the database, which can then suspend between ticks.
    */
   latestMarkers?(channels: ChannelRef[]): Promise<Map<string, string | null>>;
   /** Prepares a followed channel for cheap checks and push (Telegram: join it). */

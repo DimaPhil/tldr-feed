@@ -42,7 +42,8 @@ export function createContainer(sql: Sql, box: SecretBox, config: Config): Conta
     openai_base_url: 'https://api.openai.com/v1',
   });
 
-  const channels = new ChannelsRepo(sql);
+  const dbRefreshMs = config.MONITOR_DB_REFRESH_SECONDS * 1000;
+  const channels = new ChannelsRepo(sql, { followedTtlMs: dbRefreshMs });
   const posts = new PostsRepo(sql);
   const prompts = new PromptsRepo(sql);
   const categories = new CategoriesRepo(sql);
@@ -84,11 +85,15 @@ export function createContainer(sql: Sql, box: SecretBox, config: Config): Conta
     }),
     text: new TextAnalyzer(llms),
   });
-  const queue = new AnalysisQueue(posts, analyzer, { concurrency: config.ANALYSIS_CONCURRENCY });
+  const queue = new AnalysisQueue(posts, analyzer, {
+    concurrency: config.ANALYSIS_CONCURRENCY,
+    idleMs: config.ANALYSIS_IDLE_POLL_SECONDS * 1000,
+  });
   const avatars = new AvatarService(sources, channels);
   const channelService = new ChannelService(sources, channels, posts, avatars);
   const monitor = new ChannelMonitor(channels, sources, channelService, queue, {
     intervalMs: config.POLL_INTERVAL_SECONDS * 1000,
+    dbRefreshMs,
   });
 
   return {

@@ -113,7 +113,9 @@ export class ChannelService {
       await this.channels.markSynced(channel.id, marker);
       return fresh;
     } catch (error) {
-      await this.channels.markChecked(channel.id, errorMessage(error));
+      // A channel that keeps failing the same way must not keep the database awake every tick.
+      const message = errorMessage(error);
+      if (message !== channel.lastError) await this.channels.markChecked(channel.id, message);
       throw error;
     }
   }
