@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import type { FetchedMedia, FetchedPost } from '../../domain/models.js';
 import { UserError } from '../../lib/errors.js';
 import { extractUrls, uniqueStrings } from '../../lib/links.js';
@@ -159,6 +160,15 @@ function photoSize(url: string, name: 'large' | 'small'): string {
 }
 
 /** Best MP4 whose short side fits `MAX_VIDEO_SIDE`, else the lightest MP4. */
+/**
+ * Change marker of a newest page: a fingerprint of its post ids in order, so a new post, a
+ * thread bumped by a self-reply or a toggled option changes it, while a pinned post can't mask one.
+ */
+export function xPageMarker(posts: FetchedPost[]): string {
+  const ids = posts.map((post) => post.externalId).join(',');
+  return createHash('sha256').update(ids).digest('base64url').slice(0, 22);
+}
+
 export function videoUrl(media: FxMedia): string {
   const mp4 = (media.formats ?? []).filter(
     (format) => format.container === 'mp4' || /\.mp4(?:\?|$)/.test(format.url),

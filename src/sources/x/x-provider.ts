@@ -2,7 +2,7 @@ import { UserError } from '../../lib/errors.js';
 import { HttpError, type Image, fetchImage, fetchJson } from '../../lib/http.js';
 import { type ChannelToggle, readOptions } from '../channel-options.js';
 import type { ChannelRef, PostPage, ResolvedChannel, SourceProvider } from '../source-provider.js';
-import { type FxTimelineEntry, type FxUser, xHandle, xPosts } from './x-mapper.js';
+import { type FxTimelineEntry, type FxUser, xHandle, xPageMarker, xPosts } from './x-mapper.js';
 
 /** Public FxTwitter API: no account or key; media links point at X's own CDN. */
 const API = 'https://api.fxtwitter.com/2';
@@ -16,6 +16,9 @@ interface TimelineResponse {
   cursor?: { bottom?: string | null };
 }
 
+/** Posts fingerprinted per change check; enough that a pinned post can't hide new ones. */
+const MARKER_SIZE = 10;
+
 const TOGGLES = [
   {
     key: 'reposts',
@@ -28,8 +31,9 @@ const TOGGLES = [
 /**
  * X accounts through FxTwitter. Own posts and self-threads, plus reposts when the channel opts
  * in; replies to others are skipped.
- * Photos and videos go to Media Ingest as direct CDN links. No `latestMarkers`: a marker would
- * cost the same single request as a sync.
+ * Photos and videos go to Media Ingest as direct CDN links. FxTwitter has no cheaper change
+ * check, so `latestMarkers` reads each newest page: the same request a sync starts with, but an
+ * unchanged account then costs no database work (one extra request only when it changed).
  */
 export class XProvider implements SourceProvider {
   readonly id = 'x';
@@ -74,6 +78,16 @@ export class XProvider implements SourceProvider {
       }),
       nextCursor: entries.length > 0 && next !== cursor ? next : null,
     };
+  }
+
+  /** Sequential, like the syncs it replaces; a failed request leaves the channel unknown. */
+  async latestMarkers(channels: ChannelRef[]): Promise<Map<string, string | null>> {
+    const markers = new Map<string, string | null>();
+    for (const channel of channels) {
+      const page = await this.fetchPage(channel, null, MARKER_SIZE).catch(() => null);
+      markers.set(channel.externalId, page ? xPageMarker(page.posts) : null);
+    }
+    return markers;
   }
 
   async avatar(channel: ChannelRef): Promise<Image | null> {

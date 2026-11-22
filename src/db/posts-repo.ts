@@ -151,6 +151,15 @@ export class PostsRepo {
     return rows.length;
   }
 
+  /** Time until the earliest lease of a running post (other than `except`) expires; null if none. */
+  async msUntilLeaseExpiry(leaseMs: number, except: number[]): Promise<number | null> {
+    const [row] = await this.sql<{ ms: number | null }[]>`
+      select (extract(epoch from
+        min(claimed_at) + ${leaseMs} * interval '1 millisecond' - now()) * 1000)::float8 as ms
+      from posts where status = 'running' and not (id = any(${except}::int[]))`;
+    return row?.ms ?? null;
+  }
+
   async saveMediaResult(
     mediaId: number,
     result: { jobId?: string | null; analysis?: string | null; error?: string | null },

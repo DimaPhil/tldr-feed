@@ -15,16 +15,25 @@ export interface MonitorOptions {
   fullSyncMs?: number;
   /** Pushes for one channel within this window collapse into one sync (albums arrive as several). */
   pushDebounceMs?: number;
+  /**
+   * Granularity of idle database writes: "last checked" times are written only when this old
+   * (or when the database is in use anyway), and full syncs due within this window run together,
+   * so an idle monitor lets Neon scale to zero between ticks.
+   */
+  dbRefreshMs?: number;
 }
 
 const FULL_SYNC_MS = 6 * 60 * 60_000;
 const PUSH_DEBOUNCE_MS = 2_000;
+const DB_REFRESH_MS = 30 * 60_000;
 const WATCH_RETRY_MS = [5_000, 15_000, 60_000, 300_000];
 
 /**
  * Keeps auto-followed channels current with as few source calls as possible: each tick asks
  * every source for cheap, batched newest-item markers and fully syncs only channels whose
  * marker changed; sources that push (Telegram) trigger a sync of exactly that channel.
+ * A tick where nothing changed issues no database query (followed channels come from the repo's
+ * in-memory cache), so Neon can suspend the compute while the feed stays as fresh.
  */
 export class ChannelMonitor {
   private timer: NodeJS.Timeout | null = null;
@@ -32,6 +41,7 @@ export class ChannelMonitor {
   private stopped = false;
   private readonly fullSyncMs: number;
   private readonly pushDebounceMs: number;
+  private readonly dbRefreshMs: number;
   /** Per channel: the running sync, and whether another one was requested meanwhile. */
   private readonly running = new Map<number, Promise<number>>();
   private readonly again = new Set<number>();
@@ -49,6 +59,7 @@ export class ChannelMonitor {
   ) {
     this.fullSyncMs = options.fullSyncMs ?? FULL_SYNC_MS;
     this.pushDebounceMs = options.pushDebounceMs ?? PUSH_DEBOUNCE_MS;
+    this.dbRefreshMs = options.dbRefreshMs ?? DB_REFRESH_MS;
   }
 
   start(): void {
@@ -75,12 +86,44 @@ export class ChannelMonitor {
 
   async runOnce(): Promise<void> {
     const followed = await this.channels.listFollowed();
+    const now = Date.now();
+    const age = (channel: Channel) =>
+      channel.syncedAt ? now - channel.syncedAt.getTime() : Infinity;
+    // Once one full sync is due, also run those due soon: one database burst instead of many.
+    // Failing channels are retried every tick anyway, so they don't trigger it.
+    const anyDue = followed.some((c) => c.lastError === null && age(c) >= this.fullSyncMs);
+    const fullSyncAge = anyDue ? this.fullSyncMs - this.dbRefreshMs : this.fullSyncMs;
+    const due = (channel: Channel) => age(channel) >= fullSyncAge;
     const byProvider = Map.groupBy(followed, (channel) => channel.provider);
+    const unchanged: Channel[] = [];
+    let synced = false;
     for (const provider of this.sources.list()) {
       const channels = byProvider.get(provider.id) ?? [];
       if (!this.stopped) this.ensureWatch(provider, channels);
-      if (channels.length > 0) await this.poll(provider, channels);
+      if (channels.length === 0) continue;
+      const result = await this.poll(provider, channels, due);
+      unchanged.push(...result.unchanged);
+      synced ||= result.synced;
     }
+    if (this.checkedWriteNeeded(unchanged, synced, now))
+      await this.channels.markCheckedMany(unchanged.map((channel) => channel.id));
+  }
+
+  /**
+   * "Last checked" is informational: write it when the database is in use anyway, an error must
+   * be cleared, or the stored time is a refresh interval old, not on every idle tick.
+   */
+  private checkedWriteNeeded(unchanged: Channel[], synced: boolean, now: number): boolean {
+    if (unchanged.length === 0) return false;
+    return (
+      synced ||
+      unchanged.some(
+        (channel) =>
+          channel.lastError !== null ||
+          !channel.lastCheckedAt ||
+          now - channel.lastCheckedAt.getTime() >= this.dbRefreshMs,
+      )
+    );
   }
 
   /** Auto-follow was toggled: join if needed and restart pushes with the new channel set. */
@@ -111,23 +154,29 @@ export class ChannelMonitor {
     return sync;
   }
 
-  private async poll(provider: SourceProvider, channels: Channel[]): Promise<void> {
+  private async poll(
+    provider: SourceProvider,
+    channels: Channel[],
+    due: (channel: Channel) => boolean,
+  ): Promise<{ unchanged: Channel[]; synced: boolean }> {
     const markers = await this.markers(provider, channels);
-    const unchanged: number[] = [];
+    const unchanged: Channel[] = [];
+    let synced = false;
     for (const channel of channels) {
       const marker = markers.get(channel.externalId) ?? null;
-      const due = !channel.syncedAt || Date.now() - channel.syncedAt.getTime() >= this.fullSyncMs;
-      if (marker !== null && marker === channel.latestMarker && !due) {
-        unchanged.push(channel.id);
+      if (marker !== null && marker === channel.latestMarker && !due(channel)) {
+        unchanged.push(channel);
         continue;
       }
       // No marker: the source can't vouch for this channel (e.g. not joined yet).
       if (marker === null) await this.subscribe(provider, channel);
-      await this.check(channel, marker).catch((error: unknown) =>
-        console.warn(`monitor: ${channel.provider}/${channel.handle}: ${errorMessage(error)}`),
+      await this.check(channel, marker).then(
+        () => (synced = true),
+        (error: unknown) =>
+          console.warn(`monitor: ${channel.provider}/${channel.handle}: ${errorMessage(error)}`),
       );
     }
-    await this.channels.markCheckedMany(unchanged);
+    return { unchanged, synced };
   }
 
   private async markers(provider: SourceProvider, channels: Channel[]) {

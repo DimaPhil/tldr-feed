@@ -14,8 +14,32 @@ export interface NewChannel {
 
 export type ChannelWithStats = Channel & ChannelStats;
 
+export interface ChannelsRepoOptions {
+  /** How long `listFollowed` is served from memory; a safety net for writes by other instances. */
+  followedTtlMs?: number;
+  now?: () => number;
+}
+
+const FOLLOWED_TTL_MS = 30 * 60_000;
+
 export class ChannelsRepo {
-  constructor(private readonly sql: Sql) {}
+  /**
+   * Followed channels, kept current by this repo's own writes so the monitor's ticks need no
+   * query while nothing changes (Neon suspends only after 5 minutes without one).
+   */
+  private followed: { at: number; channels: Channel[] } | null = null;
+  /** Bumped by every channel write, to spot one racing a reload. */
+  private writes = 0;
+  private readonly followedTtlMs: number;
+  private readonly now: () => number;
+
+  constructor(
+    private readonly sql: Sql,
+    options: ChannelsRepoOptions = {},
+  ) {
+    this.followedTtlMs = options.followedTtlMs ?? FOLLOWED_TTL_MS;
+    this.now = options.now ?? Date.now;
+  }
 
   listWithStats(): Promise<ChannelWithStats[]> {
     return this.sql<ChannelWithStats[]>`
@@ -25,8 +49,15 @@ export class ChannelsRepo {
       from channels c order by c.title`;
   }
 
-  listFollowed(): Promise<Channel[]> {
-    return this.sql<Channel[]>`select * from channels where auto_follow order by id`;
+  async listFollowed(): Promise<Channel[]> {
+    if (!this.followed || this.now() - this.followed.at >= this.followedTtlMs) {
+      const writes = this.writes;
+      const channels = await this.sql<Channel[]>`
+        select * from channels where auto_follow order by id`;
+      // A write during the query may be missing from its result: reload on the next call.
+      this.followed = { at: writes === this.writes ? this.now() : -Infinity, channels };
+    }
+    return [...this.followed.channels];
   }
 
   async get(id: number): Promise<Channel | null> {
@@ -48,6 +79,7 @@ export class ChannelsRepo {
               ${channel.url}, ${channel.historyCursor}, ${channel.historyCursor === null},
               ${channel.sectionId})
       returning *`;
+    this.replaceFollowed(row!.id, row!);
     return row!;
   }
 
@@ -56,12 +88,14 @@ export class ChannelsRepo {
       update channels set auto_follow = ${enabled},
         auto_follow_since = case when ${enabled} then coalesce(auto_follow_since, now()) else null end
       where id = ${id} returning *`;
+    this.replaceFollowed(id, row ?? null);
     return row ?? null;
   }
 
   async setSection(id: number, sectionId: number | null): Promise<Channel | null> {
     const [row] = await this.sql<Channel[]>`
       update channels set section_id = ${sectionId} where id = ${id} returning *`;
+    this.replaceFollowed(id, row ?? null);
     return row ?? null;
   }
 
@@ -70,6 +104,7 @@ export class ChannelsRepo {
     const [row] = await this.sql<Channel[]>`
       update channels set options = options || jsonb_build_object(${key}::text, ${value}::boolean)
       where id = ${id} returning *`;
+    this.replaceFollowed(id, row ?? null);
     return row ?? null;
   }
 
@@ -86,6 +121,7 @@ export class ChannelsRepo {
           set content_type = excluded.content_type, data = excluded.data`;
       await tx`update channels set avatar_updated_at = now() where id = ${id}`;
     });
+    this.patchFollowed([id], { avatarUpdatedAt: new Date(this.now()) });
   }
 
   async getAvatar(id: number): Promise<Image | null> {
@@ -98,10 +134,12 @@ export class ChannelsRepo {
     await this.sql`
       update channels set history_cursor = ${cursor}, history_exhausted = ${cursor === null}
       where id = ${id}`;
+    this.patchFollowed([id], { historyCursor: cursor, historyExhausted: cursor === null });
   }
 
   async markChecked(id: number, error: string | null): Promise<void> {
     await this.sql`update channels set last_checked_at = now(), last_error = ${error} where id = ${id}`;
+    this.patchFollowed([id], { lastCheckedAt: new Date(this.now()), lastError: error });
   }
 
   /** A full sync succeeded; a `null` marker keeps the previous one. */
@@ -110,6 +148,13 @@ export class ChannelsRepo {
       update channels set last_checked_at = now(), last_error = null, synced_at = now(),
         latest_marker = coalesce(${marker}, latest_marker)
       where id = ${id}`;
+    const now = new Date(this.now());
+    this.patchFollowed([id], (channel) => ({
+      lastCheckedAt: now,
+      lastError: null,
+      syncedAt: now,
+      latestMarker: marker ?? channel.latestMarker,
+    }));
   }
 
   /** Cheap checks found nothing new for these channels. */
@@ -117,9 +162,35 @@ export class ChannelsRepo {
     if (ids.length === 0) return;
     await this.sql`
       update channels set last_checked_at = now(), last_error = null where id = any(${ids})`;
+    this.patchFollowed(ids, { lastCheckedAt: new Date(this.now()), lastError: null });
   }
 
   async delete(id: number): Promise<void> {
     await this.sql`delete from channels where id = ${id}`;
+    this.replaceFollowed(id, null);
+  }
+
+  /** Puts a written row into the followed cache, or drops it when deleted or no longer followed. */
+  private replaceFollowed(id: number, row: Channel | null): void {
+    this.writes++;
+    if (!this.followed) return;
+    const channels = this.followed.channels.filter((channel) => channel.id !== id);
+    if (row?.autoFollow) channels.push(row);
+    this.followed.channels = channels.toSorted((a, b) => a.id - b.id);
+  }
+
+  /** Mirrors a column update on cached followed channels (database `now()` ≈ local clock). */
+  private patchFollowed(
+    ids: number[],
+    patch: Partial<Channel> | ((channel: Channel) => Partial<Channel>),
+  ): void {
+    this.writes++;
+    if (!this.followed) return;
+    const wanted = new Set(ids);
+    this.followed.channels = this.followed.channels.map((channel) =>
+      wanted.has(channel.id)
+        ? { ...channel, ...(typeof patch === 'function' ? patch(channel) : patch) }
+        : channel,
+    );
   }
 }

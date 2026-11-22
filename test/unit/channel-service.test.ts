@@ -26,6 +26,7 @@ function setup() {
   const channels = {
     findByExternalId: vi.fn(async () => null),
     create: vi.fn(async (input: object) => ({ id: 1, ...input }) as unknown as Channel),
+    markChecked: vi.fn(async () => {}),
   };
   const stored = { insertMany: vi.fn(async () => []) };
   const avatars = { refresh: vi.fn(async () => {}) };
@@ -65,5 +66,15 @@ describe('ChannelService', () => {
 
     await service.add('youtube', '@demo');
     expect(provider.fetchPage).toHaveBeenCalledTimes(3);
+  });
+
+  it('records a sync error only when it differs from the stored one', async () => {
+    const { service, provider, channels } = setup();
+    provider.fetchPage.mockRejectedValue(new Error('gone'));
+    const channel = { id: 1, provider: 'youtube', lastError: null } as Channel;
+    await expect(service.syncLatest(channel)).rejects.toThrow('gone');
+    await expect(service.syncLatest({ ...channel, lastError: 'gone' })).rejects.toThrow('gone');
+    expect(channels.markChecked).toHaveBeenCalledTimes(1);
+    expect(channels.markChecked).toHaveBeenCalledWith(1, 'gone');
   });
 });
