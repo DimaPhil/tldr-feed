@@ -31,12 +31,22 @@ export interface Section {
 export interface ChannelStats {
   posts: number;
   analyzed: number;
+  failed: number;
 }
 
 /** Source reference understood by Media Ingest (`{ kind, uri }`). */
 export interface MediaSource {
   kind: string;
   uri: string;
+}
+
+/**
+ * Identity of a media item across fetches: signed CDN links (Discord) change their query string
+ * every time they are re-signed, so plain links are compared without it. `PostsRepo.insertMany`
+ * applies the same rule in SQL.
+ */
+export function mediaKey(source: MediaSource): string {
+  return source.kind === 'http' ? source.uri.split('?')[0]! : source.uri;
 }
 
 export interface FetchedMedia {
@@ -65,8 +75,8 @@ export interface PostMedia extends FetchedMedia {
   error: string | null;
 }
 
-export const POST_STATUSES = ['new', 'queued', 'running', 'done', 'failed'] as const;
-export type PostStatus = (typeof POST_STATUSES)[number];
+/** Mirrors the `posts.status` check constraint. */
+export type PostStatus = 'new' | 'queued' | 'running' | 'done' | 'failed';
 
 export interface Post {
   id: number;
@@ -81,6 +91,10 @@ export interface Post {
   categories: string[];
   error: string | null;
   analysisRun: number;
+  /** Analysis runs since the last manual enqueue; bounds automatic retries. */
+  attempts: number;
+  /** A finished analysis is being redone: media must not reuse Media Ingest's retained results. */
+  forceFresh: boolean;
   analyzedAt: Date | null;
   media: PostMedia[];
 }

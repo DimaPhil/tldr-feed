@@ -6,7 +6,8 @@ import type { SourceProvider } from '../sources/source-provider.js';
 import type { SourceRegistry } from '../sources/source-registry.js';
 
 export interface Enqueuer {
-  enqueue(postId: number): Promise<void>;
+  /** Queues the channel's posts due for analysis (see `PostsRepo.queueFollowed`). */
+  queueFollowed(channelId: number): Promise<number>;
 }
 
 export interface MonitorOptions {
@@ -27,6 +28,15 @@ const FULL_SYNC_MS = 6 * 60 * 60_000;
 const PUSH_DEBOUNCE_MS = 2_000;
 const DB_REFRESH_MS = 30 * 60_000;
 const WATCH_RETRY_MS = [5_000, 15_000, 60_000, 300_000];
+/** Retry delays of a failed subscribe (join); the last one repeats. */
+const SUBSCRIBE_RETRY_MS = [5 * 60_000, 30 * 60_000, 2 * 60 * 60_000, 6 * 60 * 60_000];
+/**
+ * A push stream silent for this long is treated as dead and reopened. The Telegram proxy pings
+ * idle streams every 15 s (at most every 45 s, `TELEGRAM_UPDATES_PING_INTERVAL`).
+ */
+const WATCH_IDLE_MS = 2 * 60_000;
+/** A burst of pushes delays its sync by at most this many debounce windows. */
+const PUSH_DEBOUNCE_MAX = 10;
 
 /**
  * Keeps auto-followed channels current with as few source calls as possible: each tick asks
@@ -45,10 +55,14 @@ export class ChannelMonitor {
   /** Per channel: the running sync, and whether another one was requested meanwhile. */
   private readonly running = new Map<number, Promise<number>>();
   private readonly again = new Set<number>();
-  private readonly debounce = new Map<string, { timeout: NodeJS.Timeout; marker: string | null }>();
+  private readonly debounce = new Map<
+    string,
+    { timeout: NodeJS.Timeout; marker: string | null; since: number }
+  >();
   /** Per pushing source: the channels watched and the open stream. */
   private readonly watches = new Map<string, { key: string; abort: AbortController }>();
-  private readonly subscribeTried = new Set<number>();
+  /** Per channel: subscribed (`null`), or failed attempts and when to retry. */
+  private readonly subscriptions = new Map<number, { failures: number; retryAt: number } | null>();
 
   constructor(
     private readonly channels: ChannelsRepo,
@@ -65,9 +79,11 @@ export class ChannelMonitor {
   start(): void {
     this.stopped = false;
     const run = () => {
-      this.tick = this.runOnce().finally(() => {
-        if (!this.stopped) this.timer = setTimeout(run, this.options.intervalMs);
-      });
+      this.tick = this.runOnce()
+        .catch((error: unknown) => console.error(`monitor: tick failed: ${errorMessage(error)}`))
+        .finally(() => {
+          if (!this.stopped) this.timer = setTimeout(run, this.options.intervalMs);
+        });
     };
     this.timer = setTimeout(run, 0);
   }
@@ -90,7 +106,7 @@ export class ChannelMonitor {
     const age = (channel: Channel) =>
       channel.syncedAt ? now - channel.syncedAt.getTime() : Infinity;
     // Once one full sync is due, also run those due soon: one database burst instead of many.
-    // Failing channels are retried every tick anyway, so they don't trigger it.
+    // A failed sync stores no marker, so that channel is retried every tick and doesn't count.
     const anyDue = followed.some((c) => c.lastError === null && age(c) >= this.fullSyncMs);
     const fullSyncAge = anyDue ? this.fullSyncMs - this.dbRefreshMs : this.fullSyncMs;
     const due = (channel: Channel) => age(channel) >= fullSyncAge;
@@ -98,8 +114,9 @@ export class ChannelMonitor {
     const unchanged: Channel[] = [];
     let synced = false;
     for (const provider of this.sources.list()) {
+      if (this.stopped) return;
       const channels = byProvider.get(provider.id) ?? [];
-      if (!this.stopped) this.ensureWatch(provider, channels);
+      this.ensureWatch(provider, channels);
       if (channels.length === 0) continue;
       const result = await this.poll(provider, channels, due);
       unchanged.push(...result.unchanged);
@@ -110,8 +127,8 @@ export class ChannelMonitor {
   }
 
   /**
-   * "Last checked" is informational: write it when the database is in use anyway, an error must
-   * be cleared, or the stored time is a refresh interval old, not on every idle tick.
+   * "Last checked" is informational: write it when the database is in use anyway or the stored
+   * time is a refresh interval old, not on every idle tick.
    */
   private checkedWriteNeeded(unchanged: Channel[], synced: boolean, now: number): boolean {
     if (unchanged.length === 0) return false;
@@ -119,9 +136,7 @@ export class ChannelMonitor {
       synced ||
       unchanged.some(
         (channel) =>
-          channel.lastError !== null ||
-          !channel.lastCheckedAt ||
-          now - channel.lastCheckedAt.getTime() >= this.dbRefreshMs,
+          !channel.lastCheckedAt || now - channel.lastCheckedAt.getTime() >= this.dbRefreshMs,
       )
     );
   }
@@ -129,6 +144,9 @@ export class ChannelMonitor {
   /** Auto-follow was toggled: join if needed and restart pushes with the new channel set. */
   async followChanged(channel: Channel): Promise<void> {
     const provider = this.sources.get(channel.provider);
+    // An explicit toggle retries a join that failed before.
+    if (channel.autoFollow && this.subscriptions.get(channel.id) !== null)
+      this.subscriptions.delete(channel.id);
     if (channel.autoFollow) await this.subscribe(provider, channel);
     if (this.stopped) return;
     const followed = await this.channels.listFollowed();
@@ -162,14 +180,23 @@ export class ChannelMonitor {
     const markers = await this.markers(provider, channels);
     const unchanged: Channel[] = [];
     let synced = false;
+    const now = Date.now();
     for (const channel of channels) {
+      if (this.stopped) break;
       const marker = markers.get(channel.externalId) ?? null;
-      if (marker !== null && marker === channel.latestMarker && !due(channel)) {
+      if (marker === null) {
+        // The source can't vouch for this channel (not joined yet, no batched check): join if
+        // possible and sync on the slower refresh cadence instead of every tick.
+        await this.subscribe(provider, channel);
+        const age = channel.syncedAt ? now - channel.syncedAt.getTime() : Infinity;
+        if (age < this.dbRefreshMs && channel.lastError === null && !due(channel)) {
+          unchanged.push(channel);
+          continue;
+        }
+      } else if (marker === channel.latestMarker && !due(channel)) {
         unchanged.push(channel);
         continue;
       }
-      // No marker: the source can't vouch for this channel (e.g. not joined yet).
-      if (marker === null) await this.subscribe(provider, channel);
       await this.check(channel, marker).then(
         () => (synced = true),
         (error: unknown) =>
@@ -189,33 +216,42 @@ export class ChannelMonitor {
     }
   }
 
-  /** Best effort, once per channel per process; failures fall back to full syncs. */
+  /** Best effort, once per channel per process when it works; failures retry with backoff. */
   private async subscribe(provider: SourceProvider, channel: Channel): Promise<void> {
-    if (!provider.subscribe || this.subscribeTried.has(channel.id)) return;
-    this.subscribeTried.add(channel.id);
+    if (!provider.subscribe) return;
+    const state = this.subscriptions.get(channel.id);
+    if (state === null || (state && Date.now() < state.retryAt)) return;
     try {
       await provider.subscribe(channel);
+      this.subscriptions.set(channel.id, null);
     } catch (error) {
+      const failures = (state?.failures ?? 0) + 1;
+      const delay = SUBSCRIBE_RETRY_MS[Math.min(failures, SUBSCRIBE_RETRY_MS.length) - 1]!;
+      this.subscriptions.set(channel.id, { failures, retryAt: Date.now() + delay });
       console.warn(
         `monitor: subscribe ${channel.provider}/${channel.handle}: ${errorMessage(error)}`,
       );
     }
   }
 
+  /**
+   * Syncs, then queues every post of a followed channel still waiting for analysis (not only
+   * this sync's: a crash or failed sync may have left some) and the ones whose content grew.
+   */
   private async syncAndQueue(channel: Channel, marker: string | null): Promise<number> {
-    const fresh = await this.service.syncLatest(channel, marker);
-    const since = channel.autoFollow ? channel.autoFollowSince : null;
-    const eligible = since ? fresh.filter((post) => post.publishedAt >= since) : [];
-    for (const post of eligible) await this.queue.enqueue(post.id);
-    return fresh.length;
+    const { inserted } = await this.service.syncLatest(channel, marker);
+    if (channel.autoFollow) await this.queue.queueFollowed(channel.id);
+    return inserted.length;
   }
 
   private async recheck(id: number, marker: string | null = null): Promise<void> {
-    const channel = await this.channels.get(id);
-    if (!channel || this.stopped) return;
-    await this.check(channel, marker).catch((error: unknown) =>
-      console.warn(`monitor: ${channel.provider}/${channel.handle}: ${errorMessage(error)}`),
-    );
+    try {
+      const channel = await this.channels.get(id);
+      if (!channel || this.stopped) return;
+      await this.check(channel, marker);
+    } catch (error) {
+      console.warn(`monitor: recheck of channel ${id}: ${errorMessage(error)}`);
+    }
   }
 
   /** Keeps one push stream per source open for exactly its followed channels. */
@@ -252,6 +288,7 @@ export class ChannelMonitor {
             if (id !== undefined) this.pushed(provider.id, id, marker);
           },
           signal,
+          WATCH_IDLE_MS,
         );
       } catch (error) {
         if (signal.aborted) return;
@@ -260,23 +297,34 @@ export class ChannelMonitor {
       // A stream that stayed up a while was healthy: retry quickly.
       failures = Date.now() - opened > 60_000 ? 0 : failures + 1;
       const delay = WATCH_RETRY_MS[Math.min(failures, WATCH_RETRY_MS.length - 1)]!;
-      await new Promise((resolve) => {
-        const timeout = setTimeout(resolve, delay);
-        signal.addEventListener('abort', () => (clearTimeout(timeout), resolve(null)), {
-          once: true,
-        });
+      await new Promise<void>((resolve) => {
+        const onAbort = () => (clearTimeout(timeout), resolve());
+        const timeout = setTimeout(() => {
+          signal.removeEventListener('abort', onAbort);
+          resolve();
+        }, delay);
+        signal.addEventListener('abort', onAbort, { once: true });
       });
     }
   }
 
-  /** The sync runs after the burst settles and records the newest pushed marker. */
+  /**
+   * The sync runs after the burst settles (or once it has lasted `PUSH_DEBOUNCE_MAX` windows,
+   * for chats that never pause) and records the newest pushed marker.
+   */
   private pushed(providerId: string, id: number, marker: string | null): void {
     const key = `${providerId}:${id}`;
-    clearTimeout(this.debounce.get(key)?.timeout);
+    const pending = this.debounce.get(key);
+    const since = pending?.since ?? Date.now();
+    clearTimeout(pending?.timeout);
+    const wait = Math.max(
+      0,
+      Math.min(this.pushDebounceMs, since + this.pushDebounceMs * PUSH_DEBOUNCE_MAX - Date.now()),
+    );
     const timeout = setTimeout(() => {
       this.debounce.delete(key);
       void this.recheck(id, marker);
-    }, this.pushDebounceMs);
-    this.debounce.set(key, { timeout, marker });
+    }, wait);
+    this.debounce.set(key, { timeout, marker, since });
   }
 }

@@ -1,4 +1,5 @@
-import { Hono } from 'hono';
+import { type Context, Hono } from 'hono';
+import type { Channel } from '../../domain/models.js';
 import { errorMessage } from '../../lib/errors.js';
 import type { WebDeps } from '../deps.js';
 import { formFields, found, intParam, renderPage, toast } from '../http-helpers.js';
@@ -6,6 +7,7 @@ import { llmOptions } from '../llm-options.js';
 import { findToggle } from '../../sources/channel-options.js';
 import { ChannelOptionsMenu } from '../views/components/channel-options-menu.js';
 import { ChannelPreview, PreviewError } from '../views/components/channel-preview.js';
+import { CheckStatus } from '../views/components/check-status.js';
 import { FollowToggle } from '../views/components/follow-toggle.js';
 import { PostList } from '../views/components/post-list.js';
 import { ChannelPage } from '../views/pages/channel-page.js';
@@ -84,21 +86,18 @@ export function channelsRoutes(deps: WebDeps): Hono {
   app.get('/channels/:id/posts', async (c) => {
     const channel = found(await deps.channels.get(intParam(c, 'id')));
     const { q = '', category = '', cursor = null } = c.req.query();
-    const filter = Object.fromEntries(
-      Object.entries({ q, category }).filter(([, value]) => value.trim()),
-    );
-    const page = await deps.feed.page(channel, cursor, {
-      query: filter.q,
-      category: filter.category,
-    });
-    return c.html(<PostList channelId={channel.id} page={page} filter={filter} />);
+    return postList(c, channel, feedFilter(q, category), cursor);
   });
 
   app.post('/channels/:id/follow', async (c) => {
     const { enabled } = await formFields(c);
     const channel = found(await deps.channels.setAutoFollow(intParam(c, 'id'), enabled === 'true'));
     // Joining and restarting pushes runs in the background; failures only log.
-    void deps.monitor.followChanged(channel).catch(() => {});
+    void deps.monitor
+      .followChanged(channel)
+      .catch((error: unknown) =>
+        console.warn(`follow: ${channel.provider}/${channel.handle}: ${errorMessage(error)}`),
+      );
     return c.html(<FollowToggle channel={channel} />);
   });
 
@@ -112,13 +111,39 @@ export function channelsRoutes(deps: WebDeps): Hono {
     return c.html(<ChannelOptionsMenu channel={channel} toggles={toggles} />);
   });
 
+  /** Syncs now and re-renders the (filtered) feed and the status dot, also when the sync fails. */
   app.post('/channels/:id/sync', async (c) => {
-    const channel = found(await deps.channels.get(intParam(c, 'id')));
-    const added = await deps.monitor.check(channel);
-    toast(c, added === 0 ? 'No new posts' : `${added} new post${added === 1 ? '' : 's'}`);
-    const page = await deps.feed.page(channel, null);
-    return c.html(<PostList channelId={channel.id} page={page} filter={{}} />);
+    const id = intParam(c, 'id');
+    const { q = '', category = '' } = await formFields(c);
+    const before = found(await deps.channels.get(id));
+    try {
+      const added = await deps.monitor.check(before);
+      toast(c, added === 0 ? 'No new posts' : `${added} new post${added === 1 ? '' : 's'}`);
+    } catch (error) {
+      toast(c, `Check failed: ${errorMessage(error)}`, true);
+    }
+    const channel = (await deps.channels.get(id)) ?? before;
+    return postList(c, channel, feedFilter(q, category), null, true);
   });
+
+  const postList = async (
+    c: Context,
+    channel: Channel,
+    filter: Record<string, string>,
+    cursor: string | null,
+    withStatus = false,
+  ) => {
+    const page = await deps.feed.page(channel, cursor, {
+      query: filter.q,
+      category: filter.category,
+    });
+    return c.html(
+      <>
+        <PostList channelId={channel.id} page={page} filter={filter} />
+        {withStatus ? <CheckStatus channel={channel} id="check-status" oob /> : null}
+      </>,
+    );
+  };
 
   app.delete('/channels/:id', async (c) => {
     await deps.channels.delete(intParam(c, 'id'));
@@ -127,4 +152,9 @@ export function channelsRoutes(deps: WebDeps): Hono {
   });
 
   return app;
+}
+
+/** Non-empty filter params, as the feed and "load more" links take them. */
+function feedFilter(q: string, category: string): Record<string, string> {
+  return Object.fromEntries(Object.entries({ q, category }).filter(([, value]) => value.trim()));
 }

@@ -8,7 +8,6 @@ export interface NewChannel {
   handle: string;
   title: string;
   url: string;
-  historyCursor: string | null;
   sectionId: number | null;
 }
 
@@ -43,10 +42,16 @@ export class ChannelsRepo {
 
   listWithStats(): Promise<ChannelWithStats[]> {
     return this.sql<ChannelWithStats[]>`
-      select c.*,
-        (select count(*)::int from posts p where p.channel_id = c.id) as posts,
-        (select count(*)::int from posts p where p.channel_id = c.id and p.status = 'done') as analyzed
-      from channels c order by c.title`;
+      select c.*, coalesce(s.posts, 0) as posts, coalesce(s.analyzed, 0) as analyzed,
+        coalesce(s.failed, 0) as failed
+      from channels c
+      left join (
+        select channel_id, count(*)::int as posts,
+          (count(*) filter (where status = 'done'))::int as analyzed,
+          (count(*) filter (where status = 'failed'))::int as failed
+        from posts group by channel_id
+      ) s on s.channel_id = c.id
+      order by c.title`;
   }
 
   async listFollowed(): Promise<Channel[]> {
@@ -71,16 +76,28 @@ export class ChannelsRepo {
     return row ?? null;
   }
 
+  /** History paging starts at the newest page until `setHistoryCursor` moves it on. */
   async create(channel: NewChannel): Promise<Channel> {
     const [row] = await this.sql<Channel[]>`
-      insert into channels (
-        provider, external_id, handle, title, url, history_cursor, history_exhausted, section_id)
+      insert into channels (provider, external_id, handle, title, url, section_id)
       values (${channel.provider}, ${channel.externalId}, ${channel.handle}, ${channel.title},
-              ${channel.url}, ${channel.historyCursor}, ${channel.historyCursor === null},
-              ${channel.sectionId})
+              ${channel.url}, ${channel.sectionId})
       returning *`;
     this.replaceFollowed(row!.id, row!);
     return row!;
+  }
+
+  /** The source reports the channel under a new name (e.g. a renamed X account). */
+  async setIdentity(
+    id: number,
+    identity: { handle: string; title: string; url: string },
+  ): Promise<Channel | null> {
+    const [row] = await this.sql<Channel[]>`
+      update channels set handle = ${identity.handle}, title = ${identity.title},
+        url = ${identity.url}
+      where id = ${id} returning *`;
+    this.replaceFollowed(id, row ?? null);
+    return row ?? null;
   }
 
   async setAutoFollow(id: number, enabled: boolean): Promise<Channel | null> {
@@ -142,27 +159,36 @@ export class ChannelsRepo {
     this.patchFollowed([id], { lastCheckedAt: new Date(this.now()), lastError: error });
   }
 
-  /** A full sync succeeded; a `null` marker keeps the previous one. */
-  async markSynced(id: number, marker: string | null): Promise<void> {
+  /**
+   * A full sync succeeded; a `null` marker keeps the previous one. `warning` (e.g. posts had to
+   * be skipped) is shown like an error until the next sync.
+   */
+  async markSynced(
+    id: number,
+    marker: string | null,
+    warning: string | null = null,
+  ): Promise<void> {
     await this.sql`
-      update channels set last_checked_at = now(), last_error = null, synced_at = now(),
+      update channels set last_checked_at = now(), last_error = ${warning}, synced_at = now(),
         latest_marker = coalesce(${marker}, latest_marker)
       where id = ${id}`;
     const now = new Date(this.now());
     this.patchFollowed([id], (channel) => ({
       lastCheckedAt: now,
-      lastError: null,
+      lastError: warning,
       syncedAt: now,
       latestMarker: marker ?? channel.latestMarker,
     }));
   }
 
-  /** Cheap checks found nothing new for these channels. */
+  /**
+   * Cheap checks found nothing new for these channels. A recorded error stays: only a sync that
+   * actually succeeds clears it.
+   */
   async markCheckedMany(ids: number[]): Promise<void> {
     if (ids.length === 0) return;
-    await this.sql`
-      update channels set last_checked_at = now(), last_error = null where id = any(${ids})`;
-    this.patchFollowed(ids, { lastCheckedAt: new Date(this.now()), lastError: null });
+    await this.sql`update channels set last_checked_at = now() where id = any(${ids})`;
+    this.patchFollowed(ids, { lastCheckedAt: new Date(this.now()) });
   }
 
   async delete(id: number): Promise<void> {

@@ -667,6 +667,9 @@ details.menu {
   color: var(--muted);
   cursor: default;
 }
+.stats .failed {
+  color: var(--danger);
+}
 
 .empty-state {
   display: grid;
@@ -892,6 +895,10 @@ details.menu {
 }
 .load-more.htmx-request {
   opacity: 0.6;
+}
+.load-more.error {
+  border-color: var(--danger);
+  color: var(--danger);
 }
 
 /* Spinner */

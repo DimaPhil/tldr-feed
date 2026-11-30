@@ -1,3 +1,4 @@
+import type { AnalysisQueue } from '../analysis/analysis-queue.js';
 import type { PromptService } from '../analysis/prompt-service.js';
 import type { ChannelService } from '../channels/channel-service.js';
 import type { PostFeed } from '../channels/post-feed.js';
@@ -7,7 +8,7 @@ import type { PostsRepo } from '../db/posts-repo.js';
 import type { PromptsRepo } from '../db/prompts-repo.js';
 import type { SectionsRepo } from '../db/sections-repo.js';
 import type { LlmRegistry } from '../llm/llm-registry.js';
-import type { ChannelMonitor, Enqueuer } from '../monitor/channel-monitor.js';
+import type { ChannelMonitor } from '../monitor/channel-monitor.js';
 import type { SettingsStore } from '../settings/settings-store.js';
 import type { SourceRegistry } from '../sources/source-registry.js';
 
@@ -23,6 +24,6 @@ export interface WebDeps {
   channelService: ChannelService;
   promptService: PromptService;
   feed: PostFeed;
-  queue: Enqueuer;
+  queue: Pick<AnalysisQueue, 'enqueue'>;
   monitor: Pick<ChannelMonitor, 'check' | 'followChanged'>;
 }

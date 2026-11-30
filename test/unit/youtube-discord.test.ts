@@ -87,4 +87,19 @@ describe('discord', () => {
       media: [{ contentType: 'image', source: { kind: 'http', uri: 'https://cdn/a.png' } }],
     });
   });
+
+  it('keeps messages that only carry embeds, as their title and description', () => {
+    const [post] = discordPosts(
+      [
+        {
+          id: '10',
+          content: '',
+          timestamp: '2026-03-01T00:00:00Z',
+          embeds: [{ title: 'Release 2.0', description: 'Faster syncs', url: 'https://r.example' }],
+        },
+      ],
+      'https://discord.com/channels/1/2',
+    );
+    expect(post?.text).toBe('Release 2.0\nFaster syncs');
+  });
 });

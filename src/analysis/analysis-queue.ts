@@ -1,6 +1,6 @@
 import type { PostsRepo } from '../db/posts-repo.js';
 import type { Post } from '../domain/models.js';
-import { errorMessage } from '../lib/errors.js';
+import { errorMessage, isTransient } from '../lib/errors.js';
 import { type Sleep, sleep as defaultSleep } from '../lib/sleep.js';
 
 export interface Analyzer {
@@ -12,9 +12,9 @@ export interface QueueOptions {
   /** A running post whose lease is not renewed for this long is requeued. */
   leaseMs?: number;
   /**
-   * Fallback poll while idle, for work queued by other instances. In-process enqueues wake
-   * workers immediately and leases left by a previous run are rechecked when they expire, so
-   * this can be long enough for Neon (suspends after 5 idle minutes) to scale to zero.
+   * Fallback poll while idle. In-process enqueues wake workers immediately, and leases left by
+   * a previous run and held-back retries are rechecked when due, so this can be long enough for
+   * Neon (suspends after 5 idle minutes) to scale to zero.
    */
   idleMs?: number;
   /** Wait before retrying after a database error. */
@@ -25,10 +25,14 @@ export interface QueueOptions {
 const STOP_WAIT_MS = 5000;
 /** Margin past a lease's expiry, so the recheck finds it stale. */
 const LEASE_MARGIN_MS = 1000;
+/** Delays before automatic retries of a transient failure; one more run than delays at most. */
+export const RETRY_DELAYS_MS = [60_000, 5 * 60_000, 30 * 60_000];
+const MAX_ATTEMPTS = RETRY_DELAYS_MS.length + 1;
 
 /**
- * Database-backed work queue: workers claim queued posts and renew a lease while analyzing,
- * so several instances can share a database and crashed runs are retried.
+ * Database-backed work queue: workers claim queued posts and renew a lease while analyzing, so
+ * a run cut short by a crash or restart is retried. Transient failures (upstream busy or down)
+ * are retried with backoff; anything else fails the post.
  */
 export class AnalysisQueue {
   private running = false;
@@ -60,6 +64,16 @@ export class AnalysisQueue {
   start(): void {
     this.running = true;
     this.workers = Array.from({ length: this.options.concurrency }, () => this.work());
+    // Posts of followed channels that a crash left unqueued (between storing and queueing).
+    void this.posts.queueFollowed().then(
+      (queued) => {
+        if (queued > 0) {
+          console.info(`analysis: queued ${queued} waiting post(s)`);
+          this.wake();
+        }
+      },
+      (error: unknown) => console.warn(`analysis: startup sweep failed: ${errorMessage(error)}`),
+    );
   }
 
   /** Stops claiming work; in-flight runs are abandoned after a short wait and re-leased later. */
@@ -69,33 +83,61 @@ export class AnalysisQueue {
     await Promise.race([Promise.all(this.workers), this.sleep(STOP_WAIT_MS)]);
   }
 
-  /** Every enqueue must go through here (not `PostsRepo.enqueue`): idle workers rely on the wake. */
+  /** Every enqueue must go through here (not `PostsRepo`): idle workers rely on the wake. */
   async enqueue(postId: number): Promise<void> {
     await this.posts.enqueue(postId);
     this.wake();
   }
 
+  /** Queues a followed channel's waiting and changed posts (see `PostsRepo.queueFollowed`). */
+  async queueFollowed(channelId: number): Promise<number> {
+    const queued = await this.posts.queueFollowed(channelId);
+    if (queued > 0) this.wake();
+    return queued;
+  }
+
   /** Processes one queued post; returns false when the queue is empty. */
   async runOnce(): Promise<boolean> {
-    const recovered = await this.posts.requeueStale(this.leaseMs);
-    if (recovered > 0) console.info(`analysis: requeued ${recovered} stale post(s)`);
-    const post = await this.posts.claimNext();
-    if (!post) return false;
-    this.active.add(post.id);
+    const recovered = await this.posts.requeueStale(this.leaseMs, [...this.active], MAX_ATTEMPTS);
+    if (recovered > 0) console.info(`analysis: recovered ${recovered} stale post(s)`);
+    const id = await this.posts.claimNext();
+    if (id === null) return false;
+    // Before any other await: another worker's lease check must already see it as ours.
+    this.active.add(id);
     const heartbeat = setInterval(
-      () => void this.posts.heartbeat(post.id).catch(() => {}),
+      () =>
+        void this.posts
+          .heartbeat(id)
+          .catch((error: unknown) =>
+            console.warn(`analysis: post ${id} heartbeat failed: ${errorMessage(error)}`),
+          ),
       this.leaseMs / 3,
     );
     try {
-      await this.analyzer.analyze(post);
-    } catch (error) {
-      console.warn(`analysis: post ${post.id} failed: ${errorMessage(error)}`);
-      await this.posts.fail(post.id, errorMessage(error));
+      const post = await this.posts.get(id);
+      if (post) await this.analyze(post);
     } finally {
       clearInterval(heartbeat);
-      this.active.delete(post.id);
+      this.active.delete(id);
     }
     return true;
+  }
+
+  private async analyze(post: Post): Promise<void> {
+    try {
+      await this.analyzer.analyze(post);
+    } catch (error) {
+      const message = errorMessage(error);
+      const delay = isTransient(error) ? RETRY_DELAYS_MS[post.attempts - 1] : undefined;
+      if (delay === undefined) {
+        console.warn(`analysis: post ${post.id} failed: ${message}`);
+        await this.posts.fail(post.id, message);
+        return;
+      }
+      console.warn(`analysis: post ${post.id} retries in ${delay / 1000} s: ${message}`);
+      // Held back in the database; idle workers schedule their next look for when it is due.
+      await this.posts.retryLater(post.id, message, delay);
+    }
   }
 
   private async work(): Promise<void> {
@@ -112,9 +154,12 @@ export class AnalysisQueue {
     }
   }
 
-  /** Runs left by another (e.g. the previous, crashed) process are retried once their lease expires. */
+  /**
+   * Runs left by another (e.g. the previous, crashed) process are retried once their lease
+   * expires, and held-back retries once they are due.
+   */
   private async untilLeaseExpiry(): Promise<number> {
-    const ms = await this.posts.msUntilLeaseExpiry(this.leaseMs, [...this.active]);
+    const ms = await this.posts.msUntilNextWork(this.leaseMs, [...this.active]);
     if (ms === null) return this.idleMs;
     return Math.min(this.idleMs, Math.max(0, ms) + LEASE_MARGIN_MS);
   }

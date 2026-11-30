@@ -1,3 +1,4 @@
+import type { FetchedPost } from '../../domain/models.js';
 import { UserError } from '../../lib/errors.js';
 import { HttpError, type Image, fetchImage, fetchJson } from '../../lib/http.js';
 import { type ChannelToggle, readOptions } from '../channel-options.js';
@@ -71,11 +72,13 @@ export class XProvider implements SourceProvider {
     const entries = page.results ?? [];
     const next = page.cursor?.bottom ?? null;
     const { reposts } = readOptions(TOGGLES, channel.options);
+    const posts = xPosts(entries, channel.externalId, {
+      reposts,
+      newest: cursor ? null : new Date(this.now()),
+    });
     return {
-      posts: xPosts(entries, channel.externalId, {
-        reposts,
-        newest: cursor ? null : new Date(this.now()),
-      }),
+      posts,
+      boundary: syncBoundary(posts, entries),
       nextCursor: entries.length > 0 && next !== cursor ? next : null,
     };
   }
@@ -106,6 +109,18 @@ export class XProvider implements SourceProvider {
     }
     throw new UserError(`X account @${handle} not found`);
   }
+}
+
+/**
+ * The oldest kept post, unless it is the page's first entry while others follow: that can be the
+ * pinned post (any age), shown above reposts and replies this channel skips.
+ */
+function syncBoundary(posts: FetchedPost[], entries: FxTimelineEntry[]): string | null {
+  const oldest = posts.at(-1);
+  if (!oldest) return null;
+  const first = entries[0];
+  const firstId = first?.type === 'thread' ? first.statuses?.[0]?.id : first?.id;
+  return entries.length > 1 && oldest.externalId === firstId ? null : oldest.externalId;
 }
 
 function bareHandle(channel: ChannelRef): string {

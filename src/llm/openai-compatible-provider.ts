@@ -1,7 +1,12 @@
 import { fetchJson, joinUrl } from '../lib/http.js';
 import type { SettingKey } from '../settings/definitions.js';
 import type { SettingsReader } from '../settings/settings-store.js';
-import type { CompletionRequest, TextLlmProvider } from './text-llm-provider.js';
+import {
+  type CompletionRequest,
+  LIST_MODELS_TIMEOUT_MS,
+  type TextLlmProvider,
+  completionText,
+} from './text-llm-provider.js';
 
 interface Options {
   id: string;
@@ -12,7 +17,10 @@ interface Options {
 }
 
 interface ChatResponse {
-  choices: { message: { content: string | null } }[];
+  choices: {
+    message: { content: string | null; refusal?: string | null };
+    finish_reason?: string;
+  }[];
 }
 
 /** Chat Completions API: OpenAI, OpenRouter and compatible proxies. */
@@ -33,7 +41,11 @@ export class OpenAiCompatibleProvider implements TextLlmProvider {
   }
 
   async listModels(): Promise<string[]> {
-    const response = await this.request<{ data: { id: string }[] }>('/models');
+    const response = await this.request<{ data: { id: string }[] }>(
+      '/models',
+      undefined,
+      LIST_MODELS_TIMEOUT_MS,
+    );
     return response.data.map((model) => model.id).toSorted();
   }
 
@@ -45,10 +57,20 @@ export class OpenAiCompatibleProvider implements TextLlmProvider {
         { role: 'user', content: prompt },
       ],
     });
-    return response.choices[0]?.message.content ?? '';
+    const choice = response.choices[0];
+    // Compatible proxies disagree on finish reasons; only the standard failures count.
+    const finish = choice?.finish_reason;
+    const problem = choice?.message.refusal
+      ? `refused: ${choice.message.refusal}`
+      : finish === 'length'
+        ? 'truncated'
+        : finish === 'content_filter'
+          ? finish
+          : null;
+    return completionText(choice?.message.content ?? '', problem);
   }
 
-  private async request<T>(path: string, body?: unknown): Promise<T> {
+  private async request<T>(path: string, body?: unknown, timeoutMs = 180_000): Promise<T> {
     const { baseUrl, keySetting } = this.options;
     const base =
       typeof baseUrl === 'string'
@@ -59,7 +81,7 @@ export class OpenAiCompatibleProvider implements TextLlmProvider {
       method: body ? 'POST' : 'GET',
       headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
       body: body ? JSON.stringify(body) : undefined,
-      timeoutMs: 180_000,
+      timeoutMs,
     });
   }
 }

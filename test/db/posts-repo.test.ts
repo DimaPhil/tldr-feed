@@ -1,0 +1,306 @@
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
+import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { type Sql, createSql } from '../../src/db/client.js';
+import { ChannelsRepo } from '../../src/db/channels-repo.js';
+import { MIGRATIONS_DIR, migrate } from '../../src/db/migrate.js';
+import { PostsRepo } from '../../src/db/posts-repo.js';
+import type { FetchedMedia, FetchedPost } from '../../src/domain/models.js';
+
+const url =
+  process.env.TEST_DATABASE_URL ?? 'postgres://postgres:test-only@127.0.0.1:54331/tldr_test';
+// Never print the URL: it may carry credentials.
+if (!/^\/\w*_test$/.test(new URL(url).pathname))
+  throw new Error('TEST_DATABASE_URL must name a database ending in "_test"');
+
+let sql: Sql;
+let posts: PostsRepo;
+let channels: ChannelsRepo;
+
+beforeAll(async () => {
+  const admin = createSql(url, { max: 1 });
+  await admin`drop schema public cascade`;
+  await admin`create schema public`;
+  await migrate(admin);
+  await admin.end();
+  sql = createSql(url);
+});
+afterAll(() => sql.end());
+beforeEach(async () => {
+  await sql`truncate channels, posts, post_media restart identity cascade`;
+  posts = new PostsRepo(sql);
+  channels = new ChannelsRepo(sql);
+});
+
+const LEASE = 60_000;
+const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000);
+
+function post(id: string, fields: Partial<FetchedPost> = {}): FetchedPost {
+  return {
+    externalId: id,
+    publishedAt: minutesAgo(1),
+    text: `post ${id}`,
+    url: `https://src.test/${id}`,
+    links: [],
+    media: [],
+    ...fields,
+  };
+}
+
+const image = (uri: string): FetchedMedia => ({
+  contentType: 'image',
+  url: uri,
+  source: { kind: 'http', uri },
+});
+
+/** A post linking a signed CDN URL under another signature. */
+const withLink = (sig: string) => post('1', { links: [`https://cdn.test/f.png?ex=${sig}`] });
+
+/** The same Discord attachment under another CDN signature. */
+const signed = (sig: string) => post('1', { media: [image(`https://cdn.test/f.png?ex=${sig}`)] });
+
+async function channel(follow = false) {
+  const created = await channels.create({
+    provider: 'x',
+    externalId: `ext${Math.random()}`,
+    handle: '@c',
+    title: 'C',
+    url: 'https://src.test',
+    sectionId: null,
+  });
+  if (follow)
+    await sql`update channels set auto_follow = true, auto_follow_since = now() - interval '1 hour' where id = ${created.id}`;
+  return created.id;
+}
+
+const status = async (id: number) =>
+  (
+    await sql<{ status: string; attempts: number; error: string | null }[]>`
+    select status, attempts, error from posts where id = ${id}`
+  )[0]!;
+
+describe('PostsRepo.insertMany', () => {
+  it('reports new posts once, then only real changes', async () => {
+    const id = await channel();
+    const first = await posts.insertMany(id, [post('2'), post('1')]);
+    expect(first.inserted.map((p) => p.externalId)).toEqual(['2', '1']);
+    expect(await posts.insertMany(id, [post('2'), post('1')])).toEqual({
+      inserted: [],
+      changed: [],
+    });
+
+    const [two] = first.inserted;
+    const grown = await posts.insertMany(id, [
+      post('2', { text: 'post 2\n\nand the thread grew', links: ['https://l.test'] }),
+      post('1', { media: [image('https://cdn.test/a.png')] }),
+    ]);
+    expect(grown.inserted).toEqual([]);
+    expect(grown.changed.toSorted()).toEqual([two!.id, first.inserted[1]!.id].toSorted());
+    expect((await posts.get(two!.id))?.text).toContain('thread grew');
+    expect((await posts.get(two!.id))?.links).toEqual(['https://l.test']);
+  });
+
+  it('does not count a re-signed link alone as a change', async () => {
+    const id = await channel();
+    await posts.insertMany(id, [withLink('a')]);
+    expect(await posts.insertMany(id, [withLink('b')])).toEqual({ inserted: [], changed: [] });
+  });
+
+  it('does not store a re-signed media link as another item', async () => {
+    const id = await channel();
+    const [stored] = (await posts.insertMany(id, [signed('a')])).inserted;
+    expect(await posts.insertMany(id, [signed('b')])).toEqual({ inserted: [], changed: [] });
+    expect((await posts.get(stored!.id))?.media).toHaveLength(1);
+  });
+
+  it('skips a post with an invalid date instead of failing the batch', async () => {
+    const id = await channel();
+    const result = await posts.insertMany(id, [
+      post('1', { publishedAt: new Date('nope') }),
+      post('2'),
+    ]);
+    expect(result.inserted.map((p) => p.externalId)).toEqual(['2']);
+  });
+});
+
+describe('PostsRepo queue', () => {
+  it('queues waiting posts of followed channels since following, and changed ones', async () => {
+    const followed = await channel(true);
+    const other = await channel(false);
+    const { inserted } = await posts.insertMany(followed, [
+      post('new'),
+      post('old', { publishedAt: minutesAgo(120) }),
+    ]);
+    await posts.insertMany(other, [post('x')]);
+    expect(await posts.queueFollowed()).toBe(1);
+    const [fresh, old] = inserted;
+    expect((await status(fresh!.id)).status).toBe('queued');
+    expect((await status(old!.id)).status).toBe('new');
+
+    await sql`update posts set status = 'done' where id = ${fresh!.id}`;
+    expect(await posts.queueFollowed(followed)).toBe(0);
+    // Its content grows: flagged with the change, so even a later sweep (after a crash) queues it.
+    await posts.insertMany(followed, [post('new', { text: 'post new, and more' })]);
+    expect(await posts.queueFollowed()).toBe(1);
+  });
+
+  it('joins the captions of album parts fetched separately', async () => {
+    const id = await channel();
+    await posts.insertMany(id, [post('album:9', { text: 'After' })]);
+    await posts.insertMany(id, [post('album:9', { text: 'Before' })]);
+    const [stored] = await posts.page(id, 1, null);
+    expect(stored?.text).toBe('After\n\nBefore');
+    // Fetched again whole, nothing changes.
+    expect((await posts.insertMany(id, [post('album:9', { text: 'Before' })])).changed).toEqual([]);
+  });
+
+  it('starts a new run when analyzing again by hand, forcing it only for a finished one', async () => {
+    const id = await channel();
+    const [p] = (await posts.insertMany(id, [post('1')])).inserted;
+    const run = async () => {
+      const { analysisRun, forceFresh } = (await posts.get(p!.id))!;
+      return { analysisRun, forceFresh };
+    };
+    await posts.enqueue(p!.id);
+    expect(await run()).toEqual({ analysisRun: 0, forceFresh: false });
+    await sql`update posts set status = 'failed' where id = ${p!.id}`;
+    await posts.enqueue(p!.id);
+    expect(await run()).toEqual({ analysisRun: 1, forceFresh: false });
+    await sql`update posts set status = 'done' where id = ${p!.id}`;
+    await posts.enqueue(p!.id);
+    expect(await run()).toEqual({ analysisRun: 2, forceFresh: true });
+  });
+
+  it('holds a retry back until it is due', async () => {
+    const id = await channel();
+    const [p] = (await posts.insertMany(id, [post('1')])).inserted;
+    await posts.enqueue(p!.id);
+    expect(await posts.claimNext()).toBe(p!.id);
+    await posts.retryLater(p!.id, '503', 60_000);
+    expect(await status(p!.id)).toMatchObject({ status: 'queued', attempts: 1, error: '503' });
+    expect(await posts.claimNext()).toBeNull();
+    const ms = await posts.msUntilNextWork(LEASE, []);
+    expect(ms).toBeGreaterThan(50_000);
+    expect(ms).toBeLessThanOrEqual(60_000);
+    // Analyzing by hand skips the wait and starts a fresh retry budget.
+    await posts.enqueue(p!.id);
+    expect(await posts.claimNext()).toBe(p!.id);
+    expect((await status(p!.id)).attempts).toBe(1);
+  });
+
+  it('recovers stale runs except its own, and fails one that keeps dying', async () => {
+    const id = await channel();
+    const [a, b] = (await posts.insertMany(id, [post('a'), post('b')])).inserted;
+    for (const p of [a!, b!]) {
+      await posts.enqueue(p.id);
+      await posts.claimNext();
+    }
+    await sql`update posts set claimed_at = now() - interval '1 hour'`;
+    expect(await posts.requeueStale(LEASE, [a!.id], 4)).toBe(1);
+    expect((await status(a!.id)).status).toBe('running');
+    expect((await status(b!.id)).status).toBe('queued');
+
+    await sql`update posts set attempts = 4, status = 'running' where id = ${b!.id}`;
+    await sql`update posts set claimed_at = now() - interval '1 hour'`;
+    await posts.requeueStale(LEASE, [a!.id], 4);
+    expect(await status(b!.id)).toMatchObject({
+      status: 'failed',
+      error: 'Analysis did not finish after 4 runs (last one interrupted)',
+    });
+  });
+
+  it('ignores results of a run that no longer owns the post', async () => {
+    const id = await channel();
+    const [p] = (await posts.insertMany(id, [post('1')])).inserted;
+    await posts.enqueue(p!.id);
+    await posts.claimNext();
+    await posts.complete(p!.id, 'Summary', []);
+    await posts.fail(p!.id, 'late failure of a stale run');
+    expect(await status(p!.id)).toMatchObject({ status: 'done', error: null });
+  });
+
+  it('queues a post again when its content grew while it was analyzed', async () => {
+    const id = await channel();
+    const [p] = (await posts.insertMany(id, [post('1')])).inserted;
+    await posts.enqueue(p!.id);
+    await posts.claimNext();
+    const analyzed = (await posts.get(p!.id))!;
+    await posts.insertMany(id, [post('1', { text: 'post 1, and the thread grew' })]);
+    await posts.complete(analyzed.id, 'Summary of the first part', []);
+    expect((await status(p!.id)).status).toBe('queued');
+    expect((await posts.get(p!.id))?.summary).toBe('Summary of the first part');
+  });
+});
+
+describe('migrations', () => {
+  it('readdresses Telegram media stored under bare chat ids (009)', async () => {
+    const [created] = await sql<{ id: number }[]>`
+      insert into channels (provider, external_id, handle, title, url)
+      values ('telegram', '-1001234', '@t', 'T', 'https://t.me/t') returning id`;
+    const id = created!.id;
+    const { inserted } = await posts.insertMany(id, [
+      post('7', {
+        media: [
+          { contentType: 'image', url: 'u', source: { kind: 'telegram', uri: 'tg://chat/1234/7' } },
+        ],
+      }),
+      post('8', {
+        media: [
+          {
+            contentType: 'image',
+            url: 'u',
+            source: { kind: 'telegram', uri: 'tg://chat/-1001234/8' },
+          },
+        ],
+      }),
+    ]);
+    // Synced against the new proxy before the migration: one item under both ids.
+    await posts.insertMany(id, [
+      post('7', {
+        media: [
+          {
+            contentType: 'image',
+            url: 'u',
+            source: { kind: 'telegram', uri: 'tg://chat/-1001234/7' },
+          },
+        ],
+      }),
+    ]);
+    await sql`update post_media set analysis = 'kept' where source_uri = 'tg://chat/1234/7'`;
+    await sql.unsafe(
+      await readFile(path.join(MIGRATIONS_DIR, '009_telegram_marked_chat_ids.sql'), 'utf8'),
+    );
+    const rows = await sql<{ sourceUri: string; analysis: string | null }[]>`
+      select source_uri, analysis from post_media order by source_uri`;
+    expect(rows).toEqual([
+      { sourceUri: 'tg://chat/-1001234/7', analysis: 'kept' },
+      { sourceUri: 'tg://chat/-1001234/8', analysis: null },
+    ]); // Re-synced with the marked id, the post gains no duplicate.
+    const resync = await posts.insertMany(id, [
+      post('7', {
+        media: [
+          {
+            contentType: 'image',
+            url: 'u',
+            source: { kind: 'telegram', uri: 'tg://chat/-1001234/7' },
+          },
+        ],
+      }),
+    ]);
+    expect(resync.changed).toEqual([]);
+    expect(inserted).toHaveLength(2);
+  });
+});
+
+describe('repos: reads', () => {
+  it('filters by category and counts failures per channel', async () => {
+    const id = await channel();
+    const { inserted } = await posts.insertMany(id, [post('1'), post('2')]);
+    await sql`update posts set status = 'done', categories = '{Node.js}' where id = ${inserted[0]!.id}`;
+    await sql`update posts set status = 'failed' where id = ${inserted[1]!.id}`;
+    const page = await posts.page(id, 10, null, { category: 'Node.js' });
+    expect(page.map((p) => p.id)).toEqual([inserted[0]!.id]);
+    const [stats] = await channels.listWithStats();
+    expect(stats).toMatchObject({ posts: 2, analyzed: 1, failed: 1 });
+  });
+});

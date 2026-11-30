@@ -29,6 +29,14 @@ describe('categories', () => {
       categories: [],
     });
   });
+
+  it('matches names with punctuation exactly before stripping markup', () => {
+    const named = [{ id: 3, name: 'Node.js', description: '' }, ...categories];
+    expect(splitCategories('S\nCategories: Node.js, "AI".', named).categories).toEqual([
+      'Node.js',
+      'AI',
+    ]);
+  });
 });
 
 const prompt = (contentType: Prompt['contentType'], channelId: number | null): Prompt => ({

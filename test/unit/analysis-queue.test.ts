@@ -1,25 +1,32 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AnalysisQueue } from '../../src/analysis/analysis-queue.js';
+import { AnalysisQueue, RETRY_DELAYS_MS } from '../../src/analysis/analysis-queue.js';
 import type { PostsRepo } from '../../src/db/posts-repo.js';
 import type { Post } from '../../src/domain/models.js';
+import { HttpError } from '../../src/lib/http.js';
 
 const MINUTE = 60_000;
 
 function fakePosts() {
   const queued: number[] = [];
+  const attempts = new Map<number, number>();
   return {
     queued,
+    attempts,
     enqueue: vi.fn(async (id: number) => void queued.push(id)),
-    requeueStale: vi.fn(async () => 0),
-    msUntilLeaseExpiry: vi.fn(
+    queueFollowed: vi.fn(async () => 0),
+    requeueStale: vi.fn(async (_leaseMs: number, _except: number[], _max: number) => 0),
+    msUntilNextWork: vi.fn(
       async (_leaseMs: number, _except: number[]): Promise<number | null> => null,
     ),
     claimNext: vi.fn(async () => {
       const id = queued.shift();
-      return id === undefined ? null : ({ id } as Post);
+      if (id !== undefined) attempts.set(id, (attempts.get(id) ?? 0) + 1);
+      return id ?? null;
     }),
+    get: vi.fn(async (id: number) => ({ id, attempts: attempts.get(id) ?? 1 }) as Post),
     heartbeat: vi.fn(async () => {}),
     fail: vi.fn(async () => {}),
+    retryLater: vi.fn(async () => {}),
   };
 }
 
@@ -89,7 +96,7 @@ describe('AnalysisQueue', () => {
   it('rechecks when a lease left by another process expires', async () => {
     vi.useFakeTimers();
     const posts = fakePosts();
-    posts.msUntilLeaseExpiry.mockResolvedValueOnce(2 * MINUTE).mockResolvedValueOnce(2 * MINUTE);
+    posts.msUntilNextWork.mockResolvedValueOnce(2 * MINUTE).mockResolvedValueOnce(2 * MINUTE);
     posts.requeueStale.mockResolvedValueOnce(0).mockResolvedValueOnce(0).mockResolvedValueOnce(1);
     const queue = createQueue(posts);
     queue.start();
@@ -107,7 +114,7 @@ describe('AnalysisQueue', () => {
     const posts = fakePosts();
     posts.queued.push(5);
     let seen: number[] | undefined;
-    posts.msUntilLeaseExpiry.mockImplementation(async (_lease: number, except: number[]) => {
+    posts.msUntilNextWork.mockImplementation(async (_lease: number, except: number[]) => {
       seen = except;
       return null;
     });
@@ -155,5 +162,48 @@ describe('AnalysisQueue', () => {
     );
     await expect(queue.runOnce()).resolves.toBe(true);
     expect(posts.fail).toHaveBeenCalledWith(3, 'nope');
+  });
+
+  it('holds transient failures back for a retry until the attempts run out', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const posts = fakePosts();
+    const queue = new AnalysisQueue(
+      posts as unknown as PostsRepo,
+      {
+        analyze: async () => {
+          throw new HttpError(503, '503 Service Unavailable');
+        },
+      },
+      { concurrency: 1 },
+    );
+    for (const delay of RETRY_DELAYS_MS) {
+      posts.queued.push(4);
+      await queue.runOnce();
+      expect(posts.retryLater).toHaveBeenLastCalledWith(4, '503 Service Unavailable', delay);
+    }
+    posts.queued.push(4);
+    await queue.runOnce();
+    expect(posts.fail).toHaveBeenCalledWith(4, '503 Service Unavailable');
+    expect(posts.retryLater).toHaveBeenCalledTimes(RETRY_DELAYS_MS.length);
+  });
+
+  it('never recovers its own running posts as stale', async () => {
+    const posts = fakePosts();
+    posts.queued.push(6, 7);
+    let release: (() => void) | undefined;
+    const queue = new AnalysisQueue(
+      posts as unknown as PostsRepo,
+      {
+        analyze: (post) =>
+          post.id === 6 ? new Promise<void>((resolve) => (release = resolve)) : Promise.resolve(),
+      },
+      { concurrency: 1 },
+    );
+    const first = queue.runOnce();
+    await vi.waitFor(() => expect(release).toBeDefined());
+    await queue.runOnce();
+    expect(posts.requeueStale).toHaveBeenLastCalledWith(expect.any(Number), [6], 4);
+    release!();
+    await first;
   });
 });

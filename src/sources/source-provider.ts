@@ -15,6 +15,12 @@ export interface ResolvedChannel {
 export interface PostPage {
   /** Newest first. */
   posts: FetchedPost[];
+  /**
+   * External id of the post whose being stored proves a sync has reached known posts; by
+   * default the last (oldest) post. `null` when the page holds no such post (e.g. only a pinned
+   * one), so the sync follows the cursor.
+   */
+  boundary?: string | null;
   /** Opaque cursor for the next (older) page; `null` when history is exhausted. */
   nextCursor: string | null;
 }
@@ -43,8 +49,8 @@ export interface SourceProvider {
   avatar?(channel: ChannelRef): Promise<Image | null>;
   /**
    * Cheap, batched change detection: a marker of each channel's newest item, keyed by
-   * `externalId`. Equal markers mean nothing new; a missing or `null` entry means "unknown,
-   * sync it". Should cost less than `fetchPage` per channel, and at most its first request:
+   * `externalId`. Equal markers mean nothing new; a missing or `null` entry means "unknown":
+   * the channel is synced on the slower database-refresh cadence. Should cost less than `fetchPage` per channel, and at most its first request:
    * an unchanged marker also spares the database, which can then suspend between ticks.
    */
   latestMarkers?(channels: ChannelRef[]): Promise<Map<string, string | null>>;
@@ -53,11 +59,13 @@ export interface SourceProvider {
   /**
    * Push: calls `onPost(externalId, marker)` whenever one of `channels` gets a new item;
    * `marker` matches what `latestMarkers` would now report. Resolves or rejects when the
-   * connection ends; the caller reconnects. Stops when `signal` aborts.
+   * connection ends, or rejects when nothing (not even a keep-alive) arrived for `idleMs`; the
+   * caller reconnects. Stops when `signal` aborts.
    */
   watch?(
     channels: ChannelRef[],
     onPost: (externalId: string, marker: string | null) => void,
     signal: AbortSignal,
+    idleMs: number,
   ): Promise<void>;
 }

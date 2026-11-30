@@ -10,7 +10,6 @@ interface RawMedia {
 
 export interface TelegramMessage {
   id: string;
-  chat_id: string;
   date: string | null;
   text: string | null;
   grouped_id: string | null;
@@ -20,20 +19,27 @@ export interface TelegramMessage {
   };
 }
 
+/** Where a page of messages came from: the marked chat id (`-100…`) and its public link. */
+export interface TelegramChat {
+  chatId: string;
+  url: string;
+}
+
 /** Groups album messages into posts (newest first) with their media and links. */
-export function telegramPosts(messages: TelegramMessage[], channelUrl: string): FetchedPost[] {
+export function telegramPosts(messages: TelegramMessage[], chat: TelegramChat): FetchedPost[] {
   const groups = Map.groupBy(messages, (message) => message.grouped_id ?? `m${message.id}`);
   return [...groups.values()]
     .map((group) =>
       toPost(
         group.toSorted((a, b) => Number(a.id) - Number(b.id)),
-        channelUrl,
+        chat,
       ),
     )
     .filter((post) => post.text || post.media.length > 0 || post.links.length > 0);
 }
 
-function toPost(messages: TelegramMessage[], channelUrl: string): FetchedPost {
+function toPost(messages: TelegramMessage[], chat: TelegramChat): FetchedPost {
+  const channelUrl = chat.url;
   const first = messages[0]!;
   // Albums are keyed by their group so parts fetched on different pages merge into one post.
   const externalId = first.grouped_id ? `album:${first.grouped_id}` : first.id;
@@ -47,7 +53,7 @@ function toPost(messages: TelegramMessage[], channelUrl: string): FetchedPost {
     text,
     url: `${channelUrl}/${first.id}`,
     links: uniqueStrings(messages.flatMap(messageLinks)),
-    media: messages.flatMap((message) => messageMedia(message, channelUrl)),
+    media: messages.flatMap((message) => messageMedia(message, chat)),
   };
 }
 
@@ -60,14 +66,19 @@ function messageLinks(message: TelegramMessage): string[] {
   ].filter(Boolean);
 }
 
-function messageMedia(message: TelegramMessage, channelUrl: string): FetchedMedia[] {
+/**
+ * Media Ingest reads `tg://chat/<marked chat id>/<message id>` through the proxy. The chat is
+ * the one the page was read from, not `message.chat_id`, whose format the proxy has changed
+ * before (bare ids until telegram-proxy-api#9).
+ */
+function messageMedia(message: TelegramMessage, chat: TelegramChat): FetchedMedia[] {
   const contentType = mediaType(message.telegram_raw?.media);
   if (!contentType) return [];
   return [
     {
       contentType,
-      url: `${channelUrl}/${message.id}`,
-      source: { kind: 'telegram', uri: `tg://chat/${message.chat_id}/${message.id}` },
+      url: `${chat.url}/${message.id}`,
+      source: { kind: 'telegram', uri: `tg://chat/${chat.chatId}/${message.id}` },
     },
   ];
 }

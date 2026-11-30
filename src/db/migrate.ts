@@ -6,7 +6,11 @@ const LOCK_ID = 7_340_115;
 
 export const MIGRATIONS_DIR = path.resolve(import.meta.dirname, '../../migrations');
 
-/** Applies pending `*.sql` migrations in name order, each in its own transaction. */
+/**
+ * Applies pending `*.sql` migrations in name order, all in one transaction: either every pending
+ * migration applies or none does. Statements that refuse transactions (`create index
+ * concurrently`) can't be used.
+ */
 export async function migrate(sql: Sql, dir = MIGRATIONS_DIR): Promise<string[]> {
   const files = (await readdir(dir)).filter((name) => name.endsWith('.sql')).toSorted();
   return sql.begin(async (tx) => {

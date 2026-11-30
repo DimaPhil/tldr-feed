@@ -199,6 +199,7 @@ document.addEventListener('htmx:load', (event) => {
   applyCollapsed(event.detail.elt.parentNode ?? event.detail.elt);
 });
 document.addEventListener('toast', (event) => showToast(event.detail.value));
+document.addEventListener('toastError', (event) => showToast(event.detail.value, true));
 document.addEventListener('htmx:responseError', (event) => {
   const text = event.detail.xhr.responseText || event.detail.xhr.statusText;
   showToast(text.slice(0, 300) || 'Request failed', true);

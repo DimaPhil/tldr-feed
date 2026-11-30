@@ -24,16 +24,19 @@ export function splitCategories(
   const index = lines.findLastIndex((line) => CATEGORY_LINE.test(line));
   if (index === -1) return { text: output.trim(), categories: [] };
   const known = new Map(categories.map((category) => [category.name.toLowerCase(), category.name]));
+  // Exact names first ("Node.js"), then without markdown or quotes around them ("**AI**.").
+  const lookup = (raw: string) =>
+    known.get(raw.trim().toLowerCase()) ??
+    known.get(
+      raw
+        .trim()
+        .replace(/^[*_`"']+|[*_`"'.]+$/g, '')
+        .trim()
+        .toLowerCase(),
+    );
   const names = CATEGORY_LINE.exec(lines[index]!)![1]!
     .split(',')
-    .map((name) =>
-      known.get(
-        name
-          .replace(/[*_`"'.]/g, '')
-          .trim()
-          .toLowerCase(),
-      ),
-    )
+    .map(lookup)
     .filter((name): name is string => Boolean(name));
   lines.splice(index, 1);
   return { text: lines.join('\n').trim(), categories: [...new Set(names)] };

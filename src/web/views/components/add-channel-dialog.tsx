@@ -6,7 +6,7 @@ export function AddChannelDialog(props: { sources: SourceProvider[]; sections: S
   const { sources, sections } = props;
   return (
     <dialog id="add-channel" class="dialog">
-      <form hx-post="/channels" hx-target="#preview">
+      <form hx-post="/channels" hx-target="#preview" hx-disabled-elt="find button[type=submit]">
         <header>
           <h2>Add channel</h2>
           <button type="button" class="icon-btn" data-close aria-label="Close">
@@ -49,16 +49,31 @@ export function AddChannelDialog(props: { sources: SourceProvider[]; sections: S
           </div>
         </div>
         {/* Outside the preview trigger: choosing a section must not refetch the preview. */}
-        {sections.length > 0 ? (
-          <select name="sectionId" aria-label="Section" class="add-section">
-            <option value="">No section</option>
-            {sections.map((section) => (
-              <option value={String(section.id)}>{section.name}</option>
-            ))}
-          </select>
-        ) : null}
+        <SectionSelect sections={sections} />
         <div id="preview"></div>
       </form>
     </dialog>
+  );
+}
+
+/**
+ * The section to add a channel to; always rendered (hidden without sections) so section
+ * changes can replace it out of band.
+ */
+export function SectionSelect({ sections, oob = false }: { sections: Section[]; oob?: boolean }) {
+  return (
+    <select
+      id="add-section"
+      name="sectionId"
+      aria-label="Section"
+      class="add-section"
+      hidden={sections.length === 0}
+      {...(oob ? { 'hx-swap-oob': 'outerHTML' } : {})}
+    >
+      <option value="">No section</option>
+      {sections.map((section) => (
+        <option value={String(section.id)}>{section.name}</option>
+      ))}
+    </select>
   );
 }

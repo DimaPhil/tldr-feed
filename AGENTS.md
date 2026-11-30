@@ -5,6 +5,6 @@
 - Add a source: implement `SourceProvider`, keep API parsing in a pure mapper with unit tests, register it in `container.ts`.
 - Add a setting: `src/settings/definitions.ts`; it appears in Admin automatically.
 - Schema changes: add a new numbered file in `migrations/`; never edit applied ones.
-- Gates: `pnpm check` (typecheck, `oxlint --deny-warnings`, `oxfmt --check`, vitest). Run `pnpm test:e2e` for UI/flow changes; it needs the `compose.test.yml` Postgres.
+- Gates: `pnpm check` (typecheck, `oxlint --deny-warnings`, `oxfmt --check`, vitest). Run `pnpm test:db` for SQL changes in `src/db` and `pnpm test:e2e` for UI/flow changes; both need the `compose.test.yml` Postgres.
 - UI: minimal; prefer `data-tip` tooltips over explanatory text. Server returns fragments for htmx; errors from htmx requests surface as toasts (`public/app.js`).
 - Never read `.env` files; secrets live in the encrypted settings table.

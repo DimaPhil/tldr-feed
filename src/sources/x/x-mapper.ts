@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import type { FetchedMedia, FetchedPost } from '../../domain/models.js';
-import { UserError } from '../../lib/errors.js';
+import { UserError, errorMessage } from '../../lib/errors.js';
 import { extractUrls, uniqueStrings } from '../../lib/links.js';
 
 /** The subset of the FxTwitter v2 API (`api.fxtwitter.com/2`) this source reads. */
@@ -67,21 +67,39 @@ export function xPosts(
   { reposts, newest }: XPostOptions = { reposts: false, newest: null },
 ): FetchedPost[] {
   const times = entries.map(entryTime);
+  const pinned = pinnedIndex(entries, times);
   // FxTwitter gives a repost only its original's time, but the timeline is in repost order: a
   // repost happened before the entry above it. Each repost takes the latest time that allows.
-  let bound = newest?.getTime() ?? Math.max(0, ...times) + 1;
+  let bound = newest?.getTime() ?? Math.max(0, ...times.filter((_, i) => i !== pinned)) + 1;
   return entries.flatMap((entry, index) => {
     const time = times[index]!;
-    if (entry.type !== 'thread' && entry.reposted_by) {
-      bound = Math.max(time, bound - 1);
-      // Self-reposts repeat a post the channel already has.
-      return reposts && entry.author.id !== authorId ? [toPost([entry], new Date(bound))] : [];
+    try {
+      if (entry.type !== 'thread' && entry.reposted_by) {
+        bound = Math.max(time, bound - 1);
+        // Self-reposts repeat a post the channel already has.
+        return reposts && entry.author.id !== authorId ? [toPost([entry], new Date(bound))] : [];
+      }
+      // A pinned post sits on top whatever its age; it says nothing about the entries below.
+      if (index !== pinned) bound = time;
+      const statuses = entry.type === 'thread' ? threadStatuses(entry, authorId) : [entry];
+      const first = statuses[0];
+      return first && isOwnPost(first, authorId) ? [toPost(statuses)] : [];
+    } catch (error) {
+      // One odd entry must not fail the whole page (and so every sync of the channel).
+      console.warn(`x: skipped timeline entry ${index}: ${errorMessage(error)}`);
+      return [];
     }
-    bound = time;
-    const statuses = entry.type === 'thread' ? threadStatuses(entry, authorId) : [entry];
-    const first = statuses[0];
-    return first && isOwnPost(first, authorId) ? [toPost(statuses)] : [];
   });
+}
+
+/**
+ * Index of the pinned post (always first, at any age): a first own entry older than an own
+ * entry below it, which can't happen in timeline order. -1 when there is none.
+ */
+function pinnedIndex(entries: FxTimelineEntry[], times: number[]): number {
+  const own = (entry: FxTimelineEntry) => entry.type === 'thread' || !entry.reposted_by;
+  if (!entries[0] || !own(entries[0])) return -1;
+  return entries.some((entry, i) => i > 0 && own(entry) && times[i]! > times[0]!) ? 0 : -1;
 }
 
 /**
@@ -89,8 +107,11 @@ export function xPosts(
  * reposts below it keep the feed in timeline order.
  */
 function entryTime(entry: FxTimelineEntry): number {
-  const statuses = entry.type === 'thread' ? entry.statuses : [entry];
-  const seconds = statuses.map((status) => status.created_timestamp);
+  // Runs before the per-entry guard in `xPosts`: a malformed entry must not throw here.
+  const statuses = entry?.type === 'thread' ? (entry.statuses ?? []) : [entry];
+  const seconds = statuses
+    .map((status) => status?.created_timestamp)
+    .filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
   return seconds.length > 0 ? Math.min(...seconds) * 1000 : 0;
 }
 
@@ -159,16 +180,19 @@ function photoSize(url: string, name: 'large' | 'small'): string {
   return sized.href;
 }
 
-/** Best MP4 whose short side fits `MAX_VIDEO_SIDE`, else the lightest MP4. */
 /**
- * Change marker of a newest page: a fingerprint of its post ids in order, so a new post, a
- * thread bumped by a self-reply or a toggled option changes it, while a pinned post can't mask one.
+ * Change marker of a newest page: a fingerprint of its posts in order, so a new post, a thread
+ * bumped or grown by a self-reply or a toggled option changes it, while a pinned post can't
+ * mask one.
  */
 export function xPageMarker(posts: FetchedPost[]): string {
-  const ids = posts.map((post) => post.externalId).join(',');
-  return createHash('sha256').update(ids).digest('base64url').slice(0, 22);
+  const shape = posts
+    .map((post) => `${post.externalId}:${post.text.length}:${post.media.length}`)
+    .join(',');
+  return createHash('sha256').update(shape).digest('base64url').slice(0, 22);
 }
 
+/** Best MP4 whose short side fits `MAX_VIDEO_SIDE`, else the lightest MP4. */
 export function videoUrl(media: FxMedia): string {
   const mp4 = (media.formats ?? []).filter(
     (format) => format.container === 'mp4' || /\.mp4(?:\?|$)/.test(format.url),

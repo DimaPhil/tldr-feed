@@ -2,9 +2,21 @@ export class HttpError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    /** The server's own retry verdict (`{ error: { retryable } }`, Media Ingest), when it gave one. */
+    readonly retryable?: boolean,
   ) {
     super(message);
     this.name = 'HttpError';
+  }
+}
+
+function retryVerdict(body: string): boolean | undefined {
+  try {
+    const retryable = (JSON.parse(body) as { error?: { retryable?: unknown } } | null)?.error
+      ?.retryable;
+    return typeof retryable === 'boolean' ? retryable : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -19,10 +31,11 @@ export async function fetchJson<T>(url: string | URL, options: RequestOptions = 
   const { timeoutMs = DEFAULT_TIMEOUT_MS, ...init } = options;
   const response = await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
   if (!response.ok) {
-    const body = (await response.text().catch(() => '')).slice(0, 300);
+    const body = await response.text().catch(() => '');
     throw new HttpError(
       response.status,
-      `${response.status} ${response.statusText} ${body}`.trim(),
+      `${response.status} ${response.statusText} ${body.slice(0, 300)}`.trim(),
+      retryVerdict(body),
     );
   }
   return (await response.json()) as T;
@@ -48,9 +61,33 @@ export async function fetchImage(
   const contentType = response.headers.get('content-type')?.split(';')[0]?.trim() ?? '';
   if (!contentType.startsWith('image/'))
     throw new Error(`Not an image: ${contentType || 'unknown type'}`);
-  const data = new Uint8Array(await response.arrayBuffer());
-  if (data.byteLength > MAX_IMAGE_BYTES) throw new Error('Image too large');
-  return { contentType, data };
+  return { contentType, data: await readLimited(response, MAX_IMAGE_BYTES) };
+}
+
+/** Reads a body, giving up (and closing the connection) as soon as it exceeds `limit` bytes. */
+async function readLimited(response: Response, limit: number): Promise<Uint8Array<ArrayBuffer>> {
+  if (Number(response.headers.get('content-length')) > limit) {
+    await response.body?.cancel();
+    throw new Error('Image too large');
+  }
+  const chunks: Uint8Array[] = [];
+  let size = 0;
+  const reader = response.body?.getReader();
+  for (let read = await reader?.read(); read && !read.done; read = await reader!.read()) {
+    size += read.value.byteLength;
+    if (size > limit) {
+      await reader!.cancel().catch(() => {});
+      throw new Error('Image too large');
+    }
+    chunks.push(read.value);
+  }
+  const data = new Uint8Array(size);
+  let offset = 0;
+  for (const chunk of chunks) {
+    data.set(chunk, offset);
+    offset += chunk.byteLength;
+  }
+  return data;
 }
 
 export function joinUrl(base: string, path: string): string {
