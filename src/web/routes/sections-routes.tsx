@@ -2,6 +2,7 @@ import { type Context, Hono } from 'hono';
 import { UserError } from '../../lib/errors.js';
 import type { WebDeps } from '../deps.js';
 import { formFields, found, intParam, toast } from '../http-helpers.js';
+import { SectionSelect } from '../views/components/add-channel-dialog.js';
 import { ChannelGroups } from '../views/components/channel-groups.js';
 import { SectionPicker } from '../views/components/section-picker.js';
 
@@ -15,7 +16,11 @@ export function sectionsRoutes(deps: WebDeps): Hono {
       deps.channels.listWithStats(),
     ]);
     return c.html(
-      <ChannelGroups sections={sections} channels={channels} sources={deps.sources.list()} />,
+      <>
+        <ChannelGroups sections={sections} channels={channels} sources={deps.sources.list()} />
+        {/* The add-channel dialog lists sections too. */}
+        <SectionSelect sections={sections} oob />
+      </>,
     );
   };
 

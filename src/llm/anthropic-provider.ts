@@ -1,11 +1,17 @@
 import { fetchJson } from '../lib/http.js';
 import type { SettingsReader } from '../settings/settings-store.js';
-import type { CompletionRequest, TextLlmProvider } from './text-llm-provider.js';
+import {
+  type CompletionRequest,
+  LIST_MODELS_TIMEOUT_MS,
+  type TextLlmProvider,
+  completionText,
+} from './text-llm-provider.js';
 
 const API = 'https://api.anthropic.com/v1';
 
 interface MessageResponse {
   content: { type: string; text?: string }[];
+  stop_reason?: string | null;
 }
 
 export class AnthropicProvider implements TextLlmProvider {
@@ -22,21 +28,29 @@ export class AnthropicProvider implements TextLlmProvider {
   }
 
   async listModels(): Promise<string[]> {
-    const response = await this.request<{ data: { id: string }[] }>('/models?limit=1000');
+    const response = await this.request<{ data: { id: string }[] }>(
+      '/models?limit=1000',
+      undefined,
+      LIST_MODELS_TIMEOUT_MS,
+    );
     return response.data.map((model) => model.id);
   }
 
   async complete({ model, system, prompt }: CompletionRequest): Promise<string> {
     const response = await this.request<MessageResponse>('/messages', {
       model,
-      max_tokens: 4096,
+      max_tokens: 8192,
       system,
       messages: [{ role: 'user', content: prompt }],
     });
-    return response.content.map((block) => block.text ?? '').join('');
+    const reason = response.stop_reason;
+    return completionText(
+      response.content.map((block) => block.text ?? '').join(''),
+      reason === 'max_tokens' ? 'truncated' : reason === 'refusal' ? reason : null,
+    );
   }
 
-  private async request<T>(path: string, body?: unknown): Promise<T> {
+  private async request<T>(path: string, body?: unknown, timeoutMs = 180_000): Promise<T> {
     const key = await this.settings.require('anthropic_api_key', 'Anthropic API key');
     return fetchJson(`${this.api}${path}`, {
       method: body ? 'POST' : 'GET',
@@ -46,7 +60,7 @@ export class AnthropicProvider implements TextLlmProvider {
         'content-type': 'application/json',
       },
       body: body ? JSON.stringify(body) : undefined,
-      timeoutMs: 180_000,
+      timeoutMs,
     });
   }
 }

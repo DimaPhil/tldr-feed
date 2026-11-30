@@ -7,7 +7,7 @@ export interface DiscordMessage {
   content: string;
   timestamp: string;
   attachments?: { url: string; content_type?: string }[];
-  embeds?: { url?: string }[];
+  embeds?: { url?: string; title?: string; description?: string }[];
 }
 
 export function discordMedia(message: DiscordMessage): FetchedMedia[] {
@@ -24,7 +24,11 @@ export function discordPosts(messages: DiscordMessage[], channelUrl: string): Fe
     .map((message) => ({
       externalId: message.id,
       publishedAt: new Date(message.timestamp),
-      text: message.content,
+      // Bots and webhooks often post everything in embeds.
+      text: [message.content, ...(message.embeds ?? []).map(embedText)]
+        .map((part) => part.trim())
+        .filter(Boolean)
+        .join('\n\n'),
       url: `${channelUrl}/${message.id}`,
       links: uniqueStrings([
         ...extractUrls(message.content),
@@ -33,6 +37,10 @@ export function discordPosts(messages: DiscordMessage[], channelUrl: string): Fe
       media: discordMedia(message),
     }))
     .filter((post) => post.text || post.media.length > 0);
+}
+
+function embedText(embed: NonNullable<DiscordMessage['embeds']>[number]): string {
+  return [embed.title, embed.description].filter(Boolean).join('\n');
 }
 
 /** Accepts `https://discord.com/channels/<guild>/<channel>` or a raw channel id. */

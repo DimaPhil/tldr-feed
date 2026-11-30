@@ -21,7 +21,7 @@ export class CategoriesRepo {
       if (old && old.name !== name) {
         await tx`
           update posts set categories = array_replace(categories, ${old.name}, ${name})
-          where ${old.name} = any(categories)`;
+          where categories @> array[${old.name}]::text[]`;
       }
     });
   }
@@ -33,7 +33,7 @@ export class CategoriesRepo {
       if (old) {
         await tx`
           update posts set categories = array_remove(categories, ${old.name})
-          where ${old.name} = any(categories)`;
+          where categories @> array[${old.name}]::text[]`;
       }
     });
   }

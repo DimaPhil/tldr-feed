@@ -1,6 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { AvatarService } from '../../src/channels/avatar-service.js';
-import { ChannelService } from '../../src/channels/channel-service.js';
+import { ChannelService, MAX_SYNC_PAGES } from '../../src/channels/channel-service.js';
 import type { ChannelsRepo } from '../../src/db/channels-repo.js';
 import type { PostsRepo } from '../../src/db/posts-repo.js';
 import type { Channel, FetchedPost } from '../../src/domain/models.js';
@@ -15,6 +15,14 @@ const resolved = {
   avatarUrl: 'https://img.test/demo.jpg',
 };
 
+const post = (externalId: string) =>
+  ({ externalId, text: '', media: [] }) as unknown as FetchedPost;
+/** Posts with ids from `newest` down to `oldest`, newest first. */
+const page = (newest: string, oldest: string) =>
+  Array.from({ length: Number(newest) - Number(oldest) + 1 }, (_, i) =>
+    post(String(Number(newest) - i)),
+  );
+
 function setup() {
   let clock = 0;
   const posts = Array.from({ length: 20 }, (_, i) => ({ externalId: String(i) }) as FetchedPost);
@@ -24,11 +32,21 @@ function setup() {
     fetchPage: vi.fn(async () => ({ posts, nextCursor: 'older' })),
   };
   const channels = {
-    findByExternalId: vi.fn(async () => null),
+    findByExternalId: vi.fn(async (): Promise<Channel | null> => null),
     create: vi.fn(async (input: object) => ({ id: 1, ...input }) as unknown as Channel),
+    setHistoryCursor: vi.fn(async () => {}),
+    setIdentity: vi.fn(async (id: number, identity: object) => ({ id, ...identity }) as Channel),
     markChecked: vi.fn(async () => {}),
+    markSynced: vi.fn(async () => {}),
   };
-  const stored = { insertMany: vi.fn(async () => []) };
+  const known = new Set<string>();
+  const stored = {
+    insertMany: vi.fn(async (_id: number, _posts: FetchedPost[]) => ({
+      inserted: [],
+      changed: [],
+    })),
+    has: vi.fn(async (_id: number, externalId: string) => known.has(externalId)),
+  };
   const avatars = { refresh: vi.fn(async () => {}) };
   const service = new ChannelService(
     { get: () => provider as unknown as SourceProvider } as unknown as SourceRegistry,
@@ -37,7 +55,15 @@ function setup() {
     avatars as unknown as AvatarService,
     () => clock,
   );
-  return { service, provider, channels, stored, avatars, tick: (ms: number) => (clock += ms) };
+  return {
+    service,
+    provider,
+    channels,
+    stored,
+    known,
+    avatars,
+    tick: (ms: number) => (clock += ms),
+  };
 }
 
 describe('ChannelService', () => {
@@ -66,6 +92,79 @@ describe('ChannelService', () => {
 
     await service.add('youtube', '@demo');
     expect(provider.fetchPage).toHaveBeenCalledTimes(3);
+  });
+
+  it('advances history only once the first page is stored', async () => {
+    const { service, channels, stored } = setup();
+    stored.insertMany.mockRejectedValueOnce(new Error('connection reset'));
+    await expect(service.add('youtube', '@demo')).rejects.toThrow('connection reset');
+    expect(channels.setHistoryCursor).not.toHaveBeenCalled();
+    await service.add('youtube', '@other');
+    expect(channels.setHistoryCursor).toHaveBeenCalledWith(1, 'older');
+  });
+
+  it('returns the channel a concurrent add created', async () => {
+    const { service, channels } = setup();
+    const winner = { id: 5 } as Channel;
+    channels.create.mockRejectedValueOnce(Object.assign(new Error('duplicate'), { code: '23505' }));
+    channels.findByExternalId.mockResolvedValueOnce(null).mockResolvedValueOnce(winner);
+    await expect(service.add('youtube', '@demo')).resolves.toBe(winner);
+  });
+
+  it('follows a renamed account instead of keeping the stale handle', async () => {
+    const { service, channels } = setup();
+    channels.findByExternalId.mockResolvedValue({
+      id: 3,
+      ...resolved,
+      handle: '@old',
+    } as unknown as Channel);
+    const preview = await service.preview('youtube', '@demo');
+    expect(channels.setIdentity).toHaveBeenCalledWith(3, {
+      handle: '@demo',
+      title: 'Demo',
+      url: resolved.url,
+    });
+    expect(preview.existing).toMatchObject({ id: 3, handle: '@demo' });
+  });
+
+  it('stores nothing from a sync whose later page fails, so no gap is left', async () => {
+    const { service, provider, stored } = setup();
+    provider.fetchPage
+      .mockResolvedValueOnce({ posts: page('30', '11'), nextCursor: 'c1' })
+      .mockRejectedValueOnce(new Error('429 Too Many Requests'));
+    const channel = { id: 1, provider: 'youtube', lastError: null } as Channel;
+    await expect(service.syncLatest(channel)).rejects.toThrow('429');
+    expect(stored.insertMany).not.toHaveBeenCalled();
+  });
+
+  it('pages past a known pinned post until the oldest post on a page is known', async () => {
+    const { service, provider, stored, known, channels } = setup();
+    known.add('pinned').add('10');
+    provider.fetchPage
+      .mockResolvedValueOnce({ posts: [post('pinned'), ...page('30', '21')], nextCursor: 'c1' })
+      .mockResolvedValueOnce({ posts: page('20', '10'), nextCursor: 'c2' });
+    const channel = { id: 1, provider: 'youtube', lastError: null } as Channel;
+    await service.syncLatest(channel, 'm9');
+    expect(provider.fetchPage).toHaveBeenCalledTimes(2);
+    expect(stored.insertMany.mock.calls[0]![1]).toHaveLength(22);
+    expect(channels.markSynced).toHaveBeenCalledWith(1, 'm9', null);
+  });
+
+  it('flags a sync that hit the page limit before reaching stored posts', async () => {
+    const { service, provider, channels } = setup();
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    let n = 10_000;
+    provider.fetchPage.mockImplementation(async () => ({
+      posts: page(String(n--), String(n--)),
+      nextCursor: 'more',
+    }));
+    await service.syncLatest({ id: 1, provider: 'youtube', lastError: null } as Channel);
+    expect(provider.fetchPage).toHaveBeenCalledTimes(MAX_SYNC_PAGES);
+    expect(channels.markSynced).toHaveBeenCalledWith(
+      1,
+      null,
+      expect.stringContaining('older ones were skipped'),
+    );
   });
 
   it('records a sync error only when it differs from the stored one', async () => {

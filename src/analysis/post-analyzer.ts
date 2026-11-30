@@ -5,8 +5,16 @@ import type { PostsRepo } from '../db/posts-repo.js';
 import type { PromptsRepo } from '../db/prompts-repo.js';
 import type { SectionsRepo } from '../db/sections-repo.js';
 import type { ContentType } from '../domain/content-type.js';
-import type { Category, Channel, Post, PostMedia, Prompt } from '../domain/models.js';
-import { UserError, errorMessage } from '../lib/errors.js';
+import {
+  type Category,
+  type Channel,
+  type MediaSource,
+  type Post,
+  type PostMedia,
+  type Prompt,
+  mediaKey,
+} from '../domain/models.js';
+import { TransientError, UserError, errorMessage, isTransient } from '../lib/errors.js';
 import type { SourceRegistry } from '../sources/source-registry.js';
 import { categoryInstruction, splitCategories } from './categories.js';
 import type { MediaAnalyzer } from './media-analyzer.js';
@@ -56,6 +64,7 @@ export class PostAnalyzer {
         textInput(post, media, plan.context),
       );
       const result = splitCategories(output, plan.categories);
+      if (!result.text) throw new Error('The text model returned no summary');
       return this.deps.posts.complete(post.id, result.text, result.categories);
     }
     if (media.length === 0) throw new UserError('No prompt configured for this post’s content');
@@ -80,40 +89,57 @@ export class PostAnalyzer {
   }
 
   private async analyzeMedia(post: Post, plan: Plan, categorize: boolean): Promise<MediaOutcome[]> {
-    const targets = post.media.filter((media) => plan.prompts.has(media.contentType));
+    // One job per distinct media item, also when an item was stored twice under another link.
+    const targets = [
+      ...new Map(
+        post.media
+          .filter((media) => plan.prompts.has(media.contentType))
+          .map((media) => [mediaKey(media.source), media]),
+      ).values(),
+    ];
     if (targets.length === 0) return [];
     const fresh = await this.freshSources(post, plan.channel);
     const instruction = categorize ? categoryInstruction(plan.categories) : '';
     const outcomes: MediaOutcome[] = [];
     const failures: string[] = [];
+    let transient = true;
     for (const media of targets) {
       const prompt = plan.prompts.get(media.contentType)!;
       const fullPrompt = [prompt.prompt, plan.context, instruction].filter(Boolean).join('\n\n');
       try {
         const output = await this.deps.media.analyze({
-          source: fresh.get(media.position) ?? media.source,
+          source: fresh.get(mediaKey(media.source)) ?? media.source,
           provider: prompt.provider,
           prompt: fullPrompt,
           idempotencyKey: mediaJobKey(plan.channel, post, media, prompt.provider, fullPrompt),
           onJob: (jobId) => this.deps.posts.saveMediaResult(media.id, { jobId }),
         });
-        const result = splitCategories(output, plan.categories);
+        // Without a category instruction the output is all analysis, even a "Categories:" line.
+        const result = categorize
+          ? splitCategories(output, plan.categories)
+          : { text: output, categories: [] };
         await this.deps.posts.saveMediaResult(media.id, { analysis: result.text });
         outcomes.push({ media, ...result });
       } catch (error) {
+        transient &&= isTransient(error);
         await this.deps.posts.saveMediaResult(media.id, { error: errorMessage(error) });
         failures.push(`${media.contentType} #${media.position + 1}: ${errorMessage(error)}`);
       }
     }
-    if (failures.length > 0) throw new Error(`Media analysis failed — ${failures.join('; ')}`);
+    if (failures.length > 0) {
+      // Retried automatically only when every failure may pass; completed jobs then replay.
+      const Failure = transient ? TransientError : Error;
+      throw new Failure(`Media analysis failed — ${failures.join('; ')}`);
+    }
     return outcomes;
   }
 
-  private async freshSources(post: Post, channel: Channel) {
+  /** Fresh sources keyed by media identity, for sources whose links expire. */
+  private async freshSources(post: Post, channel: Channel): Promise<Map<string, MediaSource>> {
     const provider = this.deps.sources.get(channel.provider);
     if (!provider.refreshMedia) return new Map();
     const media = await provider.refreshMedia(channel, post);
-    return new Map(media.map((item, position) => [position, item.source]));
+    return new Map(media.map((item) => [mediaKey(item.source), item.source]));
   }
 }
 

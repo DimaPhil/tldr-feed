@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { ChannelService } from '../../src/channels/channel-service.js';
 import type { ChannelsRepo } from '../../src/db/channels-repo.js';
-import type { Channel, Post } from '../../src/domain/models.js';
+import type { Channel } from '../../src/domain/models.js';
 import { ChannelMonitor } from '../../src/monitor/channel-monitor.js';
 import type { SourceProvider } from '../../src/sources/source-provider.js';
 import type { SourceRegistry } from '../../src/sources/source-registry.js';
@@ -45,20 +45,23 @@ function setup(channels: Channel[], provider: Partial<SourceProvider> = {}) {
     syncLatest: vi.fn(async (c: Channel, marker: string | null) => {
       synced.push({ id: c.id, marker });
       if (hold) await new Promise<void>((resolve) => (release = resolve));
-      return [] as Post[];
+      return { inserted: [], changed: [] as number[] };
     }),
   };
+  const queue = { queueFollowed: vi.fn(async () => 0) };
   const source = { id: 'tg', ...provider } as SourceProvider;
   const monitor = new ChannelMonitor(
     repo as unknown as ChannelsRepo,
     { list: () => [source], get: () => source } as unknown as SourceRegistry,
     service as unknown as ChannelService,
-    { enqueue: async () => {} },
+    queue,
     { intervalMs: HOUR, pushDebounceMs: 10 },
   );
   return {
     monitor,
     repo,
+    service,
+    queue,
     synced,
     holdSyncs: () => (hold = true),
     release: () => release?.(),
@@ -90,7 +93,7 @@ describe('ChannelMonitor', () => {
     expect(repo.markCheckedMany).not.toHaveBeenCalled();
   });
 
-  it('writes "last checked" once it is a refresh interval old or an error must be cleared', async () => {
+  it('writes "last checked" once it is a refresh interval old, and never just to clear an error', async () => {
     const markers = unchangedMarkers(1, 2);
     const stale = setup([channel(1), channel(2, { lastCheckedAt: ago(31 * MINUTE) })], {
       latestMarkers: markers,
@@ -98,11 +101,38 @@ describe('ChannelMonitor', () => {
     await stale.monitor.runOnce();
     expect(stale.repo.markCheckedMany).toHaveBeenCalledWith([1, 2]);
 
+    // An error recorded by "load more" stays until a sync succeeds; unchanged means no write.
     const failed = setup([channel(1), channel(2, { lastError: 'boom' })], {
       latestMarkers: markers,
     });
     await failed.monitor.runOnce();
-    expect(failed.repo.markCheckedMany).toHaveBeenCalledWith([1, 2]);
+    expect(failed.repo.markCheckedMany).not.toHaveBeenCalled();
+  });
+
+  it('queues the channel’s waiting posts after a sync of a followed channel', async () => {
+    const { monitor, service, queue } = setup([channel(1)]);
+    service.syncLatest.mockResolvedValueOnce({ inserted: [{ id: 9 }], changed: [4] } as never);
+    await monitor.check(channel(1));
+    expect(queue.queueFollowed).toHaveBeenCalledWith(1, [4]);
+    // Also after a sync that stored nothing: earlier posts may still be waiting.
+    await monitor.check(channel(1));
+    expect(queue.queueFollowed).toHaveBeenLastCalledWith(1, []);
+    await monitor.check(channel(2, { autoFollow: false }));
+    expect(queue.queueFollowed).toHaveBeenCalledTimes(2);
+  });
+
+  it('survives a failing tick and schedules the next one', async () => {
+    vi.useFakeTimers();
+    vi.spyOn(console, 'error').mockImplementation(() => {});
+    const { monitor, repo } = setup([channel(1)], { latestMarkers: unchangedMarkers(1) });
+    repo.listFollowed.mockRejectedValueOnce(new Error('connection reset'));
+    monitor.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(repo.listFollowed).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(HOUR);
+    expect(repo.listFollowed).toHaveBeenCalledTimes(2);
+    await monitor.stop();
+    vi.useRealTimers();
   });
 
   it('batches full syncs due within the refresh window', async () => {
@@ -139,16 +169,36 @@ describe('ChannelMonitor', () => {
     expect(synced).toEqual([{ id: 1, marker: 'm1' }]);
   });
 
-  it('subscribes channels without a marker once, and syncs them meanwhile', async () => {
+  it('subscribes channels without a marker once, and syncs them on the refresh cadence', async () => {
     const subscribe = vi.fn(async () => {});
-    const { monitor, synced } = setup([channel(1)], {
+    const noMarker = { latestMarkers: async () => new Map([['ext1', null]]), subscribe };
+    const fresh = setup([channel(1)], noMarker);
+    await fresh.monitor.runOnce();
+    await fresh.monitor.runOnce();
+    expect(subscribe).toHaveBeenCalledTimes(1);
+    expect(fresh.synced).toHaveLength(0);
+
+    const old = setup([channel(1, { syncedAt: ago(31 * MINUTE) })], noMarker);
+    await old.monitor.runOnce();
+    expect(old.synced).toHaveLength(1);
+  });
+
+  it('retries a failed subscribe only after a backoff', async () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const subscribe = vi.fn(async () => {
+      throw new Error('FLOOD_WAIT');
+    });
+    const { monitor } = setup([channel(1)], {
       latestMarkers: async () => new Map([['ext1', null]]),
       subscribe,
     });
     await monitor.runOnce();
     await monitor.runOnce();
     expect(subscribe).toHaveBeenCalledTimes(1);
-    expect(synced).toHaveLength(2);
+    vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 6 * MINUTE);
+    await monitor.runOnce();
+    expect(subscribe).toHaveBeenCalledTimes(2);
+    vi.restoreAllMocks();
   });
 
   it('collapses a burst of pushes into one sync that records the newest marker', async () => {

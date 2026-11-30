@@ -100,6 +100,7 @@ export class TelegramProvider implements SourceProvider {
     channels: ChannelRef[],
     onPost: (externalId: string, marker: string | null) => void,
     signal: AbortSignal,
+    idleMs: number,
   ): Promise<void> {
     const ids = channels.map((channel) => channel.externalId).join(',');
     const { url, headers } = await this.request(
@@ -111,9 +112,15 @@ export class TelegramProvider implements SourceProvider {
     });
     if (!response.ok)
       throw new HttpError(response.status, `${response.status} ${response.statusText}`);
-    await readEventStream(response, ({ event, data }) => {
+    await readEventStream(response, idleMs, ({ event, data }) => {
       if (event !== 'message') return;
-      const message = JSON.parse(data) as { chat_id?: unknown; message_id?: unknown };
+      let message: { chat_id?: unknown; message_id?: unknown };
+      try {
+        message = JSON.parse(data) as typeof message;
+      } catch {
+        console.warn(`telegram: ignored malformed push: ${data.slice(0, 200)}`);
+        return;
+      }
       if (typeof message.chat_id !== 'string') return;
       onPost(
         message.chat_id,

@@ -15,6 +15,8 @@ export interface SettingsReader {
  */
 export class SettingsStore implements SettingsReader {
   private cache: Map<string, string> | null = null;
+  /** Bumped by every write, so a load that raced one is not cached. */
+  private writes = 0;
 
   constructor(
     private readonly sql: Sql,
@@ -46,22 +48,24 @@ export class SettingsStore implements SettingsReader {
     await this.sql`
       insert into settings (key, value) values (${key}, ${sealed})
       on conflict (key) do update set value = excluded.value, updated_at = now()`;
+    this.writes++;
     this.cache = null;
   }
 
   async clear(key: SettingKey): Promise<void> {
     await this.sql`delete from settings where key = ${key}`;
+    this.writes++;
     this.cache = null;
   }
 
   private async load(): Promise<Map<string, string>> {
-    if (!this.cache) {
-      const rows = await this.sql<
-        { key: string; value: string }[]
-      >`select key, value from settings`;
-      this.cache = new Map(rows.flatMap((row) => this.open(row.key, row.value)));
-    }
-    return this.cache;
+    if (this.cache) return this.cache;
+    const writes = this.writes;
+    const rows = await this.sql<{ key: string; value: string }[]>`select key, value from settings`;
+    const values = new Map(rows.flatMap((row) => this.open(row.key, row.value)));
+    // A write during the query may be missing from its result: use it once, reload next time.
+    if (writes === this.writes) this.cache = values;
+    return values;
   }
 
   /** A value sealed with a different key (e.g. a lost key file) reads as unset. */

@@ -40,7 +40,7 @@ export function ChannelPage(props: Props) {
         <div class="toolbar">
           {sections.length > 0 ? <SectionPicker channel={channel} sections={sections} /> : null}
           <ChannelOptionsMenu channel={channel} toggles={source.toggles} />
-          <CheckStatus channel={channel} />
+          <CheckStatus channel={channel} id="check-status" />
           <FollowToggle channel={channel} />
           <button
             type="button"
@@ -49,6 +49,7 @@ export function ChannelPage(props: Props) {
             aria-label="Check for new posts"
             hx-post={`/channels/${channel.id}/sync`}
             hx-target="#posts"
+            hx-include=".filters"
             hx-disabled-elt="this"
           >
             <Icon name="refresh" />

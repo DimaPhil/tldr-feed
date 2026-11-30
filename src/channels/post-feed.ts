@@ -1,6 +1,7 @@
 import type { ChannelsRepo } from '../db/channels-repo.js';
 import type { PostFilter, PostPageCursor, PostsRepo } from '../db/posts-repo.js';
 import type { Channel, Post } from '../domain/models.js';
+import { errorMessage } from '../lib/errors.js';
 import type { ChannelService } from './channel-service.js';
 
 export const FEED_PAGE_SIZE = 20;
@@ -8,8 +9,10 @@ const MAX_HISTORY_FETCHES = 3;
 
 export interface FeedPage {
   posts: Post[];
-  /** Cursor for the next page, or null at the end. */
+  /** Cursor for the next page (possibly empty: from the top), or null at the end. */
   next: string | null;
+  /** Older posts could not be pulled from the source; `next` retries. */
+  error?: string;
 }
 
 /**
@@ -31,16 +34,27 @@ export class PostFeed {
     // Storage cannot fill the page: pull a few older pages from the source (unfiltered views
     // only). A full page is served from storage alone; the next "Load more" fetches if needed.
     let attempts = filtered ? 0 : MAX_HISTORY_FETCHES;
+    let error: string | undefined;
     while (attempts-- > 0 && rows.length < FEED_PAGE_SIZE && !current.historyExhausted) {
-      // A failing source still shows stored posts; the error lands on the channel status.
-      if (!(await this.service.loadHistory(current))) break;
+      try {
+        await this.service.loadHistory(current);
+      } catch (failure) {
+        // Stored posts are still shown; the error and a retry go with them.
+        error = errorMessage(failure);
+        break;
+      }
       current = (await this.channels.get(channel.id)) ?? current;
       rows = await this.posts.page(channel.id, FEED_PAGE_SIZE + 1, before, filter);
     }
     const posts = rows.slice(0, FEED_PAGE_SIZE);
     const last = posts.at(-1);
-    const more = rows.length > FEED_PAGE_SIZE || (!filtered && !current.historyExhausted);
-    return { posts, next: more && last ? encodeCursor(last) : null };
+    const more =
+      rows.length > FEED_PAGE_SIZE ||
+      (!filtered && !current.historyExhausted) ||
+      error !== undefined;
+    // Source pages may hold nothing to show (e.g. only replies): continue from the same place.
+    const next = more ? (last ? encodeCursor(last) : (cursor ?? '')) : null;
+    return { posts, next, ...(error === undefined ? {} : { error }) };
   }
 }
 

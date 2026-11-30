@@ -1,8 +1,12 @@
 import type { Post, PostMedia } from '../../../domain/models.js';
+import { isHttpUrl } from '../../../lib/links.js';
 import { Icon } from './icon.js';
 import { TimeAgo } from './time-ago.js';
 
 const PENDING = new Set(['queued', 'running']);
+
+/** Source-provided links render only as http(s); anything else becomes inert. */
+const href = (url: string) => (isHttpUrl(url) ? url : undefined);
 
 export function PostCard({ post }: { post: Post }) {
   const polling = PENDING.has(post.status)
@@ -16,20 +20,26 @@ export function PostCard({ post }: { post: Post }) {
         <MediaChips media={post.media} />
         <span class="spacer"></span>
         <StatusBadge post={post} />
-        <a class="icon-btn" href={post.url} target="_blank" rel="noopener" data-tip="Open original">
+        <a
+          class="icon-btn"
+          href={href(post.url)}
+          target="_blank"
+          rel="noopener"
+          data-tip="Open original"
+        >
           <Icon name="external" />
         </a>
         <AnalyzeButton post={post} />
       </header>
       <div class={thumbnail ? 'post-body with-thumb' : 'post-body'}>
         {thumbnail ? (
-          <a class="thumb" href={thumbnail.url} target="_blank" rel="noopener">
-            <img src={thumbnail.thumbnailUrl!} alt="" loading="lazy" />
+          <a class="thumb" href={href(thumbnail.url)} target="_blank" rel="noopener">
+            <img src={href(thumbnail.thumbnailUrl!)} alt="" loading="lazy" />
           </a>
         ) : null}
         <div>
           {post.text ? <div class="post-text clamp">{post.text}</div> : null}
-          <Links links={post.links.filter((link) => link !== post.url)} />
+          <Links links={post.links.filter((link) => link !== post.url && isHttpUrl(link))} />
         </div>
       </div>
       {post.summary ? <Result post={post} /> : null}
@@ -57,7 +67,14 @@ function AnalyzeButton({ post }: { post: Post }) {
 }
 
 function StatusBadge({ post }: { post: Post }) {
-  if (post.status === 'queued') return <span class="badge">Queued</span>;
+  if (post.status === 'queued')
+    return post.error ? (
+      <span class="badge" data-tip={`Retrying after: ${post.error}`}>
+        Retrying
+      </span>
+    ) : (
+      <span class="badge">Queued</span>
+    );
   if (post.status === 'running')
     return (
       <span class="badge running">
@@ -80,7 +97,7 @@ function MediaChips({ media }: { media: PostMedia[] }) {
       {media.map((item) => (
         <a
           class={`chip${item.error ? ' danger' : item.analysis ? ' done' : ''}`}
-          href={item.url}
+          href={href(item.url)}
           target="_blank"
           rel="noopener"
           data-tip={mediaTip(item)}
@@ -144,7 +161,7 @@ function Result({ post }: { post: Post }) {
           </summary>
           {analyzed.map((item) => (
             <div class="media-item">
-              <a href={item.url} target="_blank" rel="noopener">
+              <a href={href(item.url)} target="_blank" rel="noopener">
                 <Icon name={item.contentType} size={14} />
               </a>
               <div>{item.analysis}</div>

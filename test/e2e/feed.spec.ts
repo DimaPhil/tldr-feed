@@ -212,6 +212,12 @@ test('channels are grouped into Slack-style sections', async ({ page }) => {
     await expect(dialog).not.toBeVisible();
   }
   await expect(names).toHaveText(['Gadget news', 'Second', 'Channels']);
+  // The add-channel dialog lists the new sections without a reload.
+  await expect(page.locator('#add-section option')).toHaveText([
+    'No section',
+    'Gadget news',
+    'Second',
+  ]);
 
   await page
     .locator('.channel-row', { hasText: 'Demo Channel' })

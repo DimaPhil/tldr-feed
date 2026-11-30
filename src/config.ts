@@ -1,15 +1,19 @@
 import { z } from 'zod';
 
+/** Compose passes unset variables as empty strings (`${VAR:-}`): treat those as absent. */
+const optional = <T extends z.ZodType>(type: T) =>
+  z.preprocess((value) => (value === '' ? undefined : value), type.optional());
+
 const schema = z.object({
   /** Pooled connection (Neon `-pooler` host) for application traffic. */
   DATABASE_URL: z.string().min(1),
   /** Direct connection for migrations; PgBouncer transaction mode breaks session state. */
-  DATABASE_URL_UNPOOLED: z.string().min(1).optional(),
+  DATABASE_URL_UNPOOLED: optional(z.string().min(1)),
   PORT: z.coerce.number().int().positive().default(4002),
   DATA_DIR: z.string().default('.data'),
-  APP_SECRET_KEY: z.string().optional(),
-  MEDIA_INGEST_URL: z.string().url().optional(),
-  TELEGRAM_PROXY_URL: z.string().url().optional(),
+  APP_SECRET_KEY: optional(z.string()),
+  MEDIA_INGEST_URL: optional(z.string().url()),
+  TELEGRAM_PROXY_URL: optional(z.string().url()),
   POLL_INTERVAL_SECONDS: z.coerce.number().int().min(1).default(300),
   /**
    * While idle, the database is touched at most about this often, so Neon (which suspends after

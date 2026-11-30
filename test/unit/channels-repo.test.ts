@@ -100,7 +100,10 @@ describe('ChannelsRepo followed cache', () => {
     expect(one).toMatchObject({ latestMarker: 'm2', lastError: null });
     expect(one?.syncedAt).toBeInstanceOf(Date);
     expect(two).toMatchObject({ latestMarker: 'm1', lastError: 'boom' });
+    // A cheap check proves nothing about the error; only a successful sync clears it.
     await repo.markCheckedMany([2]);
+    expect((await repo.listFollowed())[1]?.lastError).toBe('boom');
+    await repo.markSynced(2, null);
     expect((await repo.listFollowed())[1]?.lastError).toBeNull();
     expect(queries.filter((q) => q.includes('where auto_follow'))).toHaveLength(1);
   });

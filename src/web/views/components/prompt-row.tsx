@@ -58,7 +58,9 @@ export function PromptRow(props: PromptRowProps) {
             {...(isText
               ? {
                   'hx-get': '/llm/models',
-                  'hx-trigger': 'load, change',
+                  // Only when the row is (or gets) opened, not for every collapsed row on the page.
+                  'hx-trigger':
+                    "load[this.closest('details').open], toggle once from:closest details, change",
                   'hx-target': `#${listId}`,
                   'hx-swap': 'innerHTML',
                 }

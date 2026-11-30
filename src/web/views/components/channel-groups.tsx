@@ -125,8 +125,14 @@ function ChannelRow({ channel, label }: { channel: ChannelWithStats; label: stri
         <span class="title">{channel.title}</span>
         <span class="muted handle">{channel.handle}</span>
       </a>
-      <span class="stats" data-tip={`${channel.analyzed} of ${channel.posts} posts analyzed`}>
+      <span
+        class="stats"
+        data-tip={`${channel.analyzed} of ${channel.posts} posts analyzed${
+          channel.failed > 0 ? `, ${channel.failed} failed` : ''
+        }`}
+      >
         {channel.analyzed}/{channel.posts}
+        {channel.failed > 0 ? <span class="failed"> · {channel.failed} failed</span> : null}
       </span>
       <CheckStatus channel={channel} />
       <FollowToggle channel={channel} />

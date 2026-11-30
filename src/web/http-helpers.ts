@@ -29,6 +29,12 @@ export async function formFields(c: Context): Promise<Record<string, string>> {
   );
 }
 
-export function toast(c: Context, message: string): void {
-  c.header('HX-Trigger', JSON.stringify({ toast: message }));
+export function toast(c: Context, message: string, isError = false): void {
+  const json = JSON.stringify({ [isError ? 'toastError' : 'toast']: message });
+  // Header values must be Latin-1; upstream error text may be anything. JSON escapes survive.
+  const ascii = json.replace(
+    /[\u007f-\uffff]/g,
+    (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`,
+  );
+  c.header('HX-Trigger', ascii);
 }

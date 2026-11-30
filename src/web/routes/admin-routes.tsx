@@ -59,12 +59,14 @@ export function adminRoutes(deps: WebDeps): Hono {
     const isUrl = !settingDefinition(key)?.secret;
     if (isUrl && !/^https?:\/\/\S+$/.test(value)) throw new UserError('Enter an http(s) URL');
     await deps.settings.set(key, isUrl ? value.replace(/\/+$/, '') : value);
+    deps.llms.forgetModels();
     return c.html(<SettingRow setting={await settingView(deps.settings, key)} />);
   });
 
   app.delete('/admin/settings/:key', async (c) => {
     const key = settingKey(c);
     await deps.settings.clear(key);
+    deps.llms.forgetModels();
     return c.html(<SettingRow setting={await settingView(deps.settings, key)} />);
   });
 

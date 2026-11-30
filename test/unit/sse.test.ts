@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { type ServerSentEvent, SseParser } from '../../src/lib/sse.js';
+import { type ServerSentEvent, SseParser, readEventStream } from '../../src/lib/sse.js';
 import { youtubeFeedLatest } from '../../src/sources/youtube/youtube-mapper.js';
 
 describe('SseParser', () => {
@@ -14,6 +14,20 @@ describe('SseParser', () => {
       { event: 'message', data: '{"chat_id":"-1"}' },
       { event: 'message', data: 'a\nb' },
     ]);
+  });
+
+  it('keeps an event intact when a CRLF is split between chunks', () => {
+    const events: ServerSentEvent[] = [];
+    const parser = new SseParser((event) => events.push(event));
+    parser.push('event: ready\r');
+    parser.push('\ndata: {}\r');
+    parser.push('\n\r\n');
+    expect(events).toEqual([{ event: 'ready', data: '{}' }]);
+  });
+
+  it('gives up on a stream that stays silent', async () => {
+    const body = new ReadableStream<Uint8Array>({ start: () => {} });
+    await expect(readEventStream(new Response(body), 20, () => {})).rejects.toThrow(/silent/);
   });
 });
 

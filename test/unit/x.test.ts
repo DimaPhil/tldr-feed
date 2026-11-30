@@ -199,6 +199,32 @@ describe('x posts', () => {
     expect(posts.map((post) => post.publishedAt.getTime())).toEqual([100_000, 99_999]);
   });
 
+  it('does not let an old pinned post drag down the dates of reposts below it', () => {
+    const hour = 3600;
+    const entries: FxTimelineEntry[] = [
+      status('10', { created_timestamp: 1 * hour }), // pinned, years older than the rest
+      status('59', { author: OTHER, reposted_by: OWNER, created_timestamp: 5 * hour }),
+      status('58', { created_timestamp: 8 * hour }),
+    ];
+    const newest = new Date(20 * hour * 1000);
+    const posts = xPosts(entries, '1', { reposts: true, newest });
+    expect(posts.find((post) => post.externalId === '59')?.publishedAt).toEqual(
+      new Date(20 * hour * 1000 - 1),
+    );
+  });
+
+  it('skips a malformed entry instead of failing the page', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const broken = status('70', {
+      media: { all: [{ type: 'photo', url: 'not a url' }] },
+    });
+    expect(xPosts([status('71'), broken, status('69')], '1').map((p) => p.externalId)).toEqual([
+      '71',
+      '69',
+    ]);
+    vi.restoreAllMocks();
+  });
+
   it('caps the newest reposts by the fetch time, or the page itself on older pages', () => {
     const entries = [status('60', { author: OTHER, reposted_by: OWNER, created_timestamp: 100 })];
     const newest = new Date(500_000);
@@ -265,6 +291,10 @@ describe('xPageMarker', () => {
     expect(xPageMarker(ownPosts('10', '9', '8'))).not.toBe(xPageMarker(ownPosts('9', '8')));
     expect(xPageMarker(ownPosts('8', '9'))).not.toBe(xPageMarker(ownPosts('9', '8')));
     expect(xPageMarker([])).toEqual(expect.any(String));
+    // A self-thread growing in place keeps its id and position but changes the marker.
+    const grown = ownPosts('9', '8');
+    grown[0] = { ...grown[0]!, text: `${grown[0]!.text}\n\nmore` };
+    expect(xPageMarker(grown)).not.toBe(xPageMarker(ownPosts('9', '8')));
   });
 });
 

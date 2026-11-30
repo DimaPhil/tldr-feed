@@ -8,3 +8,8 @@ export function extractUrls(text: string): string[] {
 export function uniqueStrings(values: Iterable<string | null | undefined>): string[] {
   return [...new Set([...values].filter((value): value is string => Boolean(value)))];
 }
+
+/** Only http(s) links are rendered as links; anything else (`javascript:`, `data:`) is dropped. */
+export function isHttpUrl(value: string): boolean {
+  return /^https?:\/\//i.test(value);
+}
