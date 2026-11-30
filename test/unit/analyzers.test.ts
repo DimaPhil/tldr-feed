@@ -24,6 +24,11 @@ function fakeClient(...responses: MediaJob[]) {
   };
 }
 
+const failedJob = (retryable: boolean): MediaJob => ({
+  ...job('failed'),
+  error: { code: 'source_unavailable', message: 'proxy down', retryable },
+});
+
 const request = {
   source: { kind: 'telegram', uri: 'tg://chat/1/2' },
   provider: 'codex',
@@ -89,6 +94,24 @@ describe('MediaAnalyzer', () => {
       async () => {},
     );
     await expect(analyzer.analyze(request)).rejects.toThrow(/no text/);
+  });
+
+  it('marks a failed job retryable only when Media Ingest says so', async () => {
+    for (const retryable of [true, false]) {
+      const analyzer = new MediaAnalyzer(
+        fakeClient(job('running'), failedJob(retryable)) as unknown as MediaIngestClient,
+        options,
+        async () => {},
+      );
+      const error = await analyzer.analyze(request).catch((failure: unknown) => failure);
+      expect(isTransient(error)).toBe(retryable);
+    }
+  });
+
+  it('follows the server’s retry verdict over the HTTP status', () => {
+    expect(isTransient(new HttpError(503, 'source_not_configured', false))).toBe(false);
+    expect(isTransient(new HttpError(409, 'busy', true))).toBe(true);
+    expect(isTransient(new HttpError(503, 'unknown'))).toBe(true);
   });
 
   it('surfaces job failures', async () => {

@@ -1,7 +1,9 @@
+import { readFile } from 'node:fs/promises';
+import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { type Sql, createSql } from '../../src/db/client.js';
 import { ChannelsRepo } from '../../src/db/channels-repo.js';
-import { migrate } from '../../src/db/migrate.js';
+import { MIGRATIONS_DIR, migrate } from '../../src/db/migrate.js';
 import { PostsRepo } from '../../src/db/posts-repo.js';
 import type { FetchedMedia, FetchedPost } from '../../src/domain/models.js';
 
@@ -187,6 +189,53 @@ describe('PostsRepo queue', () => {
     await posts.complete(p!.id, 'Summary', []);
     await posts.fail(p!.id, 'late failure of a stale run');
     expect(await status(p!.id)).toMatchObject({ status: 'done', error: null });
+  });
+});
+
+describe('migrations', () => {
+  it('readdresses Telegram media stored under bare chat ids (009)', async () => {
+    const [created] = await sql<{ id: number }[]>`
+      insert into channels (provider, external_id, handle, title, url)
+      values ('telegram', '-1001234', '@t', 'T', 'https://t.me/t') returning id`;
+    const id = created!.id;
+    const { inserted } = await posts.insertMany(id, [
+      post('7', {
+        media: [
+          { contentType: 'image', url: 'u', source: { kind: 'telegram', uri: 'tg://chat/1234/7' } },
+        ],
+      }),
+      post('8', {
+        media: [
+          {
+            contentType: 'image',
+            url: 'u',
+            source: { kind: 'telegram', uri: 'tg://chat/-1001234/8' },
+          },
+        ],
+      }),
+    ]);
+    await sql.unsafe(
+      await readFile(path.join(MIGRATIONS_DIR, '009_telegram_marked_chat_ids.sql'), 'utf8'),
+    );
+    const uris = (
+      await sql<{ sourceUri: string }[]>`
+      select source_uri from post_media order by post_id`
+    ).map((row) => row.sourceUri);
+    expect(uris.toSorted()).toEqual(['tg://chat/-1001234/7', 'tg://chat/-1001234/8']);
+    // Re-synced with the marked id, the post gains no duplicate.
+    const resync = await posts.insertMany(id, [
+      post('7', {
+        media: [
+          {
+            contentType: 'image',
+            url: 'u',
+            source: { kind: 'telegram', uri: 'tg://chat/-1001234/7' },
+          },
+        ],
+      }),
+    ]);
+    expect(resync.changed).toEqual([]);
+    expect(inserted).toHaveLength(2);
   });
 });
 

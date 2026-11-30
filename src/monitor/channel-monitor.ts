@@ -30,8 +30,11 @@ const DB_REFRESH_MS = 30 * 60_000;
 const WATCH_RETRY_MS = [5_000, 15_000, 60_000, 300_000];
 /** Retry delays of a failed subscribe (join); the last one repeats. */
 const SUBSCRIBE_RETRY_MS = [5 * 60_000, 30 * 60_000, 2 * 60 * 60_000, 6 * 60 * 60_000];
-/** A push stream silent for this long is treated as dead and reopened. */
-const WATCH_IDLE_MS = 10 * 60_000;
+/**
+ * A push stream silent for this long is treated as dead and reopened. The Telegram proxy pings
+ * idle streams every 15 s (at most every 45 s, `TELEGRAM_UPDATES_PING_INTERVAL`).
+ */
+const WATCH_IDLE_MS = 2 * 60_000;
 /** A burst of pushes delays its sync by at most this many debounce windows. */
 const PUSH_DEBOUNCE_MAX = 10;
 

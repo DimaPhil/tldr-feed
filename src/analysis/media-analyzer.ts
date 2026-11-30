@@ -51,8 +51,12 @@ export class MediaAnalyzer {
 }
 
 function resultText(job: MediaJob): string {
-  if (job.status === 'failed' || !job.result)
-    throw new Error(`Media Ingest job ${job.id} failed: ${job.error?.message ?? 'no result'}`);
+  if (job.status === 'failed' || !job.result) {
+    const message = `Media Ingest job ${job.id} failed: ${job.error?.message ?? 'no result'}`;
+    // A retryable failure (source or provider briefly unavailable) is retried later with the
+    // same key, which replays and retries this job; anything else fails the post.
+    throw job.error?.retryable ? new TransientError(message) : new Error(message);
+  }
   const text = (job.result.translatedText ?? job.result.text).trim();
   if (!text) throw new Error(`Media Ingest job ${job.id} returned no text`);
   return text;

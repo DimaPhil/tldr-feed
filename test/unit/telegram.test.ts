@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { type TelegramMessage, telegramPosts } from '../../src/sources/telegram/telegram-mapper.js';
 import { peerValue } from '../../src/sources/telegram/telegram-provider.js';
 
-const CHANNEL = 'https://t.me/demo';
+const CHANNEL = { chatId: '-1001', url: 'https://t.me/demo' };
 
 function message(id: number, extra: Partial<TelegramMessage> = {}): TelegramMessage {
   return {
@@ -42,6 +42,12 @@ describe('telegramPosts', () => {
       ],
     });
     expect(posts[1]).toMatchObject({ externalId: '10', media: [] });
+  });
+
+  it('addresses media by the channel’s marked id whatever chat_id format the proxy sends', () => {
+    const photo = { media: { _: 'MessageMediaPhoto' } };
+    const [post] = telegramPosts([message(3, { chat_id: '1', telegram_raw: photo })], CHANNEL);
+    expect(post?.media[0]?.source.uri).toBe('tg://chat/-1001/3');
   });
 
   it('collects links from text, entities and web previews and skips unsupported files', () => {

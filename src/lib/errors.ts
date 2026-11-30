@@ -20,11 +20,14 @@ export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }
 
-/** Network failures, timeouts, 408/425/429 and 5xx responses: likely gone on a later attempt. */
+/**
+ * The server's own verdict when it gives one; else network failures, timeouts, 408/425/429 and
+ * 5xx responses: likely gone on a later attempt.
+ */
 export function isTransient(error: unknown): boolean {
   if (error instanceof TransientError) return true;
   if (error instanceof HttpError)
-    return error.status >= 500 || [408, 425, 429].includes(error.status);
+    return error.retryable ?? (error.status >= 500 || [408, 425, 429].includes(error.status));
   if (!(error instanceof Error)) return false;
   // undici reports network failures as `TypeError: fetch failed`; `AbortSignal.timeout` as TimeoutError.
   return (

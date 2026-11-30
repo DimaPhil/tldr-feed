@@ -13,7 +13,8 @@ export interface MediaJob {
   id: string;
   status: 'queued' | 'running' | 'completed' | 'failed';
   result: { text: string; translatedText?: string } | null;
-  error: { code: string; message: string } | null;
+  /** `retryable`: Media Ingest's verdict whether the same request may succeed later. */
+  error: { code: string; message: string; retryable?: boolean } | null;
 }
 
 /** Minimal client for the Media Ingest REST API (`/v1/jobs`). */

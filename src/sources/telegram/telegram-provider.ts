@@ -57,7 +57,7 @@ export class TelegramProvider implements SourceProvider {
       `/chats/${encodeURIComponent(channel.externalId)}/messages?${params}`,
     );
     return {
-      posts: telegramPosts(data, channel.url),
+      posts: telegramPosts(data, { chatId: channel.externalId, url: channel.url }),
       nextCursor: data.length > 0 && meta.next_before_id ? String(meta.next_before_id) : null,
     };
   }
@@ -113,6 +113,9 @@ export class TelegramProvider implements SourceProvider {
     if (!response.ok)
       throw new HttpError(response.status, `${response.status} ${response.statusText}`);
     await readEventStream(response, idleMs, ({ event, data }) => {
+      // The proxy names why it ended a stream (overflow, telegram-disconnected, …); the caller
+      // reconnects and the next tick's batched check re-syncs whatever was missed.
+      if (event === 'closed') console.info(`telegram: push stream closed: ${data.slice(0, 200)}`);
       if (event !== 'message') return;
       let message: { chat_id?: unknown; message_id?: unknown };
       try {

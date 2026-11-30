@@ -2,9 +2,21 @@ export class HttpError extends Error {
   constructor(
     readonly status: number,
     message: string,
+    /** The server's own retry verdict (`{ error: { retryable } }`, Media Ingest), when it gave one. */
+    readonly retryable?: boolean,
   ) {
     super(message);
     this.name = 'HttpError';
+  }
+}
+
+function retryVerdict(body: string): boolean | undefined {
+  try {
+    const retryable = (JSON.parse(body) as { error?: { retryable?: unknown } } | null)?.error
+      ?.retryable;
+    return typeof retryable === 'boolean' ? retryable : undefined;
+  } catch {
+    return undefined;
   }
 }
 
@@ -19,10 +31,11 @@ export async function fetchJson<T>(url: string | URL, options: RequestOptions = 
   const { timeoutMs = DEFAULT_TIMEOUT_MS, ...init } = options;
   const response = await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
   if (!response.ok) {
-    const body = (await response.text().catch(() => '')).slice(0, 300);
+    const body = await response.text().catch(() => '');
     throw new HttpError(
       response.status,
-      `${response.status} ${response.statusText} ${body}`.trim(),
+      `${response.status} ${response.statusText} ${body.slice(0, 300)}`.trim(),
+      retryVerdict(body),
     );
   }
   return (await response.json()) as T;
