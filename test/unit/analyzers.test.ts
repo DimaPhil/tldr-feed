@@ -150,6 +150,7 @@ describe('PostAnalyzer', () => {
     error: null,
     analysisRun: 2,
     attempts: 1,
+    forceFresh: false,
     analyzedAt: null,
     media: [
       {
@@ -262,6 +263,49 @@ describe('PostAnalyzer', () => {
     await analyzer.analyze({ ...basePost, media: [signed('a'), signed('b')] });
     expect(media.analyze).toHaveBeenCalledTimes(1);
     expect(media.analyze).toHaveBeenCalledWith(expect.objectContaining({ source: fresh }));
+  });
+
+  it('keys a media job by the link it submits, so a re-signed link never reuses a key', async () => {
+    let signature = 'a';
+    const { analyzer, media } = setup([prompt('video', 'codex')], {}, async () => [
+      {
+        contentType: 'video',
+        url: 'v',
+        source: { kind: 'http', uri: `https://cdn.test/f.mp4?ex=${signature}` },
+      },
+    ]);
+    const stored: PostMedia = {
+      ...basePost.media[0]!,
+      source: { kind: 'http', uri: 'https://cdn.test/f.mp4?ex=old' },
+    };
+    const post = { ...basePost, media: [stored] };
+    await analyzer.analyze(post);
+    signature = 'b';
+    await analyzer.analyze(post);
+    const calls = media.analyze.mock.calls as unknown as [{ idempotencyKey: string }][];
+    const keys = calls.map(([submitted]) => submitted.idempotencyKey);
+    expect(keys[0]).not.toBe(keys[1]);
+  });
+
+  it('forces a fresh Media Ingest run only when redoing a finished analysis', async () => {
+    const { analyzer, media } = setup([prompt('video', 'codex')]);
+    await analyzer.analyze(basePost);
+    await analyzer.analyze({ ...basePost, forceFresh: true });
+    const calls = media.analyze.mock.calls as unknown as [{ force?: boolean }][];
+    expect(calls.map(([submitted]) => submitted.force)).toEqual([undefined, true]);
+  });
+
+  it('fails a media item whose answer holds only the category line', async () => {
+    const { analyzer, media, posts } = setup([prompt('video', 'codex')]);
+    media.analyze.mockResolvedValueOnce('Categories: AI');
+    await expect(analyzer.analyze(basePost)).rejects.toThrow(/only categories/);
+    expect(posts.complete).not.toHaveBeenCalled();
+  });
+
+  it('treats a response body cut off mid-read as transient', () => {
+    const cut = new TypeError('terminated', { cause: { code: 'UND_ERR_SOCKET' } });
+    expect(isTransient(cut)).toBe(true);
+    expect(isTransient(new TypeError('x is not a function'))).toBe(false);
   });
 
   it('marks media failures retryable only when every one of them is transient', async () => {

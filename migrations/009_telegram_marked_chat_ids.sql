@@ -11,3 +11,15 @@ where m.post_id = p.id
   and m.source_kind = 'telegram'
   and m.source_uri ~ '^tg://chat/[^/]+/.+$'
   and m.source_uri not like 'tg://chat/' || c.external_id || '/%';
+
+-- A post re-synced against the new proxy before this migration already gained a second row
+-- under the marked id: keep one row per media item, preferring the one holding an analysis.
+delete from post_media m
+using (
+  select id, row_number() over (
+    partition by post_id, source_uri order by (analysis is null), id
+  ) as copy
+  from post_media
+  where source_kind = 'telegram'
+) d
+where m.id = d.id and d.copy > 1;

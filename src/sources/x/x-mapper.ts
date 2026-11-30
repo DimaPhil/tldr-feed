@@ -107,8 +107,11 @@ function pinnedIndex(entries: FxTimelineEntry[], times: number[]): number {
  * reposts below it keep the feed in timeline order.
  */
 function entryTime(entry: FxTimelineEntry): number {
-  const statuses = entry.type === 'thread' ? entry.statuses : [entry];
-  const seconds = statuses.map((status) => status.created_timestamp);
+  // Runs before the per-entry guard in `xPosts`: a malformed entry must not throw here.
+  const statuses = entry?.type === 'thread' ? (entry.statuses ?? []) : [entry];
+  const seconds = statuses
+    .map((status) => status?.created_timestamp)
+    .filter((value): value is number => typeof value === 'number' && Number.isFinite(value));
   return seconds.length > 0 ? Math.min(...seconds) * 1000 : 0;
 }
 

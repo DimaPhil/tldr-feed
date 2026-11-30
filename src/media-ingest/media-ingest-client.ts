@@ -6,6 +6,7 @@ export interface UnderstandingRequest {
   source: MediaSource;
   provider: string;
   prompt: string;
+  force?: boolean;
   idempotencyKey: string;
 }
 

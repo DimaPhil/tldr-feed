@@ -10,7 +10,6 @@ interface RawMedia {
 
 export interface TelegramMessage {
   id: string;
-  chat_id: string;
   date: string | null;
   text: string | null;
   grouped_id: string | null;

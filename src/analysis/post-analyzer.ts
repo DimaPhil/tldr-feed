@@ -107,17 +107,29 @@ export class PostAnalyzer {
       const prompt = plan.prompts.get(media.contentType)!;
       const fullPrompt = [prompt.prompt, plan.context, instruction].filter(Boolean).join('\n\n');
       try {
+        const source = fresh.get(mediaKey(media.source)) ?? media.source;
+        // A redo of a finished analysis must not get Media Ingest's retained answer.
+        const force = post.forceFresh;
         const output = await this.deps.media.analyze({
-          source: fresh.get(mediaKey(media.source)) ?? media.source,
+          source,
           provider: prompt.provider,
           prompt: fullPrompt,
-          idempotencyKey: mediaJobKey(plan.channel, post, media, prompt.provider, fullPrompt),
+          ...(force ? { force } : {}),
+          idempotencyKey: mediaJobKey(
+            plan.channel,
+            post,
+            source,
+            prompt.provider,
+            fullPrompt,
+            force,
+          ),
           onJob: (jobId) => this.deps.posts.saveMediaResult(media.id, { jobId }),
         });
         // Without a category instruction the output is all analysis, even a "Categories:" line.
         const result = categorize
           ? splitCategories(output, plan.categories)
           : { text: output, categories: [] };
+        if (!result.text) throw new Error('Media Ingest returned only categories, no analysis');
         await this.deps.posts.saveMediaResult(media.id, { analysis: result.text });
         outcomes.push({ media, ...result });
       } catch (error) {
@@ -145,18 +157,21 @@ export class PostAnalyzer {
 
 /**
  * Stable across databases (source ids, not serial ids) and specific to the request, so Media
- * Ingest replays a job only for the same media, prompt and analysis run.
+ * Ingest replays a job only for the same media, prompt and analysis run. It covers everything
+ * that is sent (the source actually submitted, `force`): Media Ingest rejects a known key sent
+ * with a different request (`idempotency_conflict`), and a re-signed link is a different one.
  */
 function mediaJobKey(
   channel: Channel,
   post: Post,
-  media: PostMedia,
+  source: MediaSource,
   provider: string,
   prompt: string,
+  force: boolean,
 ): string {
   const request = createHash('sha256')
-    .update(`${channel.provider}\0${channel.externalId}\0${post.externalId}\0${media.source.uri}`)
-    .update(`\0${provider}\0${prompt}`)
+    .update(`${channel.provider}\0${channel.externalId}\0${post.externalId}\0${source.uri}`)
+    .update(`\0${provider}\0${prompt}${force ? '\0force' : ''}`)
     .digest('base64url')
     .slice(0, 32);
   return `tldr-feed:${request}:${post.analysisRun}`;

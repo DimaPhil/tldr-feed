@@ -9,8 +9,14 @@ const PENDING = new Set(['queued', 'running']);
 const href = (url: string) => (isHttpUrl(url) ? url : undefined);
 
 export function PostCard({ post }: { post: Post }) {
+  // A post held back for a retry (queued with an error) waits minutes: poll it slowly.
+  const retrying = post.status === 'queued' && post.error !== null;
   const polling = PENDING.has(post.status)
-    ? { 'hx-get': `/posts/${post.id}`, 'hx-trigger': 'every 3s', 'hx-swap': 'outerHTML' }
+    ? {
+        'hx-get': `/posts/${post.id}`,
+        'hx-trigger': retrying ? 'every 30s' : 'every 3s',
+        'hx-swap': 'outerHTML',
+      }
     : {};
   const thumbnail = post.media.find((item) => item.thumbnailUrl);
   return (
@@ -48,13 +54,16 @@ export function PostCard({ post }: { post: Post }) {
 }
 
 function AnalyzeButton({ post }: { post: Post }) {
-  const pending = PENDING.has(post.status);
-  const again = post.status === 'done' || post.status === 'failed';
+  const retrying = post.status === 'queued' && post.error !== null;
+  const pending = PENDING.has(post.status) && !retrying;
+  const again = post.status === 'done' || post.status === 'failed' || retrying;
   return (
     <button
       type="button"
       class="icon-btn accent"
-      data-tip={pending ? 'Analysis in progress' : again ? 'Re-analyze' : 'Analyze'}
+      data-tip={
+        pending ? 'Analysis in progress' : retrying ? 'Retry now' : again ? 'Re-analyze' : 'Analyze'
+      }
       aria-label={again ? 'Re-analyze' : 'Analyze'}
       disabled={pending}
       hx-post={`/posts/${post.id}/analyze`}

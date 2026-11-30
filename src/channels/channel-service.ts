@@ -2,7 +2,7 @@ import type { ChannelsRepo } from '../db/channels-repo.js';
 import type { InsertResult, PostsRepo } from '../db/posts-repo.js';
 import type { Channel, FetchedPost } from '../domain/models.js';
 import { UserError, errorMessage } from '../lib/errors.js';
-import type { PostPage, ResolvedChannel } from '../sources/source-provider.js';
+import type { PostPage, ResolvedChannel, SourceProvider } from '../sources/source-provider.js';
 import type { SourceRegistry } from '../sources/source-registry.js';
 import type { AvatarService } from './avatar-service.js';
 
@@ -125,13 +125,16 @@ export class ChannelService {
       let cursor: string | null = null;
       let complete = false;
       for (let pages = 0; pages < MAX_SYNC_PAGES && !complete; pages++) {
-        const page = await provider.fetchPage(channel, cursor, SYNC_SIZE);
+        const page = await this.fetchSyncPage(provider, channel, cursor, pages);
         fetched.push(...page.posts);
         // The oldest post decides: a known post above it (pinned, bumped thread) proves nothing.
-        const oldest = page.posts.at(-1);
+        const boundary =
+          page.boundary === undefined ? page.posts.at(-1)?.externalId : page.boundary;
         complete =
           !page.nextCursor ||
-          (oldest !== undefined && (await this.posts.has(channel.id, oldest.externalId)));
+          (boundary !== undefined &&
+            boundary !== null &&
+            (await this.posts.has(channel.id, boundary)));
         cursor = page.nextCursor;
       }
       const result = await this.posts.insertMany(channel.id, fetched);
@@ -146,6 +149,23 @@ export class ChannelService {
       const message = errorMessage(error);
       if (message !== channel.lastError) await this.channels.markChecked(channel.id, message);
       throw error;
+    }
+  }
+
+  /** One page of a sync; a failure deep into a catch-up names its page, since it holds all back. */
+  private async fetchSyncPage(
+    provider: SourceProvider,
+    channel: Channel,
+    cursor: string | null,
+    index: number,
+  ): Promise<PostPage> {
+    try {
+      return await provider.fetchPage(channel, cursor, SYNC_SIZE);
+    } catch (error) {
+      if (index === 0) throw error;
+      throw new Error(`Page ${index + 1} of a catch-up sync: ${errorMessage(error)}`, {
+        cause: error,
+      });
     }
   }
 

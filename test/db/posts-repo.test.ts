@@ -9,7 +9,9 @@ import type { FetchedMedia, FetchedPost } from '../../src/domain/models.js';
 
 const url =
   process.env.TEST_DATABASE_URL ?? 'postgres://postgres:test-only@127.0.0.1:54331/tldr_test';
-if (!/^\/\w*_test$/.test(new URL(url).pathname)) throw new Error('Not a test database: ' + url);
+// Never print the URL: it may carry credentials.
+if (!/^\/\w*_test$/.test(new URL(url).pathname))
+  throw new Error('TEST_DATABASE_URL must name a database ending in "_test"');
 
 let sql: Sql;
 let posts: PostsRepo;
@@ -50,6 +52,9 @@ const image = (uri: string): FetchedMedia => ({
   url: uri,
   source: { kind: 'http', uri },
 });
+
+/** A post linking a signed CDN URL under another signature. */
+const withLink = (sig: string) => post('1', { links: [`https://cdn.test/f.png?ex=${sig}`] });
 
 /** The same Discord attachment under another CDN signature. */
 const signed = (sig: string) => post('1', { media: [image(`https://cdn.test/f.png?ex=${sig}`)] });
@@ -95,6 +100,12 @@ describe('PostsRepo.insertMany', () => {
     expect((await posts.get(two!.id))?.links).toEqual(['https://l.test']);
   });
 
+  it('does not count a re-signed link alone as a change', async () => {
+    const id = await channel();
+    await posts.insertMany(id, [withLink('a')]);
+    expect(await posts.insertMany(id, [withLink('b')])).toEqual({ inserted: [], changed: [] });
+  });
+
   it('does not store a re-signed media link as another item', async () => {
     const id = await channel();
     const [stored] = (await posts.insertMany(id, [signed('a')])).inserted;
@@ -127,21 +138,37 @@ describe('PostsRepo queue', () => {
     expect((await status(old!.id)).status).toBe('new');
 
     await sql`update posts set status = 'done' where id = ${fresh!.id}`;
-    expect(await posts.queueFollowed(followed, [fresh!.id])).toBe(1);
+    expect(await posts.queueFollowed(followed)).toBe(0);
+    // Its content grows: flagged with the change, so even a later sweep (after a crash) queues it.
+    await posts.insertMany(followed, [post('new', { text: 'post new, and more' })]);
+    expect(await posts.queueFollowed()).toBe(1);
   });
 
-  it('starts a new analysis run only when redoing a finished one', async () => {
+  it('joins the captions of album parts fetched separately', async () => {
+    const id = await channel();
+    await posts.insertMany(id, [post('album:9', { text: 'After' })]);
+    await posts.insertMany(id, [post('album:9', { text: 'Before' })]);
+    const [stored] = await posts.page(id, 1, null);
+    expect(stored?.text).toBe('After\n\nBefore');
+    // Fetched again whole, nothing changes.
+    expect((await posts.insertMany(id, [post('album:9', { text: 'Before' })])).changed).toEqual([]);
+  });
+
+  it('starts a new run when analyzing again by hand, forcing it only for a finished one', async () => {
     const id = await channel();
     const [p] = (await posts.insertMany(id, [post('1')])).inserted;
-    const run = async () => (await posts.get(p!.id))!.analysisRun;
+    const run = async () => {
+      const { analysisRun, forceFresh } = (await posts.get(p!.id))!;
+      return { analysisRun, forceFresh };
+    };
     await posts.enqueue(p!.id);
-    expect(await run()).toBe(0);
+    expect(await run()).toEqual({ analysisRun: 0, forceFresh: false });
     await sql`update posts set status = 'failed' where id = ${p!.id}`;
     await posts.enqueue(p!.id);
-    expect(await run()).toBe(0);
+    expect(await run()).toEqual({ analysisRun: 1, forceFresh: false });
     await sql`update posts set status = 'done' where id = ${p!.id}`;
     await posts.enqueue(p!.id);
-    expect(await run()).toBe(1);
+    expect(await run()).toEqual({ analysisRun: 2, forceFresh: true });
   });
 
   it('holds a retry back until it is due', async () => {
@@ -155,9 +182,10 @@ describe('PostsRepo queue', () => {
     const ms = await posts.msUntilNextWork(LEASE, []);
     expect(ms).toBeGreaterThan(50_000);
     expect(ms).toBeLessThanOrEqual(60_000);
-    await sql`update posts set retry_at = now() where id = ${p!.id}`;
+    // Analyzing by hand skips the wait and starts a fresh retry budget.
+    await posts.enqueue(p!.id);
     expect(await posts.claimNext()).toBe(p!.id);
-    expect((await status(p!.id)).attempts).toBe(2);
+    expect((await status(p!.id)).attempts).toBe(1);
   });
 
   it('recovers stale runs except its own, and fails one that keeps dying', async () => {
@@ -177,7 +205,7 @@ describe('PostsRepo queue', () => {
     await posts.requeueStale(LEASE, [a!.id], 4);
     expect(await status(b!.id)).toMatchObject({
       status: 'failed',
-      error: 'Analysis was interrupted repeatedly',
+      error: 'Analysis did not finish after 4 runs (last one interrupted)',
     });
   });
 
@@ -189,6 +217,18 @@ describe('PostsRepo queue', () => {
     await posts.complete(p!.id, 'Summary', []);
     await posts.fail(p!.id, 'late failure of a stale run');
     expect(await status(p!.id)).toMatchObject({ status: 'done', error: null });
+  });
+
+  it('queues a post again when its content grew while it was analyzed', async () => {
+    const id = await channel();
+    const [p] = (await posts.insertMany(id, [post('1')])).inserted;
+    await posts.enqueue(p!.id);
+    await posts.claimNext();
+    const analyzed = (await posts.get(p!.id))!;
+    await posts.insertMany(id, [post('1', { text: 'post 1, and the thread grew' })]);
+    await posts.complete(analyzed.id, 'Summary of the first part', []);
+    expect((await status(p!.id)).status).toBe('queued');
+    expect((await posts.get(p!.id))?.summary).toBe('Summary of the first part');
   });
 });
 
@@ -214,15 +254,28 @@ describe('migrations', () => {
         ],
       }),
     ]);
+    // Synced against the new proxy before the migration: one item under both ids.
+    await posts.insertMany(id, [
+      post('7', {
+        media: [
+          {
+            contentType: 'image',
+            url: 'u',
+            source: { kind: 'telegram', uri: 'tg://chat/-1001234/7' },
+          },
+        ],
+      }),
+    ]);
+    await sql`update post_media set analysis = 'kept' where source_uri = 'tg://chat/1234/7'`;
     await sql.unsafe(
       await readFile(path.join(MIGRATIONS_DIR, '009_telegram_marked_chat_ids.sql'), 'utf8'),
     );
-    const uris = (
-      await sql<{ sourceUri: string }[]>`
-      select source_uri from post_media order by post_id`
-    ).map((row) => row.sourceUri);
-    expect(uris.toSorted()).toEqual(['tg://chat/-1001234/7', 'tg://chat/-1001234/8']);
-    // Re-synced with the marked id, the post gains no duplicate.
+    const rows = await sql<{ sourceUri: string; analysis: string | null }[]>`
+      select source_uri, analysis from post_media order by source_uri`;
+    expect(rows).toEqual([
+      { sourceUri: 'tg://chat/-1001234/7', analysis: 'kept' },
+      { sourceUri: 'tg://chat/-1001234/8', analysis: null },
+    ]); // Re-synced with the marked id, the post gains no duplicate.
     const resync = await posts.insertMany(id, [
       post('7', {
         media: [

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ChannelService } from '../../src/channels/channel-service.js';
 import type { ChannelsRepo } from '../../src/db/channels-repo.js';
 import type { Channel } from '../../src/domain/models.js';
@@ -69,6 +69,12 @@ function setup(channels: Channel[], provider: Partial<SourceProvider> = {}) {
 }
 
 describe('ChannelMonitor', () => {
+  // A failed assertion must not leak fake timers or spies into the next test.
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
   it('fully syncs only channels whose marker changed', async () => {
     const latestMarkers = vi.fn(
       async () =>
@@ -113,10 +119,10 @@ describe('ChannelMonitor', () => {
     const { monitor, service, queue } = setup([channel(1)]);
     service.syncLatest.mockResolvedValueOnce({ inserted: [{ id: 9 }], changed: [4] } as never);
     await monitor.check(channel(1));
-    expect(queue.queueFollowed).toHaveBeenCalledWith(1, [4]);
+    expect(queue.queueFollowed).toHaveBeenCalledWith(1);
     // Also after a sync that stored nothing: earlier posts may still be waiting.
     await monitor.check(channel(1));
-    expect(queue.queueFollowed).toHaveBeenLastCalledWith(1, []);
+    expect(queue.queueFollowed).toHaveBeenLastCalledWith(1);
     await monitor.check(channel(2, { autoFollow: false }));
     expect(queue.queueFollowed).toHaveBeenCalledTimes(2);
   });

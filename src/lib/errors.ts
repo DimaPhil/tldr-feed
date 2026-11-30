@@ -29,9 +29,25 @@ export function isTransient(error: unknown): boolean {
   if (error instanceof HttpError)
     return error.retryable ?? (error.status >= 500 || [408, 425, 429].includes(error.status));
   if (!(error instanceof Error)) return false;
-  // undici reports network failures as `TypeError: fetch failed`; `AbortSignal.timeout` as TimeoutError.
+  // `AbortSignal.timeout` rejects with TimeoutError; undici reports a failed request as
+  // `TypeError: fetch failed` and a body cut off mid-read as `TypeError: terminated`, with the
+  // socket error as `cause`.
+  if (error.name === 'TimeoutError') return true;
+  const code = (error.cause as { code?: unknown } | undefined)?.code;
   return (
-    error.name === 'TimeoutError' ||
-    (error.name === 'TypeError' && error.message === 'fetch failed')
+    (error.name === 'TypeError' && ['fetch failed', 'terminated'].includes(error.message)) ||
+    (typeof code === 'string' && NETWORK_CODES.has(code))
   );
 }
+
+const NETWORK_CODES = new Set([
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'ETIMEDOUT',
+  'EPIPE',
+  'EAI_AGAIN',
+  'UND_ERR_SOCKET',
+  'UND_ERR_CONNECT_TIMEOUT',
+  'UND_ERR_HEADERS_TIMEOUT',
+  'UND_ERR_BODY_TIMEOUT',
+]);

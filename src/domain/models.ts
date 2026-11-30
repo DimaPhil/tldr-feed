@@ -93,6 +93,8 @@ export interface Post {
   analysisRun: number;
   /** Analysis runs since the last manual enqueue; bounds automatic retries. */
   attempts: number;
+  /** A finished analysis is being redone: media must not reuse Media Ingest's retained results. */
+  forceFresh: boolean;
   analyzedAt: Date | null;
   media: PostMedia[];
 }

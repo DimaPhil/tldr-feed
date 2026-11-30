@@ -57,6 +57,8 @@ describe('x handle', () => {
 });
 
 describe('x posts', () => {
+  afterEach(() => vi.restoreAllMocks());
+
   it('keeps own posts and drops reposts and replies to others', () => {
     const entries: FxTimelineEntry[] = [
       status('10', { reposted_by: OWNER, author: OTHER }),
@@ -213,6 +215,16 @@ describe('x posts', () => {
     );
   });
 
+  it('survives a thread entry without statuses', () => {
+    vi.spyOn(console, 'warn').mockImplementation(() => {});
+    const broken = { type: 'thread', conversation_id: '1' } as unknown as FxTimelineEntry;
+    expect(xPosts([status('71'), broken, status('69')], '1').map((p) => p.externalId)).toEqual([
+      '71',
+      '69',
+    ]);
+    vi.restoreAllMocks();
+  });
+
   it('skips a malformed entry instead of failing the page', () => {
     vi.spyOn(console, 'warn').mockImplementation(() => {});
     const broken = status('70', {
@@ -342,6 +354,23 @@ describe('x provider', () => {
     expect(first.nextCursor).toBe('B1');
     expect((await provider.fetchPage(channel, 'B1', 20)).nextCursor).toBeNull();
     expect(calls).toHaveLength(2);
+  });
+
+  it('offers no sync boundary when a page keeps only its first (maybe pinned) entry', async () => {
+    stubFetch({
+      '/profile/owner/statuses?count=20&groupthreads=true': {
+        body: {
+          results: [status('5'), status('60', { author: OTHER, reposted_by: OWNER })],
+          cursor: { bottom: 'B1' },
+        },
+      },
+      '/profile/owner/statuses?count=20&groupthreads=true&cursor=B1': {
+        body: { results: [status('59'), status('58')], cursor: { bottom: 'B2' } },
+      },
+    });
+    const provider = new XProvider('https://fx.test/2');
+    expect((await provider.fetchPage(channel, null, 20)).boundary).toBeNull();
+    expect((await provider.fetchPage(channel, 'B1', 20)).boundary).toBe('58');
   });
 
   it('marks each channel by its newest page, leaving failed ones unknown', async () => {

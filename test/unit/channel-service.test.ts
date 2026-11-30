@@ -4,7 +4,7 @@ import { ChannelService, MAX_SYNC_PAGES } from '../../src/channels/channel-servi
 import type { ChannelsRepo } from '../../src/db/channels-repo.js';
 import type { PostsRepo } from '../../src/db/posts-repo.js';
 import type { Channel, FetchedPost } from '../../src/domain/models.js';
-import type { SourceProvider } from '../../src/sources/source-provider.js';
+import type { PostPage, SourceProvider } from '../../src/sources/source-provider.js';
 import type { SourceRegistry } from '../../src/sources/source-registry.js';
 
 const resolved = {
@@ -29,7 +29,7 @@ function setup() {
   const provider = {
     id: 'youtube',
     resolve: vi.fn(async () => resolved),
-    fetchPage: vi.fn(async () => ({ posts, nextCursor: 'older' })),
+    fetchPage: vi.fn(async (): Promise<PostPage> => ({ posts, nextCursor: 'older' })),
   };
   const channels = {
     findByExternalId: vi.fn(async (): Promise<Channel | null> => null),
@@ -148,6 +148,16 @@ describe('ChannelService', () => {
     expect(provider.fetchPage).toHaveBeenCalledTimes(2);
     expect(stored.insertMany.mock.calls[0]![1]).toHaveLength(22);
     expect(channels.markSynced).toHaveBeenCalledWith(1, 'm9', null);
+  });
+
+  it('follows the cursor when a page offers no trustworthy boundary', async () => {
+    const { service, provider, known } = setup();
+    known.add('pinned').add('7');
+    provider.fetchPage
+      .mockResolvedValueOnce({ posts: [post('pinned')], boundary: null, nextCursor: 'c1' })
+      .mockResolvedValueOnce({ posts: page('8', '7'), nextCursor: 'c2' });
+    await service.syncLatest({ id: 1, provider: 'youtube', lastError: null } as Channel);
+    expect(provider.fetchPage).toHaveBeenCalledTimes(2);
   });
 
   it('flags a sync that hit the page limit before reaching stored posts', async () => {

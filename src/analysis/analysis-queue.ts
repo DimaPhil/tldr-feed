@@ -89,9 +89,9 @@ export class AnalysisQueue {
     this.wake();
   }
 
-  /** Queues a followed channel's waiting and `changed` posts (see `PostsRepo.queueFollowed`). */
-  async queueFollowed(channelId: number, changed: number[]): Promise<number> {
-    const queued = await this.posts.queueFollowed(channelId, changed);
+  /** Queues a followed channel's waiting and changed posts (see `PostsRepo.queueFollowed`). */
+  async queueFollowed(channelId: number): Promise<number> {
+    const queued = await this.posts.queueFollowed(channelId);
     if (queued > 0) this.wake();
     return queued;
   }

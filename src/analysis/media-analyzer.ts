@@ -7,6 +7,8 @@ export interface MediaAnalysisRequest {
   source: MediaSource;
   provider: string;
   prompt: string;
+  /** Process from scratch instead of reusing Media Ingest's retained result for this media. */
+  force?: boolean;
   idempotencyKey: string;
   onJob?: (jobId: string) => Promise<void>;
 }

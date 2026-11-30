@@ -15,6 +15,12 @@ export interface ResolvedChannel {
 export interface PostPage {
   /** Newest first. */
   posts: FetchedPost[];
+  /**
+   * External id of the post whose being stored proves a sync has reached known posts; by
+   * default the last (oldest) post. `null` when the page holds no such post (e.g. only a pinned
+   * one), so the sync follows the cursor.
+   */
+  boundary?: string | null;
   /** Opaque cursor for the next (older) page; `null` when history is exhausted. */
   nextCursor: string | null;
 }

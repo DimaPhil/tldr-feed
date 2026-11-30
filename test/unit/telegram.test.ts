@@ -7,7 +7,6 @@ const CHANNEL = { chatId: '-1001', url: 'https://t.me/demo' };
 function message(id: number, extra: Partial<TelegramMessage> = {}): TelegramMessage {
   return {
     id: String(id),
-    chat_id: '-1001',
     date: `2026-10-0${id % 9}T10:00:00Z`,
     text: null,
     grouped_id: null,
@@ -44,9 +43,10 @@ describe('telegramPosts', () => {
     expect(posts[1]).toMatchObject({ externalId: '10', media: [] });
   });
 
-  it('addresses media by the channel’s marked id whatever chat_id format the proxy sends', () => {
+  it('addresses media by the channel’s marked id, not the message’s chat_id', () => {
     const photo = { media: { _: 'MessageMediaPhoto' } };
-    const [post] = telegramPosts([message(3, { chat_id: '1', telegram_raw: photo })], CHANNEL);
+    const bare = { ...message(3, { telegram_raw: photo }), chat_id: '1' };
+    const [post] = telegramPosts([bare], CHANNEL);
     expect(post?.media[0]?.source.uri).toBe('tg://chat/-1001/3');
   });
 

@@ -7,7 +7,7 @@ import type { SourceRegistry } from '../sources/source-registry.js';
 
 export interface Enqueuer {
   /** Queues the channel's posts due for analysis (see `PostsRepo.queueFollowed`). */
-  queueFollowed(channelId: number, changed: number[]): Promise<number>;
+  queueFollowed(channelId: number): Promise<number>;
 }
 
 export interface MonitorOptions {
@@ -106,7 +106,7 @@ export class ChannelMonitor {
     const age = (channel: Channel) =>
       channel.syncedAt ? now - channel.syncedAt.getTime() : Infinity;
     // Once one full sync is due, also run those due soon: one database burst instead of many.
-    // Failing channels are retried every tick anyway, so they don't trigger it.
+    // A failed sync stores no marker, so that channel is retried every tick and doesn't count.
     const anyDue = followed.some((c) => c.lastError === null && age(c) >= this.fullSyncMs);
     const fullSyncAge = anyDue ? this.fullSyncMs - this.dbRefreshMs : this.fullSyncMs;
     const due = (channel: Channel) => age(channel) >= fullSyncAge;
@@ -116,7 +116,7 @@ export class ChannelMonitor {
     for (const provider of this.sources.list()) {
       if (this.stopped) return;
       const channels = byProvider.get(provider.id) ?? [];
-      if (!this.stopped) this.ensureWatch(provider, channels);
+      this.ensureWatch(provider, channels);
       if (channels.length === 0) continue;
       const result = await this.poll(provider, channels, due);
       unchanged.push(...result.unchanged);
@@ -239,8 +239,8 @@ export class ChannelMonitor {
    * this sync's: a crash or failed sync may have left some) and the ones whose content grew.
    */
   private async syncAndQueue(channel: Channel, marker: string | null): Promise<number> {
-    const { inserted, changed } = await this.service.syncLatest(channel, marker);
-    if (channel.autoFollow) await this.queue.queueFollowed(channel.id, changed);
+    const { inserted } = await this.service.syncLatest(channel, marker);
+    if (channel.autoFollow) await this.queue.queueFollowed(channel.id);
     return inserted.length;
   }
 
