@@ -1,4 +1,8 @@
 import { type Locator, type Page, expect, test } from '@playwright/test';
+import { ChannelsRepo } from '../../src/db/channels-repo.js';
+import { createSql } from '../../src/db/client.js';
+import { PostsRepo } from '../../src/db/posts-repo.js';
+import { youtubePosts } from '../../src/sources/youtube/youtube-mapper.js';
 
 const FAKE = 'http://127.0.0.1:4599';
 
@@ -290,6 +294,46 @@ test('favicons are served', async ({ page }) => {
     const response = await page.request.get(href);
     expect(response.ok()).toBe(true);
     expect(response.headers()['content-type']).toMatch(/^image\//);
+  }
+});
+
+test('YouTube analysis renders seek links in the summary and media details', async ({ page }) => {
+  const url =
+    process.env.TEST_DATABASE_URL ?? 'postgres://postgres:test-only@127.0.0.1:54331/tldr_test';
+  if (!/^\/\w*_test$/.test(new URL(url).pathname)) throw new Error('Expected test database');
+  const sql = createSql(url);
+  try {
+    const channels = new ChannelsRepo(sql);
+    const channel = await channels.create({
+      provider: 'youtube',
+      externalId: 'fixture',
+      handle: '@fixture',
+      title: 'Fixture',
+      url: 'https://www.youtube.com/@fixture',
+      sectionId: null,
+    });
+    await channels.setHistoryCursor(channel.id, null);
+    const posts = youtubePosts([
+      {
+        snippet: { title: 'Widget demo', description: '', publishedAt: '2026-01-01' },
+        contentDetails: { videoId: 'a-b_Cd01234' },
+      },
+    ]);
+    await new PostsRepo(sql).insertMany(channel.id, posts);
+    await page.route('https://i.ytimg.com/**', (route) => route.abort());
+    await page.goto(`/channels/${channel.id}`);
+    const card = page.locator('article.post').first();
+    await card.getByRole('button', { name: 'Analyze' }).click();
+    await expect(card.locator('.summary')).toBeVisible({ timeout: 15_000 });
+    await card.getByText('Media analysis', { exact: true }).click();
+    for (const selector of ['.summary', '.media-item']) {
+      const link = card.locator(selector).getByRole('link', { name: 'Play video at 02:03' });
+      await expect(link).toBeVisible();
+      await expect(link).toHaveAttribute('href', `${posts[0]!.url}&t=123s`);
+      await expect(link).toHaveCSS('text-decoration-line', 'underline');
+    }
+  } finally {
+    await sql.end();
   }
 });
 
