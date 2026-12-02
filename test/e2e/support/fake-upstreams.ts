@@ -17,7 +17,7 @@ interface Message {
 
 const messages: Message[] = [];
 const requests: { path: string; body: unknown }[] = [];
-const jobs = new Map<string, { polls: number; prompt: string }>();
+const jobs = new Map<string, { polls: number; sourceKind: string }>();
 const joined = new Set<string>();
 const streams = new Set<{ chats: Set<string>; res: ServerResponse }>();
 
@@ -135,10 +135,13 @@ function mediaIngest(url: URL, req: IncomingMessage, body: unknown, res: ServerR
   if (req.headers.authorization !== 'Bearer media-token') return send(res, 401, {});
   if (req.method === 'POST' && url.pathname === '/mi/v1/jobs') {
     const { request, idempotencyKey } = body as {
-      request: { prompt: string };
+      request: { source: { kind: string } };
       idempotencyKey: string;
     };
-    jobs.set(idempotencyKey, jobs.get(idempotencyKey) ?? { polls: 0, prompt: request.prompt });
+    jobs.set(
+      idempotencyKey,
+      jobs.get(idempotencyKey) ?? { polls: 0, sourceKind: request.source.kind },
+    );
     return send(res, 200, { id: idempotencyKey, status: 'queued', result: null, error: null });
   }
   const id = decodeURIComponent(url.pathname.replace('/mi/v1/jobs/', ''));
@@ -149,7 +152,11 @@ function mediaIngest(url: URL, req: IncomingMessage, body: unknown, res: ServerR
   send(res, 200, {
     id,
     status: done ? 'completed' : 'running',
-    result: done ? { text: `Video shows a widget demo.\nCategories: Gadgets` } : null,
+    result: done
+      ? {
+          text: `Video shows a widget demo.${job.sourceKind === 'youtube' ? ' [02:03]' : ''}\nCategories: Gadgets`,
+        }
+      : null,
     error: null,
   });
 }
@@ -161,8 +168,13 @@ function llm(url: URL, req: IncomingMessage, body: unknown, res: ServerResponse)
   const post = chat[1]!.content;
   const title = /Post:\n(.*)/.exec(post)?.[1] ?? 'post';
   const media = post.includes('Attached media analysis') ? ' with video' : '';
+  const citation =
+    post.includes('Video shows a widget demo. [02:03]') &&
+    chat[0]!.content.includes('never invent timestamps')
+      ? ' [02:03]'
+      : '';
   send(res, 200, {
-    choices: [{ message: { content: `TLDR: ${title}${media}.\nCategories: Gadgets` } }],
+    choices: [{ message: { content: `TLDR: ${title}${media}.${citation}\nCategories: Gadgets` } }],
   });
 }
 

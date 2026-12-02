@@ -1,5 +1,6 @@
 import type { Post, PostMedia } from '../../../domain/models.js';
 import { isHttpUrl } from '../../../lib/links.js';
+import { timestampPattern, youtubeWatchUrl } from '../../../sources/youtube/timestamps.js';
 import { Icon } from './icon.js';
 import { TimeAgo } from './time-ago.js';
 
@@ -151,7 +152,31 @@ function linkLabel(url: string): string {
   return label.length > MAX_LINK_LABEL ? `${label.slice(0, MAX_LINK_LABEL - 1)}…` : label;
 }
 
+function withTimestamps(text: string | null, watchUrl: string | null) {
+  if (!text || !watchUrl) return text;
+  return text.split(timestampPattern).map((part, index) => {
+    if (index % 2 === 0) return part;
+    const seconds = part
+      .slice(1, -1)
+      .split(':')
+      .reduce((total, field) => total * 60 + Number(field), 0);
+    if (!Number.isSafeInteger(seconds)) return part;
+    return (
+      <a
+        class="timestamp"
+        href={`${watchUrl}&t=${seconds}s`}
+        target="_blank"
+        rel="noopener"
+        aria-label={`Play video at ${part.slice(1, -1)}`}
+      >
+        {part}
+      </a>
+    );
+  });
+}
+
 function Result({ post }: { post: Post }) {
+  const watchUrl = youtubeWatchUrl(post);
   const analyzed = post.media.filter((item) => item.analysis);
   return (
     <section class="result">
@@ -162,7 +187,7 @@ function Result({ post }: { post: Post }) {
           ))}
         </div>
       ) : null}
-      <div class="summary">{post.summary}</div>
+      <div class="summary">{withTimestamps(post.summary, watchUrl)}</div>
       {analyzed.length > 0 ? (
         <details class="media-analysis">
           <summary>
@@ -173,7 +198,7 @@ function Result({ post }: { post: Post }) {
               <a href={href(item.url)} target="_blank" rel="noopener">
                 <Icon name={item.contentType} size={14} />
               </a>
-              <div>{item.analysis}</div>
+              <div>{withTimestamps(item.analysis, watchUrl)}</div>
             </div>
           ))}
         </details>

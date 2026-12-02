@@ -16,6 +16,7 @@ import {
 } from '../domain/models.js';
 import { TransientError, UserError, errorMessage, isTransient } from '../lib/errors.js';
 import type { SourceRegistry } from '../sources/source-registry.js';
+import { timestampPattern, youtubeWatchUrl } from '../sources/youtube/timestamps.js';
 import { categoryInstruction, splitCategories } from './categories.js';
 import type { MediaAnalyzer } from './media-analyzer.js';
 import { effectivePrompts } from './prompt-resolver.js';
@@ -60,7 +61,16 @@ export class PostAnalyzer {
     if (textPrompt) {
       const output = await this.deps.text.analyze(
         textPrompt,
-        categoryInstruction(plan.categories),
+        [
+          plan.channel.provider === 'youtube' &&
+          youtubeWatchUrl(post) &&
+          media.some(({ text }) => timestampPattern.test(text))
+            ? 'Keep a bracketed timestamp from the media analysis beside a summary claim only when it supports that claim. Otherwise omit it; never invent timestamps.'
+            : '',
+          categoryInstruction(plan.categories),
+        ]
+          .filter(Boolean)
+          .join('\n\n'),
         textInput(post, media, plan.context),
       );
       const result = splitCategories(output, plan.categories);

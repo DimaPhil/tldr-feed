@@ -172,7 +172,7 @@ describe('PostAnalyzer', () => {
     refreshMedia?: () => Promise<FetchedMedia[]>,
   ) {
     const source = {
-      id: 'fake',
+      id: channelOverrides.provider ?? channel.provider,
       contentTypes: ['text', 'video'],
       ...(refreshMedia ? { refreshMedia } : {}),
     } as unknown as SourceProvider;
@@ -223,6 +223,31 @@ describe('PostAnalyzer', () => {
       expect.stringMatching(/Post:\nHello[\s\S]*Video findings/),
     );
     expect(posts.complete).toHaveBeenCalledWith(5, 'Post summary', ['Finance']);
+  });
+
+  it.each([
+    ['youtube', 'No time given'],
+    ['youtube', 'Malformed [01:90]'],
+    ['fake', 'Supported moment [01:20]'],
+  ])('does not request timestamps for %s / %s', async (provider, findings) => {
+    const { analyzer, media, text } = setup([prompt('video', 'codex'), prompt('text', 'openai')], {
+      provider,
+    });
+    const externalId = 'a-b_Cd01234';
+    const url = `https://www.youtube.com/watch?v=${externalId}`;
+    media.analyze.mockResolvedValueOnce(findings);
+    await analyzer.analyze({
+      ...basePost,
+      externalId,
+      url,
+      text: 'Title [00:45]',
+      media: [{ ...basePost.media[0]!, url, source: { kind: 'youtube', uri: url } }],
+    });
+    expect(text.analyze).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.not.stringContaining('timestamp'),
+      expect.stringContaining(findings),
+    );
   });
 
   it('gives every prompt the channel section as context', async () => {
