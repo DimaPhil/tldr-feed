@@ -152,8 +152,16 @@ function linkLabel(url: string): string {
   return label.length > MAX_LINK_LABEL ? `${label.slice(0, MAX_LINK_LABEL - 1)}…` : label;
 }
 
-function withTimestamps(text: string | null, watchUrl: string | null) {
+function analysisText(text: string | null, watchUrl: string | null) {
   if (!text || !watchUrl) return text;
+  return text.split(/(\r\n|\r|\n)/u).map((line) => {
+    const heading = /^([\t ]*)\*\*([^*]+)\*\*([\t ]*)$/u.exec(line);
+    if (!heading || !heading[2]!.trim()) return withTimestamps(line, watchUrl);
+    return [heading[1], <strong>{withTimestamps(heading[2]!, watchUrl)}</strong>, heading[3]];
+  });
+}
+
+function withTimestamps(text: string, watchUrl: string) {
   return text.split(timestampPattern).map((part, index) => {
     if (index % 2 === 0) return part;
     const seconds = part
@@ -187,7 +195,7 @@ function Result({ post }: { post: Post }) {
           ))}
         </div>
       ) : null}
-      <div class="summary">{withTimestamps(post.summary, watchUrl)}</div>
+      <div class="summary">{analysisText(post.summary, watchUrl)}</div>
       {analyzed.length > 0 ? (
         <details class="media-analysis">
           <summary>
@@ -198,7 +206,7 @@ function Result({ post }: { post: Post }) {
               <a href={href(item.url)} target="_blank" rel="noopener">
                 <Icon name={item.contentType} size={14} />
               </a>
-              <div>{withTimestamps(item.analysis, watchUrl)}</div>
+              <div>{analysisText(item.analysis, watchUrl)}</div>
             </div>
           ))}
         </details>

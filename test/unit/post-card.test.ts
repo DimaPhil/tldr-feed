@@ -34,6 +34,18 @@ const post: Post = {
 const render = (changes: Partial<Post>) => PostCard({ post: { ...post, ...changes } }).toString();
 
 describe('YouTube summary timestamps', () => {
+  it('renders only whole-line headings in both views, retaining spacing, escaping and seek links', () => {
+    const literal =
+      'Inline **bold**; <b>x</b>\n**one** and **two**\n***three***\n** **\n**open\nclose**';
+    const text = ` \t**The midterm-year correction** \r\n\r\n**<script> [02:03]**\n${literal}`;
+    const html = render({ summary: text, media: [{ ...video, analysis: text }] });
+    expect(html.split(' \t<strong>The midterm-year correction</strong> \r\n\r\n')).toHaveLength(3);
+    expect(html.split('<strong>&lt;script&gt; <a class="timestamp"')).toHaveLength(3);
+    expect(
+      html.split(`[02:03]</a></strong>\n${literal.replace('<b>x</b>', '&lt;b&gt;x&lt;/b&gt;')}`),
+    ).toHaveLength(3);
+  });
+
   it('uses canonical seek links and escapes all other model output', () => {
     const html = render({
       summary: '<script>x</script> [02:03](javascript:alert(1)) [1:02:03] [00:00]',
@@ -61,8 +73,9 @@ describe('YouTube summary timestamps', () => {
       { url: 'https://example.org' },
       { externalId: 'a-b_Cd01234&extra=true' },
     ]) {
-      expect(render(changes)).toContain('<div class="summary">[02:03]</div>');
-      expect(render(changes)).not.toContain('class="timestamp"');
+      const html = render({ ...changes, summary: '**Heading**\n[02:03]' });
+      expect(html).toContain('<div class="summary">**Heading**\n[02:03]</div>');
+      expect(html).not.toContain('class="timestamp"');
     }
   });
 });
