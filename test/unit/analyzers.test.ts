@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
 import type { ArticleResult } from '../../src/article/article.js';
 import { MediaAnalyzer } from '../../src/analysis/media-analyzer.js';
@@ -151,7 +152,8 @@ describe('MediaAnalyzer', () => {
   });
 });
 
-const FRAME = 'a'.repeat(64);
+const FRAME_BYTES = new Uint8Array(1);
+const FRAME = createHash('sha256').update(FRAME_BYTES).digest('hex');
 const articleResult: ArticleResult = {
   kind: 'article',
   article: {
@@ -230,7 +232,7 @@ describe('PostAnalyzer', () => {
     const media = {
       analyze: vi.fn(async () => 'Video findings\nCategories: AI'),
       analyzeArticle: vi.fn(async () => articleResult),
-      frame: vi.fn(async (): Promise<{ data: Uint8Array } | null> => ({ data: new Uint8Array(1) })),
+      frame: vi.fn(async (): Promise<{ data: Uint8Array } | null> => ({ data: FRAME_BYTES })),
     };
     const frames = { has: vi.fn(async () => false), write: vi.fn(async () => {}) };
     const text = { analyze: vi.fn(async () => 'Post summary\nCategories: Finance') };
@@ -430,14 +432,14 @@ describe('PostAnalyzer', () => {
     expect(media.analyze).not.toHaveBeenCalled();
     const [[sent]] = media.analyzeArticle.mock.calls as unknown as [[{ prompt: string }]];
     expect(sent.prompt).toMatch(/^video prompt\n\nChannel section: AI news\n\nAssign/);
-    expect(sent.prompt).toContain('`article.categories` array');
+    expect(sent.prompt).toContain('`categories` array');
     expect(sent.prompt).not.toContain('End your answer');
     expect(frames.write).toHaveBeenCalledWith(FRAME, expect.any(Uint8Array));
     const summary = 'A dek.\n\n- Point: It works [0:05]\n\nIntro [0:00]\n\nFirst.\n\nFor builders.';
     expect(posts.saveMediaResult).toHaveBeenCalledWith(9, { analysis: summary });
-    // "Unknown" is not a configured category; the stored article is the validated one.
+    // "Unknown" is not a configured category; the stored article names the post's categories.
     expect(posts.complete).toHaveBeenCalledWith(5, summary, ['AI'], {
-      article: articleResult.article,
+      article: { ...articleResult.article, categories: ['AI'] },
       frames: [{ frameId: FRAME, atMs: 1000, width: 640, height: 360 }],
     });
   });
@@ -457,7 +459,9 @@ describe('PostAnalyzer', () => {
     const { prompts, post } = youtube('claude-code');
     for (const failure of [
       () => Promise.resolve(null),
-      () => Promise.reject(new HttpError(503, '503')),
+      () => Promise.reject(new HttpError(403, '403')),
+      // Not the image the id names.
+      () => Promise.resolve({ data: new Uint8Array(2) }),
     ]) {
       const { analyzer, posts, media } = setup(prompts);
       media.frame.mockImplementationOnce(failure);
@@ -467,6 +471,15 @@ describe('PostAnalyzer', () => {
       expect(stored.article.sections[0]).not.toHaveProperty('figure');
       expect(stored.article.sections[0]!.heading).toBe('Intro');
     }
+  });
+
+  it('fails for a retry, storing nothing, when a frame copy fails for a passing reason', async () => {
+    const { prompts, post } = youtube('claude-code');
+    const { analyzer, posts, media } = setup(prompts);
+    media.frame.mockRejectedValueOnce(new HttpError(503, '503'));
+    const failure = await analyzer.analyze(post).catch((error: unknown) => error);
+    expect(isTransient(failure)).toBe(true);
+    expect(posts.complete).not.toHaveBeenCalled();
   });
 
   it('does not download a frame it already has', async () => {

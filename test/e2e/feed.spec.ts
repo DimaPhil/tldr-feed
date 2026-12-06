@@ -398,10 +398,17 @@ test('a YouTube video analyzed by Codex becomes an article with a frame', async 
     }[]
   ).findLast((r) => r.path === '/mi/v1/jobs')!.body!.request!;
   expect(request).toMatchObject({ kind: 'article', provider: 'codex' });
-  expect(request.prompt).toMatch(/^Describe the video\n\n[\s\S]*`article\.categories` array/);
+  expect(request.prompt).toMatch(/^Describe the video\n\n[\s\S]*`categories` array/);
 
   // The search index holds the plain-text rendering.
-  await page.getByLabel('Search posts').fill('"ships next week"');
+  // Leaving the field searches once more (`change`). Let that finish before following a link, or
+  // its response lands during the navigation and the address stays on the channel.
+  const search = page.getByLabel('Search posts');
+  await search.fill('"ships next week"');
+  const searched = page.waitForResponse((response) => response.url().includes('ships'));
+  await search.blur();
+  await searched;
+  await expect(page.locator('.htmx-request')).toHaveCount(0);
   await expect(page.locator('article.post')).toHaveCount(1);
 
   await brief.getByRole('link', { name: 'Read article' }).click();

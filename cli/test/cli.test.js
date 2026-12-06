@@ -234,6 +234,15 @@ test('setup stores the configuration privately and checks the API', async () => 
     assert.equal(bad.code, 1, url);
     assert.equal(JSON.parse(await readFile(path, 'utf8')).token, TOKEN);
   }
+  // Some other service that answers 200 at the same path.
+  const other = await cli(['setup', '--url', 'https://other.test', '--token-stdin'], {
+    home,
+    stdin: TOKEN,
+    respond: () => [200, { ok: true }],
+  });
+  assert.equal(other.code, 1);
+  assert.match(other.err[0], /Nothing saved: .*does not answer like TLDR Feed/);
+  assert.equal(JSON.parse(await readFile(path, 'utf8')).url, 'https://feed.test:8448');
 });
 
 test('skill install copies the skill, links it for Claude and keeps local edits', async () => {

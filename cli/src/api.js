@@ -15,6 +15,8 @@ export async function apiGet(config, path, params = {}, fetchImpl = fetch) {
   try {
     response = await fetchImpl(url, {
       headers: { Authorization: `Bearer ${config.token}`, Accept: 'application/json' },
+      // The token goes only to the configured address, never where a redirect points.
+      redirect: 'error',
       signal: AbortSignal.timeout(TIMEOUT_MS),
     });
   } catch (error) {
