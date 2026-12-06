@@ -21,6 +21,7 @@ flowchart LR
 - **Prompts**: one global prompt per content type (Admin) and optional channel overrides (channel → Prompts). Media prompts pick a Media Ingest provider; the text prompt picks an LLM provider and model.
 - **Analysis**: each media item becomes a Media Ingest understanding job; the text prompt then receives the post text plus the media findings. Posts without text use the media analysis as the summary. Every prompt gets the Admin categories appended and must end with a `Categories:` line, which is parsed into tags. Transient failures (network, timeouts, 429/5xx) are retried automatically after 1, 5 and 30 minutes, reusing completed Media Ingest jobs; other failures, and empty or cut-off model answers, mark the post failed. Analyzing a failed or finished post again by hand submits new jobs; Media Ingest still reuses its retained result for media it already processed, except when a finished analysis is redone, which forces fresh processing.
 - **Video articles**: a YouTube video whose video prompt uses Codex or Claude Code is submitted as a Media Ingest `article` job instead (Gemini and every other source keep the understanding job). The result is a structured article (title, dek, takeaways, timestamped sections, figures) plus real video frames; it is validated, and a malformed one fails the analysis. Categories come from its `categories` field. The frames its figures show are copied from Media Ingest (`/v1/frames/{id}`) as soon as the job completes into `FRAMES_DIR` as `<sha256>.webp` and served from `/frames/<sha256>.webp`; a figure whose frame cannot be copied is dropped, the article stays. The feed card shows the dek, takeaways, first frame and audience line; `/posts/{id}/article` is the full article. Timestamps link into the video. Re-analysis replaces the article and its frame rows; frame files are never deleted, so orphans can accumulate (a few dozen KB each).
+- **For agents**: every analysed post has a Markdown twin at `/posts/{id}/article.md` (also `/posts/{id}/article` with `Accept: text/markdown`): the article with its figures as image links, or the summary and original text of a post without one. Timestamps link into the video; frame and page links are absolute, built from `PUBLIC_URL` when set, else from the request (`X-Forwarded-Proto`, `X-Forwarded-Host`, `Host`). The read API and the `tldr` CLI are described under [Agent access](#agent-access).
 - **Stored per post**: original text, permalink and links, media links (not files), per-media analysis, summary and categories; for a video article also the article JSON (`posts.article`), its frame rows (`post_frames`) and the frame files, with the summary holding a plain-text rendering. Full-text search over text and summary.
 - **Sections** group channels on the channels page, Slack-style: drag channels between sections, drag section headers to reorder, collapse per browser; the channel page has a section menu too. A channel's section is passed to every prompt as a one-line context (`Channel section: AI`).
 - **X** reads the public [FxTwitter API](https://github.com/FxEmbed/FxEmbed) (`api.fxtwitter.com/2`, no account or key). The account's own posts are stored and replies to others are skipped; a self-thread becomes one post keyed by its first status (`groupthreads=true`). Reposts are kept only when the channel's **Include reposts** option is on (channel page → options menu); they are stored as `Repost of @author:` posts, and since FxTwitter reports only the original's time, each is dated just before the timeline entry above it (or the fetch time on the newest page). Changing the option affects posts synced afterwards. Quotes are inlined into the text. Photos and videos go to Media Ingest as direct `twimg.com` links (`http` source); videos use the best MP4 whose short side is at most 720 px. Protected accounts are not supported; previewing or adding a renamed account updates the stored handle.
@@ -30,6 +31,30 @@ flowchart LR
 - **Cheap monitoring.** Every `POLL_INTERVAL_SECONDS` the monitor asks each source for batched newest-item markers (`SourceProvider.latestMarkers`) and fully syncs only channels whose marker changed, or that weren't fully synced for 6 h: YouTube reads the free channel RSS feeds (no API quota; ~15 min lag), Discord reads one channel list per server, Telegram asks the proxy once per 100 channels (`/chats/latest`), X fingerprints each account's newest page (the request a sync starts with; FxTwitter has nothing cheaper). Telegram also pushes: following a channel joins it (muted, archived) and the monitor keeps one `/updates/stream` open for all followed channels, syncing exactly the channel that got a post. Manual refresh always syncs.
 - **Secrets** (API keys/tokens) are entered in Admin → Integrations and stored AES-GCM-encrypted. The key comes from `APP_SECRET_KEY` or a generated `DATA_DIR/secret.key`; losing it means re-entering secrets.
 
+## Agent access
+
+A read-only JSON API under `/api/v1`, off (503) until a token is saved in Admin → Integrations → Agent API; every request then carries `Authorization: Bearer <token>`. Errors are `{ "error": { "code", "message" } }`.
+
+| Endpoint                 | Returns                                                                                                                                                                                                                                                                                                                                                                                                                                                             |
+| ------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `GET /api/v1/posts`      | `{ posts, nextCursor }`, newest first. Filters: `since` (ISO time, by publication), `channel` (id), `q` (full-text, as in the UI search), `status` (`done` by default; `new`, `queued`, `running`, `failed`, `any`), `limit` (1–100, default 20), `cursor` (the previous `nextCursor`). Each post: `id`, `channel { id, title, provider }`, `url`, `publishedAt`, `analyzedAt`, `status`, `categories`, `title`, `brief`, `hasArticle`, `links { html, markdown }`. |
+| `GET /api/v1/posts/{id}` | The same plus `summary`, `article` (each figure with an absolute `frameUrl`, null when its frame is not stored) and `markdown` (the twin).                                                                                                                                                                                                                                                                                                                          |
+| `GET /api/v1/channels`   | `{ channels }`: `id`, `title`, `provider`, `handle`, `url`, `section`.                                                                                                                                                                                                                                                                                                                                                                                              |
+
+The `tldr` CLI in `cli/` (Node 22+, no dependencies) wraps it and carries a skill for coding agents:
+
+```sh
+npm install -g ./cli                      # or the tarball from `cd cli && npm pack`
+tldr setup --url https://<host>:8448 --token-stdin   # token on standard input; checked, then saved
+tldr skill install                        # ~/.agents/skills/tldr-feed, linked from ~/.claude/skills
+tldr feed --since 24h
+tldr search "vector database"
+tldr get 412                              # Markdown; --json for the API response
+tldr channels
+```
+
+Configuration lives in `~/.config/tldr-feed/config.json` (mode 0600); `TLDR_API_URL` and `TLDR_API_TOKEN` override it. `tldr skill install` leaves a locally edited skill alone unless `--force` is given.
+
 ## Develop
 
 Node 22+, pnpm 11, Docker for the test database.
@@ -38,7 +63,7 @@ Node 22+, pnpm 11, Docker for the test database.
 pnpm install
 docker compose -f compose.test.yml -p tldr-test up -d --wait
 DATABASE_URL=postgres://postgres:test-only@127.0.0.1:54331/postgres pnpm dev
-pnpm check       # typecheck, oxlint, oxfmt, unit tests
+pnpm check       # typecheck, oxlint, oxfmt, unit tests (server and CLI)
 pnpm test:db     # repository SQL against Postgres; resets the tldr_test database
 pnpm test:e2e    # Playwright against fake upstreams; resets the tldr_test database
 ```

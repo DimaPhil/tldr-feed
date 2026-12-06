@@ -6,10 +6,12 @@ export type Section = 'channels' | 'admin';
 interface LayoutProps {
   title: string;
   section: Section;
+  /** Extra `<head>` elements. */
+  head?: Child;
   children: Child;
 }
 
-export function Layout({ title, section, children }: LayoutProps) {
+export function Layout({ title, section, head, children }: LayoutProps) {
   return (
     <html lang="en">
       <head>
@@ -22,6 +24,7 @@ export function Layout({ title, section, children }: LayoutProps) {
         <link rel="stylesheet" href={assetUrl('/static/app.css')} />
         <script src={assetUrl('/static/vendor/htmx.min.js')} defer></script>
         <script src={assetUrl('/static/app.js')} defer></script>
+        {head}
       </head>
       <body hx-boost="true">
         <header class="topbar">

@@ -30,6 +30,13 @@ export const SETTINGS = [
   { key: 'anthropic_api_key', label: 'Anthropic', group: 'LLM keys', secret: true },
   { key: 'gemini_api_key', label: 'Gemini', group: 'LLM keys', secret: true },
   { key: 'openrouter_api_key', label: 'OpenRouter', group: 'LLM keys', secret: true },
+  {
+    key: 'api_token',
+    label: 'Bearer token',
+    group: 'Agent API',
+    secret: true,
+    hint: 'Enables /api/v1 and the tldr CLI; use a long random string',
+  },
 ] as const satisfies readonly SettingDefinition[];
 
 export type SettingKey = (typeof SETTINGS)[number]['key'];

@@ -1,7 +1,8 @@
-import { Hono } from 'hono';
+import { type Context, Hono } from 'hono';
+import { postMarkdown } from '../../article/article-markdown.js';
 import type { WebDeps } from '../deps.js';
 import { HTTPException } from 'hono/http-exception';
-import { found, intParam, renderPage } from '../http-helpers.js';
+import { found, intParam, renderPage, requestOrigin } from '../http-helpers.js';
 import { PostCard } from '../views/components/post-card.js';
 import { ArticlePage } from '../views/pages/article-page.js';
 
@@ -13,10 +14,22 @@ export function postsRoutes(deps: WebDeps): Hono {
     return c.html(<PostCard post={post} />);
   });
 
+  /** The Markdown twin: the article, or any analysed post's summary, for agents. */
+  const markdown = async (c: Context) => {
+    const post = found(await deps.posts.get(intParam(c, 'id')));
+    const channel = found(await deps.channels.get(post.channelId));
+    const text = found(postMarkdown(post, channel, requestOrigin(c, deps.publicUrl)));
+    return c.body(text, 200, { 'Content-Type': 'text/markdown; charset=utf-8', Vary: 'Accept' });
+  };
+
+  app.get('/posts/:id/article.md', markdown);
+
   app.get('/posts/:id/article', async (c) => {
+    if (/\btext\/markdown\b/i.test(c.req.header('accept') ?? '')) return markdown(c);
     const post = found(await deps.posts.get(intParam(c, 'id')));
     const article = found(post.article);
     const channel = found(await deps.channels.get(post.channelId));
+    c.header('Vary', 'Accept');
     return renderPage(c, <ArticlePage post={post} article={article} channel={channel} />);
   });
 

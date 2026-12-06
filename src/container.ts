@@ -107,6 +107,7 @@ export function createContainer(sql: Sql, box: SecretBox, config: Config): Conta
     sections,
     frames,
     settings,
+    publicUrl: config.PUBLIC_URL ?? null,
     sources,
     llms,
     channelService,

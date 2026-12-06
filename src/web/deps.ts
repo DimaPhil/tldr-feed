@@ -21,6 +21,8 @@ export interface WebDeps {
   sections: SectionsRepo;
   frames: Pick<FrameStore, 'read'>;
   settings: SettingsStore;
+  /** Configured origin for absolute links (`PUBLIC_URL`); null: derived from the request. */
+  publicUrl: string | null;
   sources: SourceRegistry;
   llms: LlmRegistry;
   channelService: ChannelService;

@@ -14,6 +14,11 @@ const schema = z.object({
   /** Where video frames of article analyses are kept (`<sha256>.webp`); must survive rebuilds. */
   FRAMES_DIR: z.string().min(1).default('./data/frames'),
   APP_SECRET_KEY: optional(z.string()),
+  /**
+   * Origin for absolute links in Markdown and API responses, e.g. `https://host.ts.net:8448`.
+   * Unset: taken from each request (`X-Forwarded-Proto`, `X-Forwarded-Host`, `Host`).
+   */
+  PUBLIC_URL: optional(z.string().url()),
   MEDIA_INGEST_URL: optional(z.string().url()),
   TELEGRAM_PROXY_URL: optional(z.string().url()),
   POLL_INTERVAL_SECONDS: z.coerce.number().int().min(1).default(300),

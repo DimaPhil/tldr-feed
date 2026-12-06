@@ -8,5 +8,6 @@ coverage
 .data
 data
 test
+cli
 test-results
 playwright-report

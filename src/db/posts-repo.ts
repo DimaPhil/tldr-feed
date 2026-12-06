@@ -1,6 +1,12 @@
 import type { Article, PostFrame } from '../article/article.js';
 import type { MediaContentType } from '../domain/content-type.js';
-import { type FetchedPost, type Post, type PostMedia, mediaKey } from '../domain/models.js';
+import {
+  type FetchedPost,
+  type Post,
+  type PostMedia,
+  type PostStatus,
+  mediaKey,
+} from '../domain/models.js';
 import type { Sql } from './client.js';
 
 type PostRow = Omit<Post, 'media'>;
@@ -28,6 +34,14 @@ export interface PostArticle {
 export interface PostFilter {
   query?: string;
   category?: string;
+}
+
+/** Filters across channels, as the read API takes them. */
+export interface PostListFilter extends PostFilter {
+  channelId?: number;
+  status?: PostStatus;
+  /** Published at or after this time. */
+  since?: Date;
 }
 
 export interface PostPageCursor {
@@ -164,19 +178,31 @@ export class PostsRepo {
   }
 
   /** Newest-first page of a channel's stored posts, optionally filtered. */
-  async page(
+  page(
     channelId: number,
     limit: number,
     before: PostPageCursor | null,
     filter: PostFilter = {},
   ): Promise<Post[]> {
+    return this.list(limit, before, { ...filter, channelId });
+  }
+
+  /** Newest-first page of stored posts of every channel, or one, optionally filtered. */
+  async list(
+    limit: number,
+    before: PostPageCursor | null,
+    filter: PostListFilter = {},
+  ): Promise<Post[]> {
     const sql = this.sql;
     const rows = await sql<PostRow[]>`
       select ${sql.unsafe(postColumns)} from posts
-      where channel_id = ${channelId}
+      where true
+        ${filter.channelId === undefined ? sql`` : sql`and channel_id = ${filter.channelId}`}
         ${before ? sql`and (published_at, id) < (${before.publishedAt}, ${before.id})` : sql``}
         ${filter.query ? sql`and search @@ websearch_to_tsquery('simple', ${filter.query})` : sql``}
         ${filter.category ? sql`and categories @> array[${filter.category}]::text[]` : sql``}
+        ${filter.status ? sql`and status = ${filter.status}` : sql``}
+        ${filter.since ? sql`and published_at >= ${filter.since}` : sql``}
       order by published_at desc, id desc
       limit ${limit}`;
     return this.withMedia(rows);

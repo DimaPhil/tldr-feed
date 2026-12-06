@@ -9,6 +9,7 @@ import {
   parseArticleResult,
   withFrames,
 } from '../../src/article/article.js';
+import { postMarkdown, postTitle } from '../../src/article/article-markdown.js';
 import { articleText } from '../../src/article/article-text.js';
 import { FrameStore } from '../../src/article/frame-store.js';
 import type { Channel, Post } from '../../src/domain/models.js';
@@ -169,14 +170,104 @@ const post: Post = {
   media: [{ ...source!.media[0]!, id: 1, position: 0, jobId: 'j', analysis: 'text', error: null }],
 };
 
+const ORIGIN = 'https://feed.test:8448';
+const at = (label: string, seconds: number) => `[${label}](${post.url}&t=${seconds}s)`;
+
+describe('article Markdown', () => {
+  it('renders the article with linked timestamps and absolute frame and page links', () => {
+    expect(postMarkdown(post, { title: 'Fixture\n[channel]' }, ORIGIN)).toBe(
+      `${[
+        '# Shipping <fast>',
+        `Fixture [channel] · 2026-01-01 · [Watch the video](${post.url}) · [Article page](${ORIGIN}/posts/7/article)`,
+        'Categories: AI',
+        "_Machine-written retelling of the source, not a transcript or the author's words._",
+        'How `tsc --noEmit` <b>saved</b> a release.',
+        '## Takeaways',
+        `- **Types first:** Run \`tsc\` before tests ${at('0:05', 5)}\n- **Small diffs:** Review is faster ${at('1:02:03', 3723)}`,
+        `## Why ${at('0:00', 0)}`,
+        'Because.',
+        'Use `pnpm check` often.',
+        `## How ${at('1:01', 61)}`,
+        'Like this.',
+        `![A "diagram"](${ORIGIN}/frames/${FRAME}.webp)`,
+        `The <pipeline> ${at('1:01', 61)}`,
+        'Worth watching if you ship TypeScript.',
+      ].join('\n\n')}\n`,
+    );
+  });
+
+  it('leaves out figures without a stored frame and escapes brackets in alt text', () => {
+    const figure = { ...article.sections[1]!.figure!, alt: 'A [chart]\nhere' };
+    const sections = [{ ...article.sections[1]!, figure }];
+    const changed = { ...post, article: { ...article, sections, takeaways: [] } };
+    const text = postMarkdown(changed, { title: 'C' }, ORIGIN)!;
+    expect(text).toContain(`![A \\[chart\\] here](${ORIGIN}/frames/${FRAME}.webp)`);
+    expect(text).not.toContain('## Takeaways');
+    expect(postMarkdown({ ...changed, frames: [] }, { title: 'C' }, ORIGIN)).not.toContain('![');
+  });
+
+  it('gives a post without an article its summary and text, and nothing without analysis', () => {
+    const plain = { ...post, article: null, summary: 'Intro [02:03] and [1:00:00].' };
+    expect(postMarkdown(plain, { title: 'C' }, ORIGIN)).toBe(
+      `${[
+        '# Demo',
+        `C · 2026-01-01 · [Watch the video](${post.url})`,
+        'Categories: AI',
+        "_Machine-written retelling of the source, not a transcript or the author's words._",
+        '## Summary',
+        `Intro ${at('02:03', 123)} and ${at('1:00:00', 3600)}.`,
+        '## Original text',
+        post.text,
+      ].join('\n\n')}\n`,
+    );
+    // Not a recognisable YouTube video: positions stay text, the link names the original post.
+    const telegram = { ...plain, url: 'https://t.me/c/1', text: '  \nFirst line\nmore' };
+    const text = postMarkdown(telegram, { title: 'C' }, ORIGIN)!;
+    expect(text).toContain('# First line\n');
+    expect(text).toContain('[Original post](https://t.me/c/1)');
+    expect(text).toContain('Intro [02:03] and [1:00:00].');
+    expect(postMarkdown({ ...post, article: null, summary: null }, { title: 'C' }, ORIGIN)).toBe(
+      null,
+    );
+    expect(postTitle({ id: 5, text: '', article: null })).toBe('Post 5');
+    expect(postTitle({ id: 5, text: 'x'.repeat(200), article: null })).toHaveLength(120);
+  });
+});
+
 describe('article views', () => {
+  const stored: Record<number, Post> = {
+    7: post,
+    8: { ...post, article: null },
+    10: { ...post, article: null, summary: null },
+  };
   const app = postsRoutes({
-    posts: {
-      get: async (id: number) => (id === 7 ? post : id === 8 ? { ...post, article: null } : null),
-    },
+    posts: { get: async (id: number) => stored[id] ?? null },
     channels: { get: async () => ({ id: 3, title: 'Fixture <channel>' }) as Channel },
     frames: { read: async (id: string) => (id === FRAME ? new Uint8Array([9]) : null) },
+    publicUrl: null,
   } as unknown as WebDeps);
+
+  it('serves the Markdown twin by extension and by Accept, with links under the request origin', async () => {
+    const twin = await app.request('http://internal:4002/posts/7/article.md', {
+      headers: { 'X-Forwarded-Proto': 'https', 'X-Forwarded-Host': 'feed.test:8448' },
+    });
+    expect(twin.status).toBe(200);
+    expect(twin.headers.get('content-type')).toBe('text/markdown; charset=utf-8');
+    expect(await twin.text()).toBe(postMarkdown(post, { title: 'Fixture <channel>' }, ORIGIN));
+
+    const negotiated = await app.request('http://internal:4002/posts/7/article', {
+      headers: { Accept: 'text/markdown, text/html;q=0.5', Host: 'bad host"' },
+    });
+    expect(negotiated.headers.get('content-type')).toBe('text/markdown; charset=utf-8');
+    expect(await negotiated.text()).toContain(`](http://internal:4002/frames/${FRAME}.webp)`);
+
+    const html = await (await app.request('/posts/7/article')).text();
+    expect(html).toContain('<link rel="alternate" type="text/markdown" href="/posts/7/article.md"');
+    // Any analysed post has a twin; the HTML page exists for articles only.
+    expect(await (await app.request('/posts/8/article.md')).text()).toContain('## Summary');
+    expect((await app.request('/posts/10/article.md')).status).toBe(404);
+    expect((await app.request('/posts/9/article.md')).status).toBe(404);
+  });
 
   it('shows the dek, takeaways, first frame and audience on the card', () => {
     const html = PostCard({ post }).toString();

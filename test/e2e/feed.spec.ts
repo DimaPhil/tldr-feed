@@ -432,6 +432,55 @@ test('a YouTube video analyzed by Codex becomes an article with a frame', async 
     'href',
     watchUrl,
   );
+  // The Markdown twin and the read API serve the same article to agents.
+  const pageUrl = page.url();
+  const origin = new URL(pageUrl).origin;
+  // Asked for directly: a boosted navigation swaps the body only.
+  expect(await (await page.request.get(pageUrl)).text()).toContain(
+    `<link rel="alternate" type="text/markdown" href="${new URL(pageUrl).pathname}.md"`,
+  );
+  const twin = await page.request.get(`${pageUrl}.md`);
+  expect(twin.headers()['content-type']).toBe('text/markdown; charset=utf-8');
+  const markdown = await twin.text();
+  expect(markdown).toContain('# How the widget is built\n');
+  expect(markdown).toContain(`## Building it [1:00](${watchUrl}&t=60s)`);
+  expect(markdown).toMatch(new RegExp(`!\\[Diagram\\]\\(${origin}/frames/[0-9a-f]{64}\\.webp\\)`));
+  const negotiated = await page.request.get(pageUrl, { headers: { Accept: 'text/markdown' } });
+  expect(await negotiated.text()).toBe(markdown);
+
+  const api = (path: string, token?: string) =>
+    page.request.get(`/api/v1${path}`, {
+      headers: token ? { Authorization: `Bearer ${token}` } : {},
+    });
+  expect((await api('/posts')).status()).toBe(503);
+  await page.goto('/admin');
+  await saveSetting(page, 'api_token', 'agent-token');
+  expect((await api('/posts')).status()).toBe(401);
+  expect((await api('/posts', 'wrong')).status()).toBe(401);
+  const listed = await api(`/posts?q=${encodeURIComponent('"ships next week"')}`, 'agent-token');
+  expect(listed.status()).toBe(200);
+  const list = (await listed.json()) as { posts: Record<string, unknown>[]; nextCursor: unknown };
+  expect(list.nextCursor).toBeNull();
+  expect(list.posts).toHaveLength(1);
+  expect(list.posts[0]).toMatchObject({
+    channel: { id: channel.id, title: 'articles', provider: 'youtube' },
+    url: watchUrl,
+    status: 'done',
+    categories: ['Devices'],
+    title: 'How the widget is built',
+    brief: 'A walkthrough of the widget, from `init()` to launch.',
+    hasArticle: true,
+    links: { html: pageUrl, markdown: `${pageUrl}.md` },
+  });
+  const detail = (await (await api(`/posts/${list.posts[0]!.id}`, 'agent-token')).json()) as {
+    markdown: string;
+    article: { sections: { figure?: { frameUrl: string } }[] };
+  };
+  expect(detail.markdown).toBe(markdown);
+  const frameUrl = detail.article.sections[0]!.figure!.frameUrl;
+  expect((await page.request.get(frameUrl)).headers()['content-type']).toBe('image/webp');
+  await page.goto(pageUrl);
+
   // Readable measure on a phone: no horizontal scrolling.
   await page.setViewportSize({ width: 375, height: 700 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);

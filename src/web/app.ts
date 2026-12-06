@@ -6,6 +6,7 @@ import { UserError } from '../lib/errors.js';
 import { HTMX_FILE, PUBLIC_DIR, cacheControl } from './assets.js';
 import { csrfGuard } from './csrf-guard.js';
 import type { WebDeps } from './deps.js';
+import { apiRoutes } from './routes/api-routes.js';
 import { adminRoutes } from './routes/admin-routes.js';
 import { channelsRoutes } from './routes/channels-routes.js';
 import { postsRoutes } from './routes/posts-routes.js';
@@ -19,6 +20,8 @@ function onFound(_path: string, c: Context): void {
 export function createApp(deps: WebDeps): Hono {
   const app = new Hono();
 
+  // Before the CSRF guard: the API is read-only and answers every method itself, in JSON.
+  app.route('/api/v1', apiRoutes(deps));
   app.use(csrfGuard());
   app.get('/healthz', (c) => c.json({ ok: true }));
   // Browsers and feed readers probe the root path regardless of <link rel="icon">.

@@ -54,6 +54,10 @@ export class ChannelsRepo {
       order by c.title`;
   }
 
+  list(): Promise<Channel[]> {
+    return this.sql<Channel[]>`select * from channels order by title, id`;
+  }
+
   async listFollowed(): Promise<Channel[]> {
     if (!this.followed || this.now() - this.followed.at >= this.followedTtlMs) {
       const writes = this.writes;
