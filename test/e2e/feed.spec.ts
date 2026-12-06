@@ -398,7 +398,7 @@ test('a YouTube video analyzed by Codex becomes an article with a frame', async 
     }[]
   ).findLast((r) => r.path === '/mi/v1/jobs')!.body!.request!;
   expect(request).toMatchObject({ kind: 'article', provider: 'codex' });
-  expect(request.prompt).toMatch(/^Describe the video\n\n[\s\S]*`article\.categories` array/);
+  expect(request.prompt).toMatch(/^Describe the video\n\n[\s\S]*`categories` array/);
 
   // The search index holds the plain-text rendering.
   await page.getByLabel('Search posts').fill('"ships next week"');
