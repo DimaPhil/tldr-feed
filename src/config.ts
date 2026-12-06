@@ -11,6 +11,8 @@ const schema = z.object({
   DATABASE_URL_UNPOOLED: optional(z.string().min(1)),
   PORT: z.coerce.number().int().positive().default(4002),
   DATA_DIR: z.string().default('.data'),
+  /** Where video frames of article analyses are kept (`<sha256>.webp`); must survive rebuilds. */
+  FRAMES_DIR: z.string().min(1).default('./data/frames'),
   APP_SECRET_KEY: optional(z.string()),
   MEDIA_INGEST_URL: optional(z.string().url()),
   TELEGRAM_PROXY_URL: optional(z.string().url()),

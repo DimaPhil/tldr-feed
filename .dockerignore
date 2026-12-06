@@ -6,6 +6,7 @@ coverage
 .env.*
 !.env.example
 .data
+data
 test
 test-results
 playwright-report

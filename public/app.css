@@ -884,6 +884,132 @@ details.menu {
   color: var(--accent);
 }
 
+/* Article: brief on a feed card, full on its own page */
+.dek,
+.audience,
+.takeaways {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.takeaways {
+  padding: 0;
+  list-style: none;
+  display: grid;
+  gap: 4px;
+}
+.audience {
+  color: var(--muted);
+}
+.brief code,
+.article code {
+  padding: 1px 5px;
+  border-radius: 4px;
+  background: var(--surface);
+  border: 1px solid var(--border);
+  font:
+    0.9em ui-monospace,
+    SFMono-Regular,
+    Menlo,
+    monospace;
+}
+.brief.with-frame {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 200px;
+  gap: 12px;
+  align-items: start;
+}
+.brief > div {
+  display: grid;
+  gap: 8px;
+}
+.frame-thumb img,
+.article figure img {
+  display: block;
+  width: 100%;
+  height: auto;
+  border-radius: 8px;
+  border: 1px solid var(--border);
+  background: var(--surface-2);
+}
+.read-article {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+  color: var(--accent);
+}
+.read-article:hover {
+  text-decoration: underline;
+}
+
+.article {
+  max-width: 68ch;
+  margin: 0 auto;
+  font-size: 16px;
+  line-height: 1.65;
+}
+.article-meta {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+  margin: 0 0 8px;
+  font-size: 13px;
+  color: var(--muted);
+}
+.article-meta a:hover {
+  color: var(--text);
+}
+.article h1 {
+  display: block;
+  font-size: 28px;
+  line-height: 1.2;
+  text-wrap: balance;
+  overflow-wrap: anywhere;
+}
+.article .dek {
+  margin: 10px 0 20px;
+  font-size: 18px;
+  line-height: 1.5;
+  color: var(--muted);
+}
+.article .takeaways {
+  gap: 8px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-left: 3px solid var(--accent);
+  border-radius: 8px;
+  background: var(--surface);
+}
+.article h2 {
+  margin: 32px 0 8px;
+  font-size: 20px;
+  line-height: 1.3;
+  text-wrap: balance;
+}
+.article h2 .timestamp,
+.article figcaption {
+  font-size: 13px;
+  font-weight: 400;
+}
+.article section p {
+  margin: 0 0 14px;
+  overflow-wrap: anywhere;
+}
+.article figure {
+  margin: 20px 0;
+}
+.article figcaption {
+  margin-top: 6px;
+  color: var(--muted);
+}
+.article .audience {
+  margin: 32px 0 16px;
+  padding-top: 16px;
+  border-top: 1px solid var(--border);
+}
+
 .load-more {
   align-self: center;
   margin-top: 6px;
@@ -1149,8 +1275,12 @@ details.menu {
   .stats {
     display: none;
   }
-  .post-body.with-thumb {
+  .post-body.with-thumb,
+  .brief.with-frame {
     grid-template-columns: minmax(0, 1fr);
+  }
+  .article h1 {
+    font-size: 24px;
   }
   .row input.name,
   .setting-label {

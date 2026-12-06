@@ -1,3 +1,4 @@
+import type { Article, PostFrame } from '../article/article.js';
 import type { MediaContentType } from '../domain/content-type.js';
 import { type FetchedPost, type Post, type PostMedia, mediaKey } from '../domain/models.js';
 import type { Sql } from './client.js';
@@ -18,6 +19,12 @@ interface MediaRow {
   error: string | null;
 }
 
+/** An article and the stored frames its figures show. */
+export interface PostArticle {
+  article: Article;
+  frames: PostFrame[];
+}
+
 export interface PostFilter {
   query?: string;
   category?: string;
@@ -36,7 +43,10 @@ export interface InsertResult {
 }
 
 const postColumns = `id, channel_id, external_id, published_at, text, url, links, status, summary,
-  categories, error, analysis_run, attempts, force_fresh, analyzed_at`;
+  categories, error, analysis_run, attempts, force_fresh, analyzed_at, article,
+  (select coalesce(jsonb_agg(jsonb_build_object('frameId', f.frame_id, 'atMs', f.at_ms,
+      'width', f.width, 'height', f.height) order by f.position), '[]'::jsonb)
+    from post_frames f where f.post_id = posts.id) as frames`;
 
 /**
  * The text a known post keeps when fetched again (`mergeText` in SQL): the fuller version wins;
@@ -283,15 +293,36 @@ export class PostsRepo {
   /**
    * Stores a run's result. Applies only while the post is still running (not requeued or redone
    * meanwhile). When its content changed during the run (a sync added text or media), the result
-   * is kept but the post is queued again, so the newer content is analyzed too.
+   * is kept but the post is queued again, so the newer content is analyzed too. The article and
+   * its frame rows are replaced with the result's (none: removed); frame files are not deleted.
    */
-  async complete(id: number, summary: string, categories: string[]): Promise<void> {
-    await this.sql`
-      update posts set summary = ${summary}, categories = ${categories}, error = null,
-        retry_at = null, analyzed_at = now(),
-        status = case when content_changed then 'queued' else 'done' end,
-        queued_at = case when content_changed then now() else queued_at end
-      where id = ${id} and status = 'running'`;
+  async complete(
+    id: number,
+    summary: string,
+    categories: string[],
+    article: PostArticle | null = null,
+  ): Promise<void> {
+    await this.sql.begin(async (tx) => {
+      const stored = await tx`
+        update posts set summary = ${summary}, categories = ${categories}, error = null,
+          article = ${article ? tx.json(article.article) : null},
+          retry_at = null, analyzed_at = now(),
+          status = case when content_changed then 'queued' else 'done' end,
+          queued_at = case when content_changed then now() else queued_at end
+        where id = ${id} and status = 'running'
+        returning id`;
+      if (stored.length === 0) return;
+      await tx`delete from post_frames where post_id = ${id}`;
+      const frames = (article?.frames ?? []).map((frame, position) => ({
+        post_id: id,
+        position,
+        frame_id: frame.frameId,
+        at_ms: frame.atMs,
+        width: frame.width,
+        height: frame.height,
+      }));
+      if (frames.length > 0) await tx`insert into post_frames ${tx(frames)}`;
+    });
   }
 
   async fail(id: number, error: string): Promise<void> {

@@ -15,7 +15,10 @@ services:
       - '127.0.0.1:${PORT:-4002}:4002'
     volumes:
       - app-data:/data
+      # Video frames of article analyses (FRAMES_DIR).
+      - frames:/frames
     stop_grace_period: 20s
 
 volumes:
   app-data:
+  frames:

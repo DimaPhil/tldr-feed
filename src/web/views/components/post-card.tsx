@@ -1,8 +1,10 @@
 import type { Post, PostMedia } from '../../../domain/models.js';
 import { isHttpUrl } from '../../../lib/links.js';
 import { timestampPattern, youtubeWatchUrl } from '../../../sources/youtube/timestamps.js';
+import { ArticleBrief } from './article.js';
 import { Icon } from './icon.js';
 import { TimeAgo } from './time-ago.js';
+import { TimestampLink } from './timestamp.js';
 
 const PENDING = new Set(['queued', 'running']);
 
@@ -49,7 +51,7 @@ export function PostCard({ post }: { post: Post }) {
           <Links links={post.links.filter((link) => link !== post.url && isHttpUrl(link))} />
         </div>
       </div>
-      {post.summary ? <Result post={post} /> : null}
+      {post.summary || post.article ? <Result post={post} /> : null}
     </article>
   );
 }
@@ -169,17 +171,7 @@ function withTimestamps(text: string, watchUrl: string) {
       .split(':')
       .reduce((total, field) => total * 60 + Number(field), 0);
     if (!Number.isSafeInteger(seconds)) return part;
-    return (
-      <a
-        class="timestamp"
-        href={`${watchUrl}&t=${seconds}s`}
-        target="_blank"
-        rel="noopener"
-        aria-label={`Play video at ${part.slice(1, -1)}`}
-      >
-        {part}
-      </a>
-    );
+    return <TimestampLink watchUrl={watchUrl} seconds={seconds} label={part} />;
   });
 }
 
@@ -195,8 +187,13 @@ function Result({ post }: { post: Post }) {
           ))}
         </div>
       ) : null}
-      <div class="summary">{analysisText(post.summary, watchUrl)}</div>
-      {analyzed.length > 0 ? (
+      {post.article ? (
+        <ArticleBrief post={post} article={post.article} />
+      ) : (
+        <div class="summary">{analysisText(post.summary, watchUrl)}</div>
+      )}
+      {/* An article is the media analysis: no second copy of it below. */}
+      {analyzed.length > 0 && !post.article ? (
         <details class="media-analysis">
           <summary>
             {analyzed.length === 1 ? 'Media analysis' : `Media analysis (${analyzed.length})`}

@@ -1,7 +1,10 @@
 import { createHash } from 'node:crypto';
+import { type ArticleResult, type PostFrame, withFrames } from '../article/article.js';
+import { articleText } from '../article/article-text.js';
+import type { FrameStore } from '../article/frame-store.js';
 import type { CategoriesRepo } from '../db/categories-repo.js';
 import type { ChannelsRepo } from '../db/channels-repo.js';
-import type { PostsRepo } from '../db/posts-repo.js';
+import type { PostArticle, PostsRepo } from '../db/posts-repo.js';
 import type { PromptsRepo } from '../db/prompts-repo.js';
 import type { SectionsRepo } from '../db/sections-repo.js';
 import type { ContentType } from '../domain/content-type.js';
@@ -17,8 +20,14 @@ import {
 import { TransientError, UserError, errorMessage, isTransient } from '../lib/errors.js';
 import type { SourceRegistry } from '../sources/source-registry.js';
 import { timestampPattern, youtubeWatchUrl } from '../sources/youtube/timestamps.js';
-import { categoryInstruction, splitCategories } from './categories.js';
-import type { MediaAnalyzer } from './media-analyzer.js';
+import type { MediaJobKind } from '../media-ingest/media-ingest-client.js';
+import {
+  articleCategoryInstruction,
+  categoryInstruction,
+  knownCategories,
+  splitCategories,
+} from './categories.js';
+import type { MediaAnalysisRequest, MediaAnalyzer } from './media-analyzer.js';
 import { effectivePrompts } from './prompt-resolver.js';
 import type { TextAnalyzer } from './text-analyzer.js';
 
@@ -31,6 +40,7 @@ export interface PostAnalyzerDeps {
   sources: SourceRegistry;
   media: MediaAnalyzer;
   text: TextAnalyzer;
+  frames: FrameStore;
 }
 
 interface Plan {
@@ -45,11 +55,32 @@ interface MediaOutcome {
   media: PostMedia;
   text: string;
   categories: string[];
+  /** Set when the item was analyzed as an article; `text` is then its plain-text rendering. */
+  article?: PostArticle;
+}
+
+const ARTICLE_PROVIDERS = new Set(['codex', 'claude-code']);
+
+/**
+ * A YouTube video analyzed by an agent provider becomes an article with frames; every other
+ * media item, and Gemini, gets a free-text understanding. (So does media whose findings go on to
+ * a text prompt; YouTube has none.)
+ */
+export function mediaJobKind(
+  media: Pick<PostMedia, 'contentType' | 'source'>,
+  prompt: Pick<Prompt, 'provider'>,
+): MediaJobKind {
+  return media.contentType === 'video' &&
+    media.source.kind === 'youtube' &&
+    ARTICLE_PROVIDERS.has(prompt.provider)
+    ? 'article'
+    : 'understanding';
 }
 
 /**
  * Analyzes one post: every media item through Media Ingest, then the post text with the
- * media findings through a text LLM. Without text, the media analysis is the summary.
+ * media findings through a text LLM. Without text, the media analysis is the summary, and a
+ * post whose only analyzed media came back as an article keeps that article.
  */
 export class PostAnalyzer {
   constructor(private readonly deps: PostAnalyzerDeps) {}
@@ -78,9 +109,12 @@ export class PostAnalyzer {
       return this.deps.posts.complete(post.id, result.text, result.categories);
     }
     if (media.length === 0) throw new UserError('No prompt configured for this post’s content');
-    await this.deps.posts.complete(post.id, media.map((outcome) => outcome.text).join('\n\n'), [
-      ...new Set(media.flatMap((outcome) => outcome.categories)),
-    ]);
+    await this.deps.posts.complete(
+      post.id,
+      media.map((outcome) => outcome.text).join('\n\n'),
+      [...new Set(media.flatMap((outcome) => outcome.categories))],
+      (media.length === 1 && media[0]!.article) || null,
+    );
   }
 
   private async plan(post: Post): Promise<Plan> {
@@ -109,18 +143,22 @@ export class PostAnalyzer {
     ];
     if (targets.length === 0) return [];
     const fresh = await this.freshSources(post, plan.channel);
-    const instruction = categorize ? categoryInstruction(plan.categories) : '';
     const outcomes: MediaOutcome[] = [];
     const failures: string[] = [];
     let transient = true;
     for (const media of targets) {
       const prompt = plan.prompts.get(media.contentType)!;
+      // An article is the post's result as it is; findings for a text prompt stay free text.
+      const kind = categorize ? mediaJobKind(media, prompt) : 'understanding';
+      const instruction = categorize
+        ? (kind === 'article' ? articleCategoryInstruction : categoryInstruction)(plan.categories)
+        : '';
       const fullPrompt = [prompt.prompt, plan.context, instruction].filter(Boolean).join('\n\n');
       try {
         const source = fresh.get(mediaKey(media.source)) ?? media.source;
         // A redo of a finished analysis must not get Media Ingest's retained answer.
         const force = post.forceFresh;
-        const output = await this.deps.media.analyze({
+        const request: MediaAnalysisRequest = {
           source,
           provider: prompt.provider,
           prompt: fullPrompt,
@@ -132,14 +170,14 @@ export class PostAnalyzer {
             prompt.provider,
             fullPrompt,
             force,
+            kind,
           ),
           onJob: (jobId) => this.deps.posts.saveMediaResult(media.id, { jobId }),
-        });
-        // Without a category instruction the output is all analysis, even a "Categories:" line.
-        const result = categorize
-          ? splitCategories(output, plan.categories)
-          : { text: output, categories: [] };
-        if (!result.text) throw new Error('Media Ingest returned only categories, no analysis');
+        };
+        const result =
+          kind === 'article'
+            ? await this.article(request, plan.categories)
+            : await this.understanding(request, categorize ? plan.categories : null);
         await this.deps.posts.saveMediaResult(media.id, { analysis: result.text });
         outcomes.push({ media, ...result });
       } catch (error) {
@@ -156,6 +194,58 @@ export class PostAnalyzer {
     return outcomes;
   }
 
+  private async understanding(
+    request: MediaAnalysisRequest,
+    categories: Category[] | null,
+  ): Promise<Omit<MediaOutcome, 'media'>> {
+    const output = await this.deps.media.analyze(request);
+    // Without a category instruction the output is all analysis, even a "Categories:" line.
+    const result = categories
+      ? splitCategories(output, categories)
+      : { text: output, categories: [] };
+    if (!result.text) throw new Error('Media Ingest returned only categories, no analysis');
+    return result;
+  }
+
+  private async article(
+    request: MediaAnalysisRequest,
+    categories: Category[],
+  ): Promise<Omit<MediaOutcome, 'media'>> {
+    const result = await this.deps.media.analyzeArticle(request);
+    const kept = withFrames(result.article, await this.keepFrames(result));
+    return {
+      text: articleText(kept.article),
+      categories: knownCategories(kept.article.categories, categories),
+      article: kept,
+    };
+  }
+
+  /**
+   * Copies the frames the article's figures show from Media Ingest into the frame store, right
+   * away, while Media Ingest surely still has them. A frame that cannot be copied is left out
+   * (its figure is then dropped) rather than failing the analysis.
+   */
+  private async keepFrames({ article, frames }: ArticleResult): Promise<Map<string, PostFrame>> {
+    const listed = new Map(frames.map(({ id, ...meta }) => [id, meta]));
+    const kept = new Map<string, PostFrame>();
+    for (const { figure } of article.sections) {
+      const meta = figure && listed.get(figure.frameId);
+      if (!figure || kept.has(figure.frameId)) continue;
+      try {
+        if (!meta) throw new Error('not among the result’s frames');
+        if (!(await this.deps.frames.has(figure.frameId))) {
+          const image = await this.deps.media.frame(figure.frameId);
+          if (!image) throw new Error('not found');
+          await this.deps.frames.write(figure.frameId, image.data);
+        }
+        kept.set(figure.frameId, { frameId: figure.frameId, ...meta });
+      } catch (error) {
+        console.warn(`frames: dropped ${figure.frameId}: ${errorMessage(error)}`);
+      }
+    }
+    return kept;
+  }
+
   /** Fresh sources keyed by media identity, for sources whose links expire. */
   private async freshSources(post: Post, channel: Channel): Promise<Map<string, MediaSource>> {
     const provider = this.deps.sources.get(channel.provider);
@@ -170,18 +260,21 @@ export class PostAnalyzer {
  * Ingest replays a job only for the same media, prompt and analysis run. It covers everything
  * that is sent (the source actually submitted, `force`): Media Ingest rejects a known key sent
  * with a different request (`idempotency_conflict`), and a re-signed link is a different one.
+ * The job kind is part of the request too; understanding keys stay as they always were.
  */
-function mediaJobKey(
+export function mediaJobKey(
   channel: Channel,
   post: Post,
   source: MediaSource,
   provider: string,
   prompt: string,
   force: boolean,
+  kind: MediaJobKind,
 ): string {
   const request = createHash('sha256')
     .update(`${channel.provider}\0${channel.externalId}\0${post.externalId}\0${source.uri}`)
     .update(`\0${provider}\0${prompt}${force ? '\0force' : ''}`)
+    .update(kind === 'understanding' ? '' : `\0${kind}`)
     .digest('base64url')
     .slice(0, 32);
   return `tldr-feed:${request}:${post.analysisRun}`;

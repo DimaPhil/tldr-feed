@@ -1,0 +1,231 @@
+import { mkdtemp, readdir } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import path from 'node:path';
+import { describe, expect, it } from 'vitest';
+import {
+  type Article,
+  formatTimestamp,
+  isFrameId,
+  parseArticleResult,
+  withFrames,
+} from '../../src/article/article.js';
+import { articleText } from '../../src/article/article-text.js';
+import { FrameStore } from '../../src/article/frame-store.js';
+import type { Channel, Post } from '../../src/domain/models.js';
+import { youtubePosts } from '../../src/sources/youtube/youtube-mapper.js';
+import type { WebDeps } from '../../src/web/deps.js';
+import { postsRoutes } from '../../src/web/routes/posts-routes.js';
+import { PostCard } from '../../src/web/views/components/post-card.js';
+
+const FRAME = 'ab'.repeat(32);
+const frame = { frameId: FRAME, atMs: 61_000, width: 640, height: 360 };
+const article: Article = {
+  title: 'Shipping <fast>',
+  dek: 'How `tsc --noEmit` <b>saved</b> a release.',
+  takeaways: [
+    { label: 'Types first', text: 'Run `tsc` before tests', atMs: 5000 },
+    { label: 'Small diffs', text: 'Review is faster', atMs: 3_723_000 },
+  ],
+  sections: [
+    { heading: 'Why', atMs: 0, paragraphs: ['Because.', 'Use `pnpm check` often.'] },
+    {
+      heading: 'How',
+      atMs: 61_000,
+      paragraphs: ['Like this.'],
+      figure: { frameId: FRAME, atMs: 61_500, caption: 'The <pipeline>', alt: 'A "diagram"' },
+    },
+  ],
+  audience: 'Worth watching if you ship TypeScript.',
+  categories: ['AI'],
+  language: 'en',
+};
+const result = {
+  kind: 'article',
+  article,
+  frames: [{ id: FRAME, atMs: 61_000, width: 640, height: 360, contentType: 'image/webp' }],
+  text: 'ignored',
+  segments: [{ startMs: 0, endMs: 1, text: 'transcript' }],
+  provider: 'codex',
+  model: 'm',
+};
+
+describe('article result validation', () => {
+  it('keeps the article and frame facts, dropping the transcript and unknown fields', () => {
+    const parsed = parseArticleResult({ ...result, article: { ...article, extra: 1 } });
+    expect(parsed).toEqual({
+      kind: 'article',
+      article,
+      frames: [{ id: FRAME, atMs: 61_000, width: 640, height: 360 }],
+    });
+  });
+
+  it.each([
+    ['another kind', { ...result, kind: 'understanding' }, /kind/],
+    ['no sections', { ...result, article: { ...article, sections: [] } }, /article\.sections/],
+    ['no title', { ...result, article: { ...article, title: ' ' } }, /article\.title/],
+    [
+      'a negative position',
+      { ...result, article: { ...article, takeaways: [{ label: 'a', text: 'b', atMs: -1 }] } },
+      /article\.takeaways\.0\.atMs/,
+    ],
+    [
+      'a frame id that is not a hash',
+      { ...result, frames: [{ ...result.frames[0], id: '../../etc/passwd' }] },
+      /frames\.0\.id/,
+    ],
+    ['nothing', null, /malformed article/],
+  ])('rejects %s', (_name, value, message) => {
+    expect(() => parseArticleResult(value)).toThrow(message);
+  });
+
+  it('accepts only SHA-256 hex frame ids', () => {
+    expect(isFrameId(FRAME)).toBe(true);
+    for (const id of [
+      '',
+      'abc',
+      FRAME.toUpperCase(),
+      `${FRAME}0`,
+      `${FRAME.slice(2)}..`,
+      `${FRAME}\n`,
+    ])
+      expect(isFrameId(id)).toBe(false);
+  });
+});
+
+describe('article rendering', () => {
+  it('formats positions as m:ss, with hours when needed', () => {
+    expect([0, 5999, 61_000, 3_723_000].map(formatTimestamp)).toEqual([
+      '0:00',
+      '0:05',
+      '1:01',
+      '1:02:03',
+    ]);
+  });
+
+  it('renders plain text with timestamps for search and text-only consumers', () => {
+    expect(articleText(article)).toBe(
+      [
+        'How `tsc --noEmit` <b>saved</b> a release.',
+        '- Types first: Run `tsc` before tests [0:05]\n- Small diffs: Review is faster [1:02:03]',
+        'Why [0:00]',
+        'Because.',
+        'Use `pnpm check` often.',
+        'How [1:01]',
+        'Like this.',
+        'Worth watching if you ship TypeScript.',
+      ].join('\n\n'),
+    );
+  });
+
+  it('drops figures without a kept frame and lists kept frames once', () => {
+    expect(withFrames(article, new Map()).article.sections[1]).toEqual({
+      heading: 'How',
+      atMs: 61_000,
+      paragraphs: ['Like this.'],
+    });
+    const twice = { ...article, sections: [article.sections[1]!, article.sections[1]!] };
+    const kept = withFrames(twice, new Map([[FRAME, frame]]));
+    expect(kept.frames).toEqual([frame]);
+    expect(kept.article).toEqual(twice);
+  });
+});
+
+describe('FrameStore', () => {
+  it('writes frames atomically under their hash and reads only well-formed ids', async () => {
+    const dir = path.join(await mkdtemp(path.join(tmpdir(), 'tldr-frames-')), 'nested');
+    const store = new FrameStore(dir);
+    expect(await store.has(FRAME)).toBe(false);
+    expect(await store.read(FRAME)).toBeNull();
+    await store.write(FRAME, new Uint8Array([1, 2, 3]));
+    await store.write(FRAME, new Uint8Array([1, 2, 3]));
+    expect(await readdir(dir)).toEqual([`${FRAME}.webp`]);
+    expect(await store.has(FRAME)).toBe(true);
+    expect([...(await store.read(FRAME))!]).toEqual([1, 2, 3]);
+    expect(await store.read(`../nested/${FRAME}`)).toBeNull();
+    await expect(store.write('../evil', new Uint8Array(1))).rejects.toThrow(/Invalid frame id/);
+  });
+});
+
+const [source] = youtubePosts([
+  {
+    snippet: { title: 'Demo', description: '', publishedAt: '2026-01-01' },
+    contentDetails: { videoId: 'a-b_Cd01234' },
+  },
+]);
+const post: Post = {
+  ...source!,
+  id: 7,
+  channelId: 3,
+  status: 'done',
+  summary: articleText(article),
+  categories: ['AI'],
+  error: null,
+  analysisRun: 1,
+  attempts: 1,
+  forceFresh: false,
+  analyzedAt: null,
+  article,
+  frames: [frame],
+  media: [{ ...source!.media[0]!, id: 1, position: 0, jobId: 'j', analysis: 'text', error: null }],
+};
+
+describe('article views', () => {
+  const app = postsRoutes({
+    posts: {
+      get: async (id: number) => (id === 7 ? post : id === 8 ? { ...post, article: null } : null),
+    },
+    channels: { get: async () => ({ id: 3, title: 'Fixture <channel>' }) as Channel },
+    frames: { read: async (id: string) => (id === FRAME ? new Uint8Array([9]) : null) },
+  } as unknown as WebDeps);
+
+  it('shows the dek, takeaways, first frame and audience on the card', () => {
+    const html = PostCard({ post }).toString();
+    expect(html).toContain('<p class="dek">How <code>tsc --noEmit</code> &lt;b&gt;saved&lt;/b&gt;');
+    expect(html).toContain('<strong>Types first</strong> Run <code>tsc</code> before tests');
+    expect(html).toContain(`href="${post.url}&amp;t=5s"`);
+    expect(html).toContain('aria-label="Play video at 1:02:03"');
+    expect(html).toContain(
+      `<img src="/frames/${FRAME}.webp" alt="A &quot;diagram&quot;" width="640" height="360" loading="lazy"`,
+    );
+    expect(html).toContain('Worth watching if you ship TypeScript.');
+    expect(html).toContain('href="/posts/7/article"');
+    expect(html).not.toContain('class="summary"');
+    expect(html).not.toContain('Media analysis');
+    // A figure whose frame was not stored is not shown.
+    expect(PostCard({ post: { ...post, frames: [] } }).toString()).not.toContain(
+      '<img src="/frames',
+    );
+  });
+
+  it('renders the article page escaped, with sections, figure and video link', async () => {
+    const response = await app.request('/posts/7/article');
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    expect(html).toContain('<h1>Shipping &lt;fast&gt;</h1>');
+    expect(html).toContain('<a href="/channels/3">Fixture &lt;channel&gt;</a>');
+    expect(html).toMatch(/<h2>How <a class="timestamp" href="[^"]+&amp;t=61s"/);
+    expect(html).toContain('<p>Use <code>pnpm check</code> often.</p>');
+    expect(html).toMatch(/<figure><img src="\/frames\/[0-9a-f]{64}\.webp"[^>]+width="640"/);
+    expect(html).toContain('<figcaption>The &lt;pipeline&gt; ');
+    expect(html).toContain(`href="${post.url}"`);
+    expect((await app.request('/posts/8/article')).status).toBe(404);
+    expect((await app.request('/posts/9/article')).status).toBe(404);
+  });
+
+  it('serves stored frames immutably and nothing for other names', async () => {
+    const response = await app.request(`/frames/${FRAME}.webp`);
+    expect(response.status).toBe(200);
+    expect(response.headers.get('content-type')).toBe('image/webp');
+    expect(response.headers.get('cache-control')).toBe('public, max-age=31536000, immutable');
+    expect([...new Uint8Array(await response.arrayBuffer())]).toEqual([9]);
+    for (const name of [
+      `${'cd'.repeat(32)}.webp`,
+      `${FRAME}.png`,
+      FRAME,
+      `${FRAME.toUpperCase()}.webp`,
+      `..%2F${FRAME}.webp`,
+      'x.webp',
+    ])
+      expect((await app.request(`/frames/${name}`)).status).toBe(404);
+  });
+});

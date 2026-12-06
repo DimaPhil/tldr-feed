@@ -29,6 +29,8 @@ const post: Post = {
   attempts: 1,
   forceFresh: false,
   analyzedAt: null,
+  article: null,
+  frames: [],
   media: [video],
 };
 const render = (changes: Partial<Post>) => PostCard({ post: { ...post, ...changes } }).toString();
