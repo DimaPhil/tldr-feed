@@ -1,7 +1,7 @@
 import { createHash } from 'node:crypto';
 import { type ArticleResult, type PostFrame, withFrames } from '../article/article.js';
 import { articleText } from '../article/article-text.js';
-import type { FrameStore } from '../article/frame-store.js';
+import { type FrameStore, matchesFrameId } from '../article/frame-store.js';
 import type { CategoriesRepo } from '../db/categories-repo.js';
 import type { ChannelsRepo } from '../db/channels-repo.js';
 import type { PostArticle, PostsRepo } from '../db/posts-repo.js';
@@ -18,6 +18,7 @@ import {
   mediaKey,
 } from '../domain/models.js';
 import { TransientError, UserError, errorMessage, isTransient } from '../lib/errors.js';
+import type { Image } from '../lib/http.js';
 import type { SourceRegistry } from '../sources/source-registry.js';
 import { timestampPattern, youtubeWatchUrl } from '../sources/youtube/timestamps.js';
 import type { MediaJobKind } from '../media-ingest/media-ingest-client.js';
@@ -213,37 +214,45 @@ export class PostAnalyzer {
   ): Promise<Omit<MediaOutcome, 'media'>> {
     const result = await this.deps.media.analyzeArticle(request);
     const kept = withFrames(result.article, await this.keepFrames(result));
-    return {
-      text: articleText(kept.article),
-      categories: knownCategories(kept.article.categories, categories),
-      article: kept,
-    };
+    // The stored article names the same categories as the post.
+    const known = knownCategories(kept.article.categories, categories);
+    const article = { ...kept.article, categories: known };
+    return { text: articleText(article), categories: known, article: { ...kept, article } };
   }
 
   /**
    * Copies the frames the article's figures show from Media Ingest into the frame store, right
-   * away, while Media Ingest surely still has them. A frame that cannot be copied is left out
-   * (its figure is then dropped) rather than failing the analysis.
+   * away, while Media Ingest surely still has them. A frame Media Ingest does not have or that is
+   * not a usable image is left out (its figure is then dropped). A failure that may pass, or a
+   * failed write, fails the analysis instead: the retry replays the finished job and copies again.
    */
   private async keepFrames({ article, frames }: ArticleResult): Promise<Map<string, PostFrame>> {
     const listed = new Map(frames.map(({ id, ...meta }) => [id, meta]));
     const kept = new Map<string, PostFrame>();
     for (const { figure } of article.sections) {
-      const meta = figure && listed.get(figure.frameId);
       if (!figure || kept.has(figure.frameId)) continue;
-      try {
-        if (!meta) throw new Error('not among the result’s frames');
-        if (!(await this.deps.frames.has(figure.frameId))) {
-          const image = await this.deps.media.frame(figure.frameId);
-          if (!image) throw new Error('not found');
-          await this.deps.frames.write(figure.frameId, image.data);
-        }
-        kept.set(figure.frameId, { frameId: figure.frameId, ...meta });
-      } catch (error) {
-        console.warn(`frames: dropped ${figure.frameId}: ${errorMessage(error)}`);
-      }
+      const meta = listed.get(figure.frameId);
+      const fault = meta ? await this.copyFrame(figure.frameId) : 'not among the result’s frames';
+      if (meta && !fault) kept.set(figure.frameId, { frameId: figure.frameId, ...meta });
+      else console.warn(`frames: dropped ${figure.frameId}: ${fault}`);
     }
     return kept;
+  }
+
+  /** Stores one frame unless it is stored already; returns why it cannot be shown, if it cannot. */
+  private async copyFrame(id: string): Promise<string | undefined> {
+    if (await this.deps.frames.has(id)) return undefined;
+    let image: Image | null;
+    try {
+      image = await this.deps.media.frame(id);
+    } catch (error) {
+      if (isTransient(error)) throw error;
+      return errorMessage(error);
+    }
+    if (!image) return 'not found';
+    if (!matchesFrameId(id, image.data)) return 'content does not match its id';
+    await this.deps.frames.write(id, image.data);
+    return undefined;
   }
 
   /** Fresh sources keyed by media identity, for sources whose links expire. */

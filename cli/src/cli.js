@@ -48,10 +48,13 @@ export async function run(argv, io = {}) {
     } else if (command === 'setup') {
       const config = { url: normalizeUrl(options.url), token: (await readStdin()).trim() };
       if (!config.token) throw new Error('No token on standard input');
+      if (/\s/.test(config.token)) throw new Error('Nothing saved: the token contains whitespace');
       // Saved only once the server accepts it, so a typo never replaces a working setup.
       const { channels } = await apiGet(config, '/channels', {}, fetchImpl).catch((error) => {
         throw new Error(`Nothing saved: ${error.message}`, { cause: error });
       });
+      if (!Array.isArray(channels))
+        throw new Error(`Nothing saved: ${config.url} does not answer like TLDR Feed`);
       const path = await saveConfig(config, env);
       out(`Saved ${path}; the API answers (${channels.length} channels).`);
     } else if (command === 'skill install') {

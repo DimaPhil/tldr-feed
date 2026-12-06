@@ -261,6 +261,11 @@ describe('article views', () => {
     expect(negotiated.headers.get('content-type')).toBe('text/markdown; charset=utf-8');
     expect(await negotiated.text()).toContain(`](http://internal:4002/frames/${FRAME}.webp)`);
 
+    const refused = await app.request('/posts/7/article', {
+      headers: { Accept: 'text/html, text/markdown;q=0' },
+    });
+    expect(refused.headers.get('content-type')).toContain('text/html');
+
     const html = await (await app.request('/posts/7/article')).text();
     expect(html).toContain('<link rel="alternate" type="text/markdown" href="/posts/7/article.md"');
     // Any analysed post has a twin; the HTML page exists for articles only.

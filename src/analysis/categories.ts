@@ -14,7 +14,7 @@ export function categoryInstruction(categories: Category[]): string {
 export function articleCategoryInstruction(categories: Category[]): string {
   return instruction(
     categories,
-    'List the chosen names in the `article.categories` array (empty when none fit); do not add a "Categories:" line.',
+    'List the chosen names in the `categories` array (empty when none fit); do not add a "Categories:" line.',
   );
 }
 

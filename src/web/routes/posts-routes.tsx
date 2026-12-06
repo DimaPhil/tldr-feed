@@ -25,7 +25,8 @@ export function postsRoutes(deps: WebDeps): Hono {
   app.get('/posts/:id/article.md', markdown);
 
   app.get('/posts/:id/article', async (c) => {
-    if (/\btext\/markdown\b/i.test(c.req.header('accept') ?? '')) return markdown(c);
+    if (/\btext\/markdown\b(?!\s*;\s*q=0(?:\.0*)?\s*(?:,|$))/i.test(c.req.header('accept') ?? ''))
+      return markdown(c);
     const post = found(await deps.posts.get(intParam(c, 'id')));
     const article = found(post.article);
     const channel = found(await deps.channels.get(post.channelId));
