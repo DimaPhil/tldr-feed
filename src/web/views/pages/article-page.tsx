@@ -2,7 +2,7 @@ import type { Article } from '../../../article/article.js';
 import type { Channel, Post } from '../../../domain/models.js';
 import { isHttpUrl } from '../../../lib/links.js';
 import { youtubeWatchUrl } from '../../../sources/youtube/timestamps.js';
-import { AtLink, FrameImage, Inline, Takeaways } from '../components/article.js';
+import { AtLink, FrameImage, Inline, Takeaways, articleUrl } from '../components/article.js';
 import { Icon } from '../components/icon.js';
 import { TimeAgo } from '../components/time-ago.js';
 import { Layout } from '../layout.js';
@@ -17,7 +17,11 @@ interface Props {
 export function ArticlePage({ post, article, channel }: Props) {
   const watchUrl = youtubeWatchUrl(post);
   return (
-    <Layout title={article.title} section="channels">
+    <Layout
+      title={article.title}
+      section="channels"
+      head={<link rel="alternate" type="text/markdown" href={`${articleUrl(post)}.md`} />}
+    >
       <article
         class="article"
         lang={/^[a-z]{2,3}(-[a-z0-9]+)*$/i.test(article.language) ? article.language : undefined}

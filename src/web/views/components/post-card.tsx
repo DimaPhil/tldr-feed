@@ -1,6 +1,10 @@
 import type { Post, PostMedia } from '../../../domain/models.js';
 import { isHttpUrl } from '../../../lib/links.js';
-import { timestampPattern, youtubeWatchUrl } from '../../../sources/youtube/timestamps.js';
+import {
+  timestampPattern,
+  timestampSeconds,
+  youtubeWatchUrl,
+} from '../../../sources/youtube/timestamps.js';
 import { ArticleBrief } from './article.js';
 import { Icon } from './icon.js';
 import { TimeAgo } from './time-ago.js';
@@ -166,10 +170,7 @@ function analysisText(text: string | null, watchUrl: string | null) {
 function withTimestamps(text: string, watchUrl: string) {
   return text.split(timestampPattern).map((part, index) => {
     if (index % 2 === 0) return part;
-    const seconds = part
-      .slice(1, -1)
-      .split(':')
-      .reduce((total, field) => total * 60 + Number(field), 0);
+    const seconds = timestampSeconds(part);
     if (!Number.isSafeInteger(seconds)) return part;
     return <TimestampLink watchUrl={watchUrl} seconds={seconds} label={part} />;
   });

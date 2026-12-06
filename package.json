@@ -8,10 +8,11 @@
     "start": "node dist/main.js",
     "dev": "tsx watch --env-file-if-exists=.env.local src/main.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "lint": "oxlint --deny-warnings src test",
+    "lint": "oxlint --deny-warnings src test cli",
     "format": "oxfmt --write .",
     "format:check": "oxfmt --check .",
-    "test": "vitest run",
+    "test": "vitest run && pnpm test:cli",
+    "test:cli": "node --test \"cli/test/*.test.js\"",
     "test:e2e": "playwright test",
     "check": "pnpm typecheck && pnpm lint && pnpm format:check && pnpm test",
     "test:db": "vitest run --config vitest.db.config.ts"

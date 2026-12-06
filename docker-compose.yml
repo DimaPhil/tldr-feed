@@ -8,6 +8,7 @@ services:
         required: false
     environment:
       APP_SECRET_KEY: ${APP_SECRET_KEY:-}
+      PUBLIC_URL: ${PUBLIC_URL:-}
       MEDIA_INGEST_URL: ${MEDIA_INGEST_URL:-}
       TELEGRAM_PROXY_URL: ${TELEGRAM_PROXY_URL:-}
       POLL_INTERVAL_SECONDS: ${POLL_INTERVAL_SECONDS:-300}

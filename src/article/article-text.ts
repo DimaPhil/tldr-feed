@@ -5,7 +5,7 @@ const stamp = (atMs: number) => `[${formatTimestamp(atMs)}]`;
 /**
  * Plain-text rendering of an article (stored as the post's summary, so search and text-only
  * consumers work): dek, takeaways, then each section's heading and paragraphs, with `[m:ss]`
- * positions in the video. Other renderings (HTML views, later Markdown) sit beside this one.
+ * positions in the video. Other renderings (HTML views, `article-markdown.ts`) sit beside this one.
  */
 export function articleText(article: Article): string {
   const blocks = [

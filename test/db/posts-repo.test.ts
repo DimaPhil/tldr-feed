@@ -305,6 +305,28 @@ describe('repos: reads', () => {
   });
 });
 
+describe('PostsRepo.list', () => {
+  it('pages newest first across channels and filters by channel, status, time and text', async () => {
+    const [a, b] = [await channel(), await channel()];
+    const at = (m: number) => ({ publishedAt: minutesAgo(m) });
+    const first = (await posts.insertMany(a, [post('new', at(1)), post('old', at(30))])).inserted;
+    const second = (await posts.insertMany(b, [post('mid widgets', at(10))])).inserted;
+    const [fresh, old, mid] = [first[0]!.id, first[1]!.id, second[0]!.id];
+    await sql`update posts set status = 'done' where id in ${sql([old, mid])}`;
+
+    const ids = async (...args: Parameters<PostsRepo['list']>) =>
+      (await posts.list(...args)).map((p) => p.id);
+    expect(await ids(10, null)).toEqual([fresh, mid, old]);
+    expect(await ids(10, null, { status: 'done' })).toEqual([mid, old]);
+    expect(await ids(10, null, { channelId: a })).toEqual([fresh, old]);
+    expect(await ids(10, null, { since: minutesAgo(20) })).toEqual([fresh, mid]);
+    expect(await ids(10, null, { query: 'widgets', status: 'done' })).toEqual([mid]);
+    const [top] = await posts.list(1, null);
+    expect(await ids(1, { publishedAt: top!.publishedAt, id: top!.id })).toEqual([mid]);
+    expect((await channels.list()).map((c) => c.id)).toEqual([a, b]);
+  });
+});
+
 const frame = (char: string, atMs: number) => ({
   frameId: char.repeat(64),
   atMs,

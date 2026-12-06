@@ -2,6 +2,14 @@ import type { Post } from '../../domain/models.js';
 
 export const timestampPattern = /(\[\d+:(?:[0-5]\d:)?[0-5]\d\])/u;
 
+/** Seconds of a `[m:ss]` / `[h:mm:ss]` label. */
+export function timestampSeconds(label: string): number {
+  return label
+    .slice(1, -1)
+    .split(':')
+    .reduce((total, field) => total * 60 + Number(field), 0);
+}
+
 export function youtubeWatchUrl(post: Post): string | null {
   const url = `https://www.youtube.com/watch?v=${post.externalId}`;
   const [video] = post.media;

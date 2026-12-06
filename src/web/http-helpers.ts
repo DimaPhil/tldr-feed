@@ -7,6 +7,21 @@ export async function renderPage(c: Context, node: JSX.Element): Promise<Respons
   return c.html(`<!doctype html>${await node}`);
 }
 
+/**
+ * Origin for absolute links: the configured one, else what the client used to reach the app
+ * (a reverse proxy such as `tailscale serve` reports it in `X-Forwarded-*`).
+ */
+export function requestOrigin(c: Context, publicUrl: string | null): string {
+  if (publicUrl) return publicUrl.replace(/\/+$/, '');
+  const url = new URL(c.req.url);
+  const first = (name: string) => c.req.header(name)?.split(',')[0]?.trim();
+  const proto = first('x-forwarded-proto');
+  const host = first('x-forwarded-host') || c.req.header('host');
+  // Headers are client input: anything unusual falls back to the request URL.
+  const scheme = proto === 'http' || proto === 'https' ? proto : url.protocol.slice(0, -1);
+  return `${scheme}://${host && /^[\w.-]+(:\d+)?$/.test(host) ? host : url.host}`;
+}
+
 export function intParam(c: Context, name: string): number {
   const value = Number(c.req.param(name));
   if (!Number.isSafeInteger(value) || value <= 0) throw new HTTPException(404);
