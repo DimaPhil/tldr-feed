@@ -35,6 +35,7 @@ export default defineConfig({
           process.env.TEST_DATABASE_URL ??
           'postgres://postgres:test-only@127.0.0.1:54331/tldr_test',
         DATA_DIR: mkdtempSync(path.join(tmpdir(), 'tldr-e2e-')),
+        FRAMES_DIR: mkdtempSync(path.join(tmpdir(), 'tldr-e2e-frames-')),
         TELEGRAM_PROXY_URL: `${fake}/tg`,
         MEDIA_INGEST_URL: `${fake}/mi`,
         // Only the startup tick polls: new posts must arrive through the push stream.

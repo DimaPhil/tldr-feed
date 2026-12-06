@@ -7,14 +7,14 @@ COPY src ./src
 RUN pnpm build && pnpm prune --prod --ignore-scripts
 
 FROM node:22-bookworm-slim
-ENV NODE_ENV=production PORT=4002 DATA_DIR=/data
+ENV NODE_ENV=production PORT=4002 DATA_DIR=/data FRAMES_DIR=/frames
 WORKDIR /app
 COPY --from=build --chown=node:node /app/node_modules ./node_modules
 COPY --from=build --chown=node:node /app/dist ./dist
 COPY --chown=node:node package.json ./
 COPY --chown=node:node migrations ./migrations
 COPY --chown=node:node public ./public
-RUN mkdir -p /data && chown node:node /data
+RUN mkdir -p /data /frames && chown node:node /data /frames
 USER node
 EXPOSE 4002
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \

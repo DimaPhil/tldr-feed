@@ -1,3 +1,4 @@
+import { FrameStore } from './article/frame-store.js';
 import { AnalysisQueue } from './analysis/analysis-queue.js';
 import { MediaAnalyzer } from './analysis/media-analyzer.js';
 import { PostAnalyzer } from './analysis/post-analyzer.js';
@@ -48,6 +49,7 @@ export function createContainer(sql: Sql, box: SecretBox, config: Config): Conta
   const prompts = new PromptsRepo(sql);
   const categories = new CategoriesRepo(sql);
   const sections = new SectionsRepo(sql);
+  const frames = new FrameStore(config.FRAMES_DIR);
 
   const sources = new SourceRegistry([
     new TelegramProvider(settings),
@@ -84,6 +86,7 @@ export function createContainer(sql: Sql, box: SecretBox, config: Config): Conta
       timeoutMs: config.MEDIA_JOB_TIMEOUT_MS,
     }),
     text: new TextAnalyzer(llms),
+    frames,
   });
   const queue = new AnalysisQueue(posts, analyzer, {
     concurrency: config.ANALYSIS_CONCURRENCY,
@@ -102,6 +105,7 @@ export function createContainer(sql: Sql, box: SecretBox, config: Config): Conta
     prompts,
     categories,
     sections,
+    frames,
     settings,
     sources,
     llms,

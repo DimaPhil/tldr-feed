@@ -304,3 +304,90 @@ describe('repos: reads', () => {
     expect(stats).toMatchObject({ posts: 2, analyzed: 1, failed: 1 });
   });
 });
+
+const frame = (char: string, atMs: number) => ({
+  frameId: char.repeat(64),
+  atMs,
+  width: 640,
+  height: 360,
+});
+const article = (title: string, frameId?: string) => ({
+  title,
+  dek: 'Dek',
+  takeaways: [{ label: 'One', text: 'First', atMs: 1000 }],
+  sections: [
+    {
+      heading: 'Intro',
+      atMs: 0,
+      paragraphs: ['A `snake_case` word.'],
+      ...(frameId ? { figure: { frameId, atMs: 2000, caption: 'Cap', alt: 'Alt' } } : {}),
+    },
+  ],
+  audience: 'Everyone',
+  categories: ['AI'],
+  language: 'en',
+});
+
+async function running() {
+  const [p] = (await posts.insertMany(await channel(), [post('1')])).inserted;
+  await posts.enqueue(p!.id);
+  await posts.claimNext();
+  return p!.id;
+}
+
+describe('PostsRepo articles', () => {
+  it('stores an article with its frames in order and finds it by its summary', async () => {
+    const id = await running();
+    const stored = {
+      article: article('First', 'b'.repeat(64)),
+      frames: [frame('b', 2000), frame('a', 9000)],
+    };
+    await posts.complete(id, 'Dek about widgets', ['AI'], stored);
+    const read = (await posts.get(id))!;
+    expect(read.status).toBe('done');
+    expect(read.article).toEqual(stored.article);
+    expect(read.frames).toEqual(stored.frames);
+    const [found] = await posts.page(read.channelId, 10, null, { query: 'widgets' });
+    expect(found?.frames).toEqual(stored.frames);
+    // Posts without an article read as before.
+    const [plain] = (await posts.insertMany(read.channelId, [post('2')])).inserted;
+    expect(plain).toMatchObject({ article: null, frames: [] });
+  });
+
+  it('replaces the article and frame rows on re-analysis, and removes them without one', async () => {
+    const id = await running();
+    await posts.complete(id, 's', [], {
+      article: article('First', 'a'.repeat(64)),
+      frames: [frame('a', 1), frame('b', 2)],
+    });
+    const again = async () => {
+      await posts.enqueue(id);
+      await posts.claimNext();
+    };
+    await again();
+    const second = { article: article('Second', 'c'.repeat(64)), frames: [frame('c', 3)] };
+    await posts.complete(id, 's', [], second);
+    expect(await posts.get(id)).toMatchObject(second);
+    await again();
+    await posts.complete(id, 'plain', []);
+    expect(await posts.get(id)).toMatchObject({ summary: 'plain', article: null, frames: [] });
+  });
+
+  it('leaves a post that is no longer running untouched', async () => {
+    const id = await running();
+    const first = { article: article('First', 'a'.repeat(64)), frames: [frame('a', 1)] };
+    await posts.complete(id, 's', [], first);
+    await posts.complete(id, 'late', [], { article: article('Late'), frames: [] });
+    expect(await posts.get(id)).toMatchObject({ summary: 's', ...first });
+  });
+
+  it('deletes frame rows with the post', async () => {
+    const id = await running();
+    await posts.complete(id, 's', [], {
+      article: article('First', 'a'.repeat(64)),
+      frames: [frame('a', 1)],
+    });
+    await sql`delete from channels`;
+    expect(await sql`select 1 from post_frames`).toHaveLength(0);
+  });
+});

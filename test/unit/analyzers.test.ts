@@ -1,6 +1,12 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { ArticleResult } from '../../src/article/article.js';
 import { MediaAnalyzer } from '../../src/analysis/media-analyzer.js';
-import { PostAnalyzer, type PostAnalyzerDeps } from '../../src/analysis/post-analyzer.js';
+import {
+  PostAnalyzer,
+  type PostAnalyzerDeps,
+  mediaJobKey,
+  mediaJobKind,
+} from '../../src/analysis/post-analyzer.js';
 import type { Channel, FetchedMedia, Post, PostMedia, Prompt } from '../../src/domain/models.js';
 import { TransientError, isTransient } from '../../src/lib/errors.js';
 import { HttpError } from '../../src/lib/http.js';
@@ -23,6 +29,8 @@ function fakeClient(...responses: MediaJob[]) {
     retry: vi.fn(async () => job('queued')),
   };
 }
+
+const done = (result: unknown): MediaJob => ({ ...job('completed'), result: result as never });
 
 const failedJob = (retryable: boolean): MediaJob => ({
   ...job('failed'),
@@ -114,6 +122,24 @@ describe('MediaAnalyzer', () => {
     expect(isTransient(new HttpError(503, 'unknown'))).toBe(true);
   });
 
+  it('returns a validated article and rejects a malformed one', async () => {
+    const analyzer = (result: unknown) =>
+      new MediaAnalyzer(fakeClient(done(result)) as unknown as MediaIngestClient, options);
+    const client = fakeClient(done({ ...articleResult, segments: [{ text: 'spoken' }] }));
+    const ok = new MediaAnalyzer(client as unknown as MediaIngestClient, options);
+    await expect(ok.analyzeArticle(request)).resolves.toEqual(articleResult);
+    expect(client.submit).toHaveBeenCalledWith(expect.objectContaining({ kind: 'article' }));
+    const broken = { ...articleResult, article: { ...articleResult.article, sections: 'none' } };
+    const error = await analyzer(broken)
+      .analyzeArticle(request)
+      .catch((failure: unknown) => failure);
+    expect((error as Error).message).toMatch(
+      /job-1 returned a malformed article \(article\.sections/,
+    );
+    expect(isTransient(error)).toBe(false);
+    await expect(analyzer({ text: 'plain' }).analyzeArticle(request)).rejects.toThrow(/malformed/);
+  });
+
   it('surfaces job failures', async () => {
     const client = fakeClient(job('running'), job('failed'));
     const analyzer = new MediaAnalyzer(
@@ -124,6 +150,28 @@ describe('MediaAnalyzer', () => {
     await expect(analyzer.analyze(request)).rejects.toThrow(/boom/);
   });
 });
+
+const FRAME = 'a'.repeat(64);
+const articleResult: ArticleResult = {
+  kind: 'article',
+  article: {
+    title: 'Title',
+    dek: 'A dek.',
+    takeaways: [{ label: 'Point', text: 'It works', atMs: 5000 }],
+    sections: [
+      {
+        heading: 'Intro',
+        atMs: 0,
+        paragraphs: ['First.'],
+        figure: { frameId: FRAME, atMs: 1000, caption: 'A slide', alt: 'Slide' },
+      },
+    ],
+    audience: 'For builders.',
+    categories: ['ai', 'Unknown'],
+    language: 'en',
+  },
+  frames: [{ id: FRAME, atMs: 1000, width: 640, height: 360 }],
+};
 
 const prompt = (contentType: Prompt['contentType'], provider: string): Prompt => ({
   id: 1,
@@ -152,6 +200,8 @@ describe('PostAnalyzer', () => {
     attempts: 1,
     forceFresh: false,
     analyzedAt: null,
+    article: null,
+    frames: [],
     media: [
       {
         id: 9,
@@ -177,7 +227,12 @@ describe('PostAnalyzer', () => {
       ...(refreshMedia ? { refreshMedia } : {}),
     } as unknown as SourceProvider;
     const posts = { saveMediaResult: vi.fn(async () => {}), complete: vi.fn(async () => {}) };
-    const media = { analyze: vi.fn(async () => 'Video findings\nCategories: AI') };
+    const media = {
+      analyze: vi.fn(async () => 'Video findings\nCategories: AI'),
+      analyzeArticle: vi.fn(async () => articleResult),
+      frame: vi.fn(async (): Promise<{ data: Uint8Array } | null> => ({ data: new Uint8Array(1) })),
+    };
+    const frames = { has: vi.fn(async () => false), write: vi.fn(async () => {}) };
     const text = { analyze: vi.fn(async () => 'Post summary\nCategories: Finance') };
     const deps = {
       channels: { get: async () => ({ ...channel, ...channelOverrides }) },
@@ -193,8 +248,9 @@ describe('PostAnalyzer', () => {
       posts,
       media,
       text,
+      frames,
     } as unknown as PostAnalyzerDeps;
-    return { analyzer: new PostAnalyzer(deps), posts, media, text };
+    return { analyzer: new PostAnalyzer(deps), posts, media, text, frames };
   }
 
   it('uses media analysis as the summary when the post has no text', async () => {
@@ -211,7 +267,7 @@ describe('PostAnalyzer', () => {
     );
     expect(text.analyze).not.toHaveBeenCalled();
     expect(posts.saveMediaResult).toHaveBeenCalledWith(9, { analysis: 'Video findings' });
-    expect(posts.complete).toHaveBeenCalledWith(5, 'Video findings', ['AI']);
+    expect(posts.complete).toHaveBeenCalledWith(5, 'Video findings', ['AI'], null);
   });
 
   it('feeds media findings into the text prompt when the post has text', async () => {
@@ -341,6 +397,90 @@ describe('PostAnalyzer', () => {
     media.analyze.mockRejectedValueOnce(new Error('unsupported URL'));
     const permanent = await analyzer.analyze(basePost).catch((error: unknown) => error);
     expect(isTransient(permanent)).toBe(false);
+  });
+
+  const youtube = (provider: string) => {
+    const url = 'https://www.youtube.com/watch?v=a-b_Cd01234';
+    return {
+      prompts: [prompt('video', provider)],
+      post: {
+        ...basePost,
+        externalId: 'a-b_Cd01234',
+        url,
+        media: [{ ...basePost.media[0]!, url, source: { kind: 'youtube', uri: url } }],
+      },
+    };
+  };
+
+  it('asks for an article only for a YouTube video on an agent provider', () => {
+    const video = youtube('codex').post.media[0]!;
+    expect(mediaJobKind(video, { provider: 'codex' })).toBe('article');
+    expect(mediaJobKind(video, { provider: 'claude-code' })).toBe('article');
+    expect(mediaJobKind(video, { provider: 'google-gemini' })).toBe('understanding');
+    expect(mediaJobKind(basePost.media[0]!, { provider: 'codex' })).toBe('understanding');
+    expect(mediaJobKind({ ...video, contentType: 'audio' }, { provider: 'codex' })).toBe(
+      'understanding',
+    );
+  });
+
+  it('stores a YouTube video’s article, its frames and a plain-text summary', async () => {
+    const { prompts, post } = youtube('codex');
+    const { analyzer, posts, media, frames } = setup(prompts, { sectionId: 3 });
+    await analyzer.analyze(post);
+    expect(media.analyze).not.toHaveBeenCalled();
+    const [[sent]] = media.analyzeArticle.mock.calls as unknown as [[{ prompt: string }]];
+    expect(sent.prompt).toMatch(/^video prompt\n\nChannel section: AI news\n\nAssign/);
+    expect(sent.prompt).toContain('`article.categories` array');
+    expect(sent.prompt).not.toContain('End your answer');
+    expect(frames.write).toHaveBeenCalledWith(FRAME, expect.any(Uint8Array));
+    const summary = 'A dek.\n\n- Point: It works [0:05]\n\nIntro [0:00]\n\nFirst.\n\nFor builders.';
+    expect(posts.saveMediaResult).toHaveBeenCalledWith(9, { analysis: summary });
+    // "Unknown" is not a configured category; the stored article is the validated one.
+    expect(posts.complete).toHaveBeenCalledWith(5, summary, ['AI'], {
+      article: articleResult.article,
+      frames: [{ frameId: FRAME, atMs: 1000, width: 640, height: 360 }],
+    });
+  });
+
+  it('keeps Gemini on understanding jobs, and keys the two job kinds apart', async () => {
+    const { prompts, post } = youtube('google-gemini');
+    const { analyzer, posts, media } = setup(prompts);
+    await analyzer.analyze(post);
+    expect(media.analyzeArticle).not.toHaveBeenCalled();
+    expect(posts.complete).toHaveBeenCalledWith(5, 'Video findings', ['AI'], null);
+    const key = (kind: 'article' | 'understanding') =>
+      mediaJobKey(channel, post, post.media[0]!.source, 'codex', 'p', false, kind);
+    expect(key('article')).not.toBe(key('understanding'));
+  });
+
+  it('keeps the article and drops a figure whose frame cannot be copied', async () => {
+    const { prompts, post } = youtube('claude-code');
+    for (const failure of [
+      () => Promise.resolve(null),
+      () => Promise.reject(new HttpError(503, '503')),
+    ]) {
+      const { analyzer, posts, media } = setup(prompts);
+      media.frame.mockImplementationOnce(failure);
+      await analyzer.analyze(post);
+      const [, , , stored] = posts.complete.mock.calls[0] as unknown as [0, 0, 0, ArticleResult];
+      expect(stored.frames).toEqual([]);
+      expect(stored.article.sections[0]).not.toHaveProperty('figure');
+      expect(stored.article.sections[0]!.heading).toBe('Intro');
+    }
+  });
+
+  it('does not download a frame it already has', async () => {
+    const { prompts, post } = youtube('codex');
+    const { analyzer, media, frames, posts } = setup(prompts);
+    frames.has.mockResolvedValueOnce(true);
+    await analyzer.analyze(post);
+    expect(media.frame).not.toHaveBeenCalled();
+    expect(posts.complete).toHaveBeenCalledWith(
+      5,
+      expect.any(String),
+      ['AI'],
+      expect.objectContaining({ frames: [expect.objectContaining({ frameId: FRAME })] }),
+    );
   });
 
   it('fails when nothing can be analyzed', async () => {

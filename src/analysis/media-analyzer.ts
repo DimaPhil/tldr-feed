@@ -1,7 +1,13 @@
+import { type ArticleResult, parseArticleResult } from '../article/article.js';
 import type { MediaSource } from '../domain/models.js';
 import { TransientError, isTransient } from '../lib/errors.js';
 import { type Sleep, sleep as defaultSleep } from '../lib/sleep.js';
-import type { MediaIngestClient, MediaJob } from '../media-ingest/media-ingest-client.js';
+import type { Image } from '../lib/http.js';
+import type {
+  MediaIngestClient,
+  MediaJob,
+  MediaJobKind,
+} from '../media-ingest/media-ingest-client.js';
 
 export interface MediaAnalysisRequest {
   source: MediaSource;
@@ -21,7 +27,7 @@ export interface MediaAnalyzerOptions {
 /** Consecutive transient status-check failures tolerated while a job runs upstream. */
 const MAX_POLL_ERRORS = 5;
 
-/** Runs one Media Ingest understanding job to completion. */
+/** Runs one Media Ingest job to completion. */
 export class MediaAnalyzer {
   constructor(
     private readonly client: MediaIngestClient,
@@ -29,9 +35,31 @@ export class MediaAnalyzer {
     private readonly sleep: Sleep = defaultSleep,
   ) {}
 
+  /** An understanding job: the model's free-text answer. */
   async analyze(request: MediaAnalysisRequest): Promise<string> {
+    return resultText(await this.run('understanding', request));
+  }
+
+  /** An article job: the validated article and the frames its figures may show. */
+  async analyzeArticle(request: MediaAnalysisRequest): Promise<ArticleResult> {
+    const job = completed(await this.run('article', request));
+    try {
+      return parseArticleResult(job.result);
+    } catch (error) {
+      throw new Error(`Media Ingest job ${job.id} returned a ${(error as Error).message}`, {
+        cause: error,
+      });
+    }
+  }
+
+  /** A frame of an article result; null when Media Ingest does not have it. */
+  frame(id: string): Promise<Image | null> {
+    return this.client.frame(id);
+  }
+
+  private async run(kind: MediaJobKind, request: MediaAnalysisRequest): Promise<MediaJob> {
     const { onJob, ...submission } = request;
-    let job = await this.client.submit(submission);
+    let job = await this.client.submit({ kind, ...submission });
     await onJob?.(job.id);
     // The same idempotency key replays a previous job; give a failed one another chance.
     if (job.status === 'failed') job = await this.client.retry(job.id);
@@ -48,18 +76,23 @@ export class MediaAnalyzer {
         if (!isTransient(error) || ++errors >= MAX_POLL_ERRORS) throw error;
       }
     }
-    return resultText(job);
+    return job;
   }
 }
 
-function resultText(job: MediaJob): string {
+function completed(job: MediaJob): MediaJob & { result: NonNullable<MediaJob['result']> } {
   if (job.status === 'failed' || !job.result) {
     const message = `Media Ingest job ${job.id} failed: ${job.error?.message ?? 'no result'}`;
     // A retryable failure (source or provider briefly unavailable) is retried later with the
     // same key, which replays and retries this job; anything else fails the post.
     throw job.error?.retryable ? new TransientError(message) : new Error(message);
   }
-  const text = (job.result.translatedText ?? job.result.text).trim();
+  return job as MediaJob & { result: NonNullable<MediaJob['result']> };
+}
+
+function resultText(job: MediaJob): string {
+  const { result } = completed(job);
+  const text = (result.translatedText ?? result.text ?? '').trim();
   if (!text) throw new Error(`Media Ingest job ${job.id} returned no text`);
   return text;
 }

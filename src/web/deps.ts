@@ -1,3 +1,4 @@
+import type { FrameStore } from '../article/frame-store.js';
 import type { AnalysisQueue } from '../analysis/analysis-queue.js';
 import type { PromptService } from '../analysis/prompt-service.js';
 import type { ChannelService } from '../channels/channel-service.js';
@@ -18,6 +19,7 @@ export interface WebDeps {
   prompts: PromptsRepo;
   categories: CategoriesRepo;
   sections: SectionsRepo;
+  frames: Pick<FrameStore, 'read'>;
   settings: SettingsStore;
   sources: SourceRegistry;
   llms: LlmRegistry;

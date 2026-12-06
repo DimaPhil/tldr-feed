@@ -1,7 +1,7 @@
 # Agent notes
 
 - Stack: Node 22, TypeScript (strict, NodeNext), Hono + Hono JSX views, htmx, postgres.js. No client build step; `public/` is served as-is.
-- Layout: `src/sources` (one folder per source: provider + pure mapper), `src/llm` (text providers), `src/media-ingest` (REST client), `src/analysis` (prompt resolution, analyzers, queue), `src/channels` (add/sync/history, feed paging), `src/monitor`, `src/db` (repos, migrations runner), `src/settings` (encrypted settings), `src/web` (routes + views). `src/container.ts` is the only place wiring implementations.
+- Layout: `src/sources` (one folder per source: provider + pure mapper), `src/llm` (text providers), `src/media-ingest` (REST client), `src/analysis` (prompt resolution, analyzers, queue), `src/article` (video article schema, pure renderings, frame files), `src/channels` (add/sync/history, feed paging), `src/monitor`, `src/db` (repos, migrations runner), `src/settings` (encrypted settings), `src/web` (routes + views). `src/container.ts` is the only place wiring implementations.
 - Add a source: implement `SourceProvider`, keep API parsing in a pure mapper with unit tests, register it in `container.ts`.
 - Add a setting: `src/settings/definitions.ts`; it appears in Admin automatically.
 - Schema changes: add a new numbered file in `migrations/`; never edit applied ones.

@@ -2,6 +2,7 @@ import { type Locator, type Page, expect, test } from '@playwright/test';
 import { ChannelsRepo } from '../../src/db/channels-repo.js';
 import { createSql } from '../../src/db/client.js';
 import { PostsRepo } from '../../src/db/posts-repo.js';
+import { PromptsRepo } from '../../src/db/prompts-repo.js';
 import { youtubePosts } from '../../src/sources/youtube/youtube-mapper.js';
 
 const FAKE = 'http://127.0.0.1:4599';
@@ -297,7 +298,8 @@ test('favicons are served', async ({ page }) => {
   }
 });
 
-test('YouTube analysis renders seek links in the summary and media details', async ({ page }) => {
+/** A stored YouTube channel with one video, without touching YouTube. */
+async function youtubeFixture(name: string, videoId: string, videoProvider?: string) {
   const url =
     process.env.TEST_DATABASE_URL ?? 'postgres://postgres:test-only@127.0.0.1:54331/tldr_test';
   if (!/^\/\w*_test$/.test(new URL(url).pathname)) throw new Error('Expected test database');
@@ -306,35 +308,133 @@ test('YouTube analysis renders seek links in the summary and media details', asy
     const channels = new ChannelsRepo(sql);
     const channel = await channels.create({
       provider: 'youtube',
-      externalId: 'fixture',
-      handle: '@fixture',
-      title: 'Fixture',
-      url: 'https://www.youtube.com/@fixture',
+      externalId: name,
+      handle: `@${name}`,
+      title: name,
+      url: `https://www.youtube.com/@${name}`,
       sectionId: null,
     });
     await channels.setHistoryCursor(channel.id, null);
     const posts = youtubePosts([
       {
         snippet: { title: 'Widget demo', description: '', publishedAt: '2026-01-01' },
-        contentDetails: { videoId: 'a-b_Cd01234' },
+        contentDetails: { videoId },
       },
     ]);
     await new PostsRepo(sql).insertMany(channel.id, posts);
-    await page.route('https://i.ytimg.com/**', (route) => route.abort());
-    await page.goto(`/channels/${channel.id}`);
-    const card = page.locator('article.post').first();
-    await card.getByRole('button', { name: 'Analyze' }).click();
-    await expect(card.locator('.summary')).toBeVisible({ timeout: 15_000 });
-    await card.getByText('Media analysis', { exact: true }).click();
-    for (const selector of ['.summary', '.media-item']) {
-      const link = card.locator(selector).getByRole('link', { name: 'Play video at 02:03' });
-      await expect(link).toBeVisible();
-      await expect(link).toHaveAttribute('href', `${posts[0]!.url}&t=123s`);
-      await expect(link).toHaveCSS('text-decoration-line', 'underline');
-    }
+    if (videoProvider)
+      await new PromptsRepo(sql).upsert({
+        channelId: channel.id,
+        contentType: 'video',
+        prompt: 'Describe the video',
+        provider: videoProvider,
+        model: null,
+      });
+    return { channel, posts };
   } finally {
     await sql.end();
   }
+}
+
+test('YouTube analysis renders seek links in the summary and media details', async ({ page }) => {
+  // Gemini keeps the free-text analysis; the global Codex prompt would make an article.
+  const { channel, posts } = await youtubeFixture('fixture', 'a-b_Cd01234', 'google-gemini');
+  await page.route('https://i.ytimg.com/**', (route) => route.abort());
+  await page.goto(`/channels/${channel.id}`);
+  const card = page.locator('article.post').first();
+  await card.getByRole('button', { name: 'Analyze' }).click();
+  await expect(card.locator('.summary')).toBeVisible({ timeout: 15_000 });
+  await card.getByText('Media analysis', { exact: true }).click();
+  for (const selector of ['.summary', '.media-item']) {
+    const link = card.locator(selector).getByRole('link', { name: 'Play video at 02:03' });
+    await expect(link).toBeVisible();
+    await expect(link).toHaveAttribute('href', `${posts[0]!.url}&t=123s`);
+    await expect(link).toHaveCSS('text-decoration-line', 'underline');
+  }
+  await expect(card.locator('.brief')).toHaveCount(0);
+  const id = (await card.getAttribute('id'))!.replace('post-', '');
+  expect((await page.request.get(`/posts/${id}/article`)).status()).toBe(404);
+});
+
+test('a YouTube video analyzed by Codex becomes an article with a frame', async ({ page }) => {
+  const { channel, posts } = await youtubeFixture('articles', 'Zy_xW987654');
+  const watchUrl = posts[0]!.url;
+  await page.route('https://i.ytimg.com/**', (route) => route.abort());
+  await page.goto(`/channels/${channel.id}`);
+  const card = page.locator('article.post').first();
+  await card.getByRole('button', { name: 'Analyze' }).click();
+
+  const brief = card.locator('.brief');
+  await expect(brief.locator('.dek')).toHaveText(
+    'A walkthrough of the widget, from init() to launch.',
+    { timeout: 15_000 },
+  );
+  await expect(brief.locator('.dek code')).toHaveText('init()');
+  await expect(brief.locator('.takeaways li')).toHaveText([
+    'Setup Call init() first [2:03]',
+    'Launch It ships next week [4:05]',
+  ]);
+  await expect(brief.getByRole('link', { name: 'Play video at 2:03' })).toHaveAttribute(
+    'href',
+    `${watchUrl}&t=123s`,
+  );
+  await expect(brief.locator('.audience')).toHaveText('Worth watching if you build widgets.');
+  // Only configured categories are kept ("Gadgets" was renamed above).
+  await expect(card.locator('.tag')).toHaveText(['Devices']);
+  await expect(card.locator('.summary, .media-analysis')).toHaveCount(0);
+  // One frame was copied from Media Ingest and is served by the app itself.
+  const thumb = brief.locator('.frame-thumb img');
+  await expect(thumb).toHaveCount(1);
+  await expect(thumb).toHaveJSProperty('naturalWidth', 1);
+  const frame = await page.request.get((await thumb.getAttribute('src'))!);
+  expect(frame.headers()['content-type']).toBe('image/webp');
+  expect(frame.headers()['cache-control']).toContain('immutable');
+  expect((await page.request.get(`/frames/${'0'.repeat(64)}.webp`)).status()).toBe(404);
+
+  const request = (
+    (await (await page.request.get(`${FAKE}/control/requests`)).json()) as {
+      path: string;
+      body: { request?: { kind: string; provider: string; prompt: string } } | null;
+    }[]
+  ).findLast((r) => r.path === '/mi/v1/jobs')!.body!.request!;
+  expect(request).toMatchObject({ kind: 'article', provider: 'codex' });
+  expect(request.prompt).toMatch(/^Describe the video\n\n[\s\S]*`article\.categories` array/);
+
+  // The search index holds the plain-text rendering.
+  await page.getByLabel('Search posts').fill('"ships next week"');
+  await expect(page.locator('article.post')).toHaveCount(1);
+
+  await brief.getByRole('link', { name: 'Read article' }).click();
+  await expect(page).toHaveURL(/\/posts\/\d+\/article$/);
+  const article = page.locator('article.article');
+  await expect(article.locator('h1')).toHaveText('How the widget is built');
+  await expect(article.locator('.article-meta')).toContainText('articles');
+  await expect(article.locator('.takeaways li')).toHaveCount(2);
+  await expect(article.locator('h2')).toHaveText(['Building it [1:00]', 'A lost frame [3:20]']);
+  await expect(article.getByRole('link', { name: 'Play video at 1:00' })).toHaveAttribute(
+    'href',
+    `${watchUrl}&t=60s`,
+  );
+  // Model text is never markup; only backticks become code.
+  await expect(article.locator('section p').nth(1)).toHaveText(
+    'Then <b>everything</b> else follows.',
+  );
+  await expect(article.locator('section p code')).toHaveText('init()');
+  // The figure whose frame could not be copied was dropped; the article stayed.
+  const figure = article.locator('figure');
+  await expect(figure).toHaveCount(1);
+  await expect(figure.locator('img')).toHaveAttribute('alt', 'Diagram');
+  await expect(figure.locator('img')).toHaveAttribute('loading', 'lazy');
+  await expect(figure.locator('img')).toHaveJSProperty('naturalWidth', 1);
+  await expect(figure.locator('figcaption')).toHaveText('The build diagram [1:05]');
+  await expect(article.locator('.audience')).toHaveText('Worth watching if you build widgets.');
+  await expect(article.getByRole('link', { name: 'Watch the video' })).toHaveAttribute(
+    'href',
+    watchUrl,
+  );
+  // Readable measure on a phone: no horizontal scrolling.
+  await page.setViewportSize({ width: 375, height: 700 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
 });
 
 test('cross-site writes are rejected', async ({ page }) => {

@@ -1,3 +1,4 @@
+import type { Article, PostFrame } from '../article/article.js';
 import type { ContentType, MediaContentType } from './content-type.js';
 
 export interface Channel {
@@ -96,6 +97,10 @@ export interface Post {
   /** A finished analysis is being redone: media must not reuse Media Ingest's retained results. */
   forceFresh: boolean;
   analyzedAt: Date | null;
+  /** The analysis as a structured article (YouTube videos), beside its plain-text `summary`. */
+  article: Article | null;
+  /** Stored frames the article's figures show, in article order. */
+  frames: PostFrame[];
   media: PostMedia[];
 }
 

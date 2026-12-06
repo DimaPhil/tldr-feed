@@ -1,5 +1,6 @@
 // Deterministic stand-ins for the Telegram proxy (/tg), Media Ingest (/mi) and an
 // OpenAI-compatible LLM (/llm). `/control` lets tests add posts and inspect requests.
+import { createHash } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 
 const PORT = Number(process.env.FAKE_PORT ?? 4599);
@@ -17,7 +18,7 @@ interface Message {
 
 const messages: Message[] = [];
 const requests: { path: string; body: unknown }[] = [];
-const jobs = new Map<string, { polls: number; sourceKind: string }>();
+const jobs = new Map<string, { polls: number; sourceKind: string; kind: string }>();
 const joined = new Set<string>();
 const streams = new Set<{ chats: Set<string>; res: ServerResponse }>();
 
@@ -46,6 +47,47 @@ const AVATAR_PNG = Buffer.from(
   'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
   'base64',
 );
+
+// 1×1 WebP: the one frame of every article; its id is its content hash, as in Media Ingest.
+const FRAME_WEBP = Buffer.from('UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==', 'base64');
+const FRAME_ID = createHash('sha256').update(FRAME_WEBP).digest('hex');
+
+const articleResult = {
+  kind: 'article',
+  article: {
+    title: 'How the widget is built',
+    dek: 'A walkthrough of the widget, from `init()` to launch.',
+    takeaways: [
+      { label: 'Setup', text: 'Call `init()` first', atMs: 123_000 },
+      { label: 'Launch', text: 'It ships next week', atMs: 245_000 },
+    ],
+    sections: [
+      {
+        heading: 'Building it',
+        atMs: 60_000,
+        paragraphs: ['The widget starts with `init()`.', 'Then <b>everything</b> else follows.'],
+        figure: { frameId: FRAME_ID, atMs: 65_000, caption: 'The build diagram', alt: 'Diagram' },
+      },
+      {
+        heading: 'A lost frame',
+        atMs: 200_000,
+        paragraphs: ['Its figure cannot be downloaded.'],
+        figure: { frameId: 'f'.repeat(64), atMs: 201_000, caption: 'Gone', alt: 'Gone' },
+      },
+    ],
+    audience: 'Worth watching if you build widgets.',
+    categories: ['Devices', 'Unknown'],
+    language: 'en',
+  },
+  frames: [
+    { id: FRAME_ID, atMs: 65_000, width: 1, height: 1, contentType: 'image/webp', bytes: 34 },
+    { id: 'f'.repeat(64), atMs: 201_000, width: 1, height: 1, contentType: 'image/webp', bytes: 1 },
+  ],
+  text: 'How the widget is built',
+  segments: [{ startMs: 0, endMs: 1000, text: 'Transcript that must not be stored' }],
+  provider: 'codex',
+  model: 'fake',
+};
 
 function send(res: ServerResponse, status: number, body: unknown) {
   res.writeHead(status, { 'content-type': 'application/json' });
@@ -135,14 +177,19 @@ function mediaIngest(url: URL, req: IncomingMessage, body: unknown, res: ServerR
   if (req.headers.authorization !== 'Bearer media-token') return send(res, 401, {});
   if (req.method === 'POST' && url.pathname === '/mi/v1/jobs') {
     const { request, idempotencyKey } = body as {
-      request: { source: { kind: string } };
+      request: { kind: string; source: { kind: string } };
       idempotencyKey: string;
     };
     jobs.set(
       idempotencyKey,
-      jobs.get(idempotencyKey) ?? { polls: 0, sourceKind: request.source.kind },
+      jobs.get(idempotencyKey) ?? { polls: 0, sourceKind: request.source.kind, kind: request.kind },
     );
     return send(res, 200, { id: idempotencyKey, status: 'queued', result: null, error: null });
+  }
+  if (url.pathname.startsWith('/mi/v1/frames/')) {
+    if (url.pathname !== `/mi/v1/frames/${FRAME_ID}`) return send(res, 404, {});
+    res.writeHead(200, { 'content-type': 'image/webp' });
+    return res.end(FRAME_WEBP);
   }
   const id = decodeURIComponent(url.pathname.replace('/mi/v1/jobs/', ''));
   const job = jobs.get(id);
@@ -152,11 +199,13 @@ function mediaIngest(url: URL, req: IncomingMessage, body: unknown, res: ServerR
   send(res, 200, {
     id,
     status: done ? 'completed' : 'running',
-    result: done
-      ? {
-          text: `Video shows a widget demo.${job.sourceKind === 'youtube' ? ' [02:03]' : ''}\nCategories: Gadgets`,
-        }
-      : null,
+    result: !done
+      ? null
+      : job.kind === 'article'
+        ? articleResult
+        : {
+            text: `Video shows a widget demo.${job.sourceKind === 'youtube' ? ' [02:03]' : ''}\nCategories: Gadgets`,
+          },
     error: null,
   });
 }
