@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { type ArticleResult, type PostFrame, withFrames } from '../article/article.js';
 import { articleText } from '../article/article-text.js';
+import type { PostTranscript } from '../article/transcript.js';
 import { type FrameStore, matchesFrameId } from '../article/frame-store.js';
 import type { CategoriesRepo } from '../db/categories-repo.js';
 import type { ChannelsRepo } from '../db/channels-repo.js';
@@ -226,7 +227,11 @@ export class PostAnalyzer {
     // The stored article names the same categories as the post.
     const known = knownCategories(kept.article.categories, categories);
     const article = { ...kept.article, categories: known };
-    return { text: articleText(article), categories: known, article: { ...kept, article } };
+    return {
+      text: articleText(article),
+      categories: known,
+      article: { ...kept, article, transcript: transcriptOf(result) },
+    };
   }
 
   /**
@@ -308,4 +313,19 @@ function textInput(post: Post, media: MediaOutcome[], context: string): string {
     parts.push(`Attached media analysis:\n${findings.join('\n\n')}`);
   }
   return parts.join('\n\n');
+}
+
+/** The transcript and provenance of an article result; null when it carries no speech. */
+export function transcriptOf(result: ArticleResult): PostTranscript | null {
+  const segments = result.segments.filter((segment) => segment.text.trim());
+  if (segments.length === 0) return null;
+  const { provider = '', engine = '', model } = result.provenance.transcription ?? {};
+  return {
+    segments,
+    durationMs: Math.max(...segments.map((segment) => segment.endMs)),
+    language: result.detectedLanguage,
+    writer: result.provider,
+    writerModel: result.model,
+    engine: [provider, engine || model].filter(Boolean).join(' '),
+  };
 }

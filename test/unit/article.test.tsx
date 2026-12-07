@@ -11,6 +11,13 @@ import {
 } from '../../src/article/article.js';
 import { postMarkdown, postTitle } from '../../src/article/article-markdown.js';
 import { articleText } from '../../src/article/article-text.js';
+import {
+  formatDuration,
+  languageName,
+  transcriptChapters,
+  transcriptMarkdown,
+  transcriptParagraphs,
+} from '../../src/article/transcript.js';
 import { FrameStore } from '../../src/article/frame-store.js';
 import type { Channel, Post } from '../../src/domain/models.js';
 import { youtubePosts } from '../../src/sources/youtube/youtube-mapper.js';
@@ -46,18 +53,35 @@ const result = {
   frames: [{ id: FRAME, atMs: 61_000, width: 640, height: 360, contentType: 'image/webp' }],
   text: 'ignored',
   segments: [{ startMs: 0, endMs: 1, text: 'transcript' }],
+  detectedLanguage: 'en',
   provider: 'codex',
   model: 'm',
+  provenance: { transcription: { provider: 'local', engine: 'sherpa-onnx', model: 'parakeet' } },
 };
 
 describe('article result validation', () => {
-  it('keeps the article and frame facts, dropping the transcript and unknown fields', () => {
+  it('keeps the article, frame facts, transcript and provenance, dropping unknown fields', () => {
     const parsed = parseArticleResult({ ...result, article: { ...article, extra: 1 } });
     expect(parsed).toEqual({
       kind: 'article',
       article,
       frames: [{ id: FRAME, atMs: 61_000, width: 640, height: 360 }],
+      segments: result.segments,
+      detectedLanguage: 'en',
+      provider: 'codex',
+      model: 'm',
+      provenance: result.provenance,
     });
+  });
+
+  it('accepts a result whose transcript or provenance is missing or malformed', () => {
+    const { segments: _s, provenance: _p, detectedLanguage: _l, ...bare } = result;
+    for (const odd of [bare, { ...result, segments: [{ text: 'no times' }], provenance: 7 }])
+      expect(parseArticleResult(odd)).toMatchObject({
+        article,
+        segments: [],
+        provenance: {},
+      });
   });
 
   it.each([
@@ -167,10 +191,12 @@ const post: Post = {
   analyzedAt: null,
   article,
   frames: [frame],
+  transcript: null,
   media: [{ ...source!.media[0]!, id: 1, position: 0, jobId: 'j', analysis: 'text', error: null }],
 };
 
 const ORIGIN = 'https://feed.test:8448';
+const ORIGIN_LOCAL = 'http://localhost';
 const at = (label: string, seconds: number) => `[${label}](${post.url}&t=${seconds}s)`;
 
 describe('article Markdown', () => {
@@ -235,13 +261,31 @@ describe('article Markdown', () => {
 });
 
 describe('article views', () => {
+  const info = {
+    durationMs: 3_480_000,
+    language: 'en',
+    writer: 'claude-code',
+    writerModel: 'sonnet',
+    engine: 'local sherpa-onnx',
+  };
+  const segments = [
+    { startMs: 0, endMs: 4000, text: 'Hello <there>.' },
+    { startMs: 4000, endMs: 9000, text: 'Before the first section.' },
+    { startMs: 61_000, endMs: 70_000, text: 'Now  the how.' },
+    { startMs: 90_000, endMs: 99_000, text: 'After a pause.' },
+  ];
+  const spoken: Post = { ...post, id: 11, transcript: info };
   const stored: Record<number, Post> = {
+    11: spoken,
     7: post,
     8: { ...post, article: null },
     10: { ...post, article: null, summary: null },
   };
   const app = postsRoutes({
-    posts: { get: async (id: number) => stored[id] ?? null },
+    posts: {
+      get: async (id: number) => stored[id] ?? null,
+      transcript: async (p: Post) => (p.transcript ? { ...p.transcript, segments } : null),
+    },
     channels: { get: async () => ({ id: 3, title: 'Fixture <channel>' }) as Channel },
     frames: { read: async (id: string) => (id === FRAME ? new Uint8Array([9]) : null) },
     publicUrl: null,
@@ -272,6 +316,78 @@ describe('article views', () => {
     expect(await (await app.request('/posts/8/article.md')).text()).toContain('## Summary');
     expect((await app.request('/posts/10/article.md')).status).toBe(404);
     expect((await app.request('/posts/9/article.md')).status).toBe(404);
+  });
+
+  it('groups the transcript under the article sections and into paragraphs', () => {
+    expect(transcriptChapters(segments, article)).toEqual([
+      {
+        heading: 'Why',
+        atMs: 0,
+        paragraphs: [{ atMs: 0, text: 'Hello <there>. Before the first section.' }],
+      },
+      {
+        heading: 'How',
+        atMs: 61_000,
+        paragraphs: [
+          { atMs: 61_000, text: 'Now the how.' },
+          { atMs: 90_000, text: 'After a pause.' },
+        ],
+      },
+    ]);
+    // Speech before the first section stands without a heading; long talk is split at sentences.
+    const [intro] = transcriptChapters(segments, { sections: [article.sections[1]!] });
+    expect(intro).toMatchObject({ heading: null, atMs: 0 });
+    const long = Array.from({ length: 40 }, (_, i) => ({
+      startMs: i * 1000,
+      endMs: i * 1000 + 900,
+      text: 'A sentence of some thirty chars.',
+    }));
+    const paragraphs = transcriptParagraphs(long);
+    expect(paragraphs.length).toBeGreaterThan(1);
+    expect(paragraphs.every((p) => p.text.length < 600)).toBe(true);
+    expect(formatDuration(3_480_000)).toBe('58 min');
+    expect(formatDuration(3_900_000)).toBe('1 h 05 min');
+    expect(languageName('en')).toBe('English');
+    expect(languageName('not a tag')).toBe('not a tag');
+  });
+
+  it('serves the transcript as a page and as Markdown, only where one is stored', async () => {
+    const html = await (await app.request('/posts/11/transcript')).text();
+    expect(html).toContain('<h1>Shipping &lt;fast&gt;</h1>');
+    expect(html).toContain('aria-current="page">Transcript</a>');
+    expect(html).toContain('Hello &lt;there&gt;. Before the first section.');
+    expect(html).toContain(`href="${post.url}&amp;t=61s"`);
+    expect(html).toContain('58 min video');
+    expect(html).toContain(
+      'Spoken language: English · Article by Claude Code (sonnet) · Transcript by local sherpa-onnx',
+    );
+    const md = await app.request('/posts/11/transcript.md');
+    expect(md.headers.get('content-type')).toBe('text/markdown; charset=utf-8');
+    const text = await md.text();
+    expect(text).toBe(
+      transcriptMarkdown(
+        spoken,
+        { title: 'Fixture <channel>' },
+        { ...info, segments },
+        ORIGIN_LOCAL,
+      ),
+    );
+    expect(text).toContain('# Transcript: Shipping <fast>');
+    expect(text).toContain(`## How ${at('1:01', 61)}`);
+    expect(text).toContain(`${at('1:30', 90)} After a pause.`);
+    expect(text).toContain('(http://localhost/posts/11/article.md)');
+    expect((await app.request('/posts/7/transcript')).status).toBe(404);
+    expect((await app.request('/posts/7/transcript.md')).status).toBe(404);
+
+    // The article page and the card lead to it, and the Markdown twin links it.
+    const page = await (await app.request('/posts/11/article')).text();
+    expect(page).toContain('<a href="/posts/11/transcript">Transcript</a>');
+    expect(page).toContain(' min read');
+    expect(PostCard({ post: spoken }).toString()).toContain('href="/posts/11/transcript"');
+    expect(PostCard({ post }).toString()).not.toContain('/transcript');
+    expect(postMarkdown(spoken, { title: 'C' }, ORIGIN)).toContain(
+      `[Transcript](${ORIGIN}/posts/11/transcript.md)`,
+    );
   });
 
   it('shows the dek, takeaways, first frame and audience on the card', () => {

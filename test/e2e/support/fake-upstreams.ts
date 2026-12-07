@@ -84,9 +84,14 @@ const articleResult = {
     { id: 'f'.repeat(64), atMs: 201_000, width: 1, height: 1, contentType: 'image/webp', bytes: 1 },
   ],
   text: 'How the widget is built',
-  segments: [{ startMs: 0, endMs: 1000, text: 'Transcript that must not be stored' }],
+  segments: [
+    { startMs: 0, endMs: 5000, text: 'Welcome to the widget talk.' },
+    { startMs: 61_000, endMs: 66_000, text: 'First we call init.' },
+  ],
+  detectedLanguage: 'en',
   provider: 'codex',
   model: 'fake',
+  provenance: { transcription: { provider: 'local', engine: 'sherpa-onnx', model: 'parakeet' } },
 };
 
 function send(res: ServerResponse, status: number, body: unknown) {

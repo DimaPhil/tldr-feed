@@ -30,9 +30,13 @@ export async function apiGet(config, path, params = {}, fetchImpl = fetch) {
       'The API token was rejected; run tldr setup --url <url> --token-stdin with the current one',
     );
   const message = body?.error?.message;
-  throw new Error(
-    typeof message === 'string'
-      ? `${message} (HTTP ${response.status})`
-      : `Unexpected answer from ${config.url} (HTTP ${response.status}); is it a TLDR Feed URL?`,
+  // `status` lets a command say what a 404 means for it.
+  throw Object.assign(
+    new Error(
+      typeof message === 'string'
+        ? `${message} (HTTP ${response.status})`
+        : `Unexpected answer from ${config.url} (HTTP ${response.status}); is it a TLDR Feed URL?`,
+    ),
+    { status: response.status },
   );
 }

@@ -7,6 +7,7 @@ import {
   type PostAnalyzerDeps,
   mediaJobKey,
   mediaJobKind,
+  transcriptOf,
 } from '../../src/analysis/post-analyzer.js';
 import type { Channel, FetchedMedia, Post, PostMedia, Prompt } from '../../src/domain/models.js';
 import { TransientError, isTransient } from '../../src/lib/errors.js';
@@ -126,7 +127,7 @@ describe('MediaAnalyzer', () => {
   it('returns a validated article and rejects a malformed one', async () => {
     const analyzer = (result: unknown) =>
       new MediaAnalyzer(fakeClient(done(result)) as unknown as MediaIngestClient, options);
-    const client = fakeClient(done({ ...articleResult, segments: [{ text: 'spoken' }] }));
+    const client = fakeClient(done({ ...articleResult, text: 'ignored' }));
     const ok = new MediaAnalyzer(client as unknown as MediaIngestClient, options);
     await expect(ok.analyzeArticle(request)).resolves.toEqual(articleResult);
     expect(client.submit).toHaveBeenCalledWith(expect.objectContaining({ kind: 'article' }));
@@ -173,6 +174,23 @@ const articleResult: ArticleResult = {
     language: 'en',
   },
   frames: [{ id: FRAME, atMs: 1000, width: 640, height: 360 }],
+  segments: [
+    { startMs: 0, endMs: 2000, text: 'Hello.' },
+    { startMs: 2000, endMs: 2500, text: ' ' },
+    { startMs: 2500, endMs: 7000, text: 'It works.' },
+  ],
+  detectedLanguage: 'en',
+  provider: 'codex',
+  model: 'gpt',
+  provenance: { transcription: { provider: 'local', engine: 'sherpa-onnx', model: 'parakeet' } },
+};
+const TRANSCRIPT = {
+  segments: [articleResult.segments[0], articleResult.segments[2]],
+  durationMs: 7000,
+  language: 'en',
+  writer: 'codex',
+  writerModel: 'gpt',
+  engine: 'local sherpa-onnx',
 };
 
 const prompt = (contentType: Prompt['contentType'], provider: string): Prompt => ({
@@ -204,6 +222,7 @@ describe('PostAnalyzer', () => {
     analyzedAt: null,
     article: null,
     frames: [],
+    transcript: null,
     media: [
       {
         id: 9,
@@ -460,7 +479,9 @@ describe('PostAnalyzer', () => {
     expect(posts.complete).toHaveBeenCalledWith(5, summary, ['AI'], {
       article: { ...articleResult.article, categories: ['AI'] },
       frames: [{ frameId: FRAME, atMs: 1000, width: 640, height: 360 }],
+      transcript: TRANSCRIPT,
     });
+    expect(transcriptOf({ ...articleResult, segments: [] })).toBeNull();
   });
 
   it('keeps Gemini on understanding jobs, and keys the two job kinds apart', async () => {

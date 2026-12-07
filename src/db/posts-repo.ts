@@ -1,4 +1,5 @@
 import type { Article, PostFrame } from '../article/article.js';
+import type { PostTranscript, TranscriptSegment } from '../article/transcript.js';
 import type { MediaContentType } from '../domain/content-type.js';
 import {
   type FetchedPost,
@@ -29,6 +30,8 @@ interface MediaRow {
 export interface PostArticle {
   article: Article;
   frames: PostFrame[];
+  /** The transcript it was written from; null when the result carried no speech. */
+  transcript?: PostTranscript | null;
 }
 
 export interface PostFilter {
@@ -60,7 +63,10 @@ const postColumns = `id, channel_id, external_id, published_at, text, url, links
   categories, error, analysis_run, attempts, force_fresh, analyzed_at, article,
   (select coalesce(jsonb_agg(jsonb_build_object('frameId', f.frame_id, 'atMs', f.at_ms,
       'width', f.width, 'height', f.height) order by f.position), '[]'::jsonb)
-    from post_frames f where f.post_id = posts.id) as frames`;
+    from post_frames f where f.post_id = posts.id) as frames,
+  (select jsonb_build_object('durationMs', t.duration_ms, 'language', t.language,
+      'writer', t.writer, 'writerModel', t.writer_model, 'engine', t.engine)
+    from post_transcripts t where t.post_id = posts.id) as transcript`;
 
 /**
  * The text a known post keeps when fetched again (`mergeText` in SQL): the fuller version wins;
@@ -320,7 +326,8 @@ export class PostsRepo {
    * Stores a run's result. Applies only while the post is still running (not requeued or redone
    * meanwhile). When its content changed during the run (a sync added text or media), the result
    * is kept but the post is queued again, so the newer content is analyzed too. The article and
-   * its frame rows are replaced with the result's (none: removed); frame files are not deleted.
+   * its frame rows and transcript are replaced with the result's (none: removed); frame files are
+   * not deleted.
    */
   async complete(
     id: number,
@@ -348,7 +355,24 @@ export class PostsRepo {
         height: frame.height,
       }));
       if (frames.length > 0) await tx`insert into post_frames ${tx(frames)}`;
+      await tx`delete from post_transcripts where post_id = ${id}`;
+      const transcript = article?.transcript;
+      if (transcript)
+        await tx`
+          insert into post_transcripts
+            (post_id, segments, duration_ms, language, writer, writer_model, engine)
+          values (${id}, ${tx.json(transcript.segments as never)}, ${transcript.durationMs},
+            ${transcript.language}, ${transcript.writer}, ${transcript.writerModel},
+            ${transcript.engine})`;
     });
+  }
+
+  /** The timed transcript of a post's video; null when none is stored. */
+  async transcript(post: Pick<Post, 'id' | 'transcript'>): Promise<PostTranscript | null> {
+    if (!post.transcript) return null;
+    const [row] = await this.sql<{ segments: TranscriptSegment[] }[]>`
+      select segments from post_transcripts where post_id = ${post.id}`;
+    return row ? { ...post.transcript, segments: row.segments } : null;
   }
 
   async fail(id: number, error: string): Promise<void> {

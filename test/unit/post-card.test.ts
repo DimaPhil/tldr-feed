@@ -31,6 +31,7 @@ const post: Post = {
   analyzedAt: null,
   article: null,
   frames: [],
+  transcript: null,
   media: [video],
 };
 const render = (changes: Partial<Post>) => PostCard({ post: { ...post, ...changes } }).toString();

@@ -1,10 +1,8 @@
 import type { Article } from '../../../article/article.js';
 import type { Channel, Post } from '../../../domain/models.js';
-import { isHttpUrl } from '../../../lib/links.js';
 import { youtubeWatchUrl } from '../../../sources/youtube/timestamps.js';
 import { AtLink, FrameImage, Inline, Takeaways, articleUrl } from '../components/article.js';
-import { Icon } from '../components/icon.js';
-import { TimeAgo } from '../components/time-ago.js';
+import { ArticleFooter, ArticleHeader } from '../components/article-frame.js';
 import { Layout } from '../layout.js';
 
 interface Props {
@@ -26,14 +24,7 @@ export function ArticlePage({ post, article, channel }: Props) {
         class="article"
         lang={/^[a-z]{2,3}(-[a-z0-9]+)*$/i.test(article.language) ? article.language : undefined}
       >
-        <p class="article-meta">
-          <a href={`/channels/${channel.id}`}>{channel.title}</a>
-          <TimeAgo date={post.publishedAt} />
-          {post.categories.map((category) => (
-            <span class="tag">{category}</span>
-          ))}
-        </p>
-        <h1>{article.title}</h1>
+        <ArticleHeader post={post} channel={channel} current="article" />
         {article.dek ? (
           <p class="dek">
             <Inline text={article.dek} />
@@ -66,15 +57,7 @@ export function ArticlePage({ post, article, channel }: Props) {
             <Inline text={article.audience} />
           </p>
         ) : null}
-        <a
-          class="btn"
-          href={isHttpUrl(post.url) ? post.url : undefined}
-          target="_blank"
-          rel="noopener"
-        >
-          <Icon name="youtube" />
-          Watch the video
-        </a>
+        <ArticleFooter post={post} />
       </article>
     </Layout>
   );

@@ -1004,6 +1004,52 @@ details.menu {
   margin-top: 6px;
   color: var(--muted);
 }
+.article-tabs {
+  display: flex;
+  gap: 4px;
+  margin: 14px 0 20px;
+  border-bottom: 1px solid var(--border);
+}
+.article-tabs a {
+  padding: 6px 12px;
+  margin-bottom: -1px;
+  border-bottom: 2px solid transparent;
+  font-size: 14px;
+  color: var(--muted);
+}
+.article-tabs a:hover {
+  color: var(--text);
+}
+.article-tabs a[aria-current='page'] {
+  border-bottom-color: var(--accent);
+  color: var(--text);
+  font-weight: 500;
+}
+.article-footer {
+  margin-top: 32px;
+}
+.article-footer .actions {
+  justify-content: flex-start;
+  flex-wrap: wrap;
+}
+.article-footer .made,
+.transcript-note {
+  margin: 12px 0 0;
+  font-size: 13px;
+  color: var(--muted);
+}
+.transcript section p {
+  font-size: 15px;
+}
+.transcript .timestamp {
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.brief-links {
+  display: flex;
+  gap: 14px;
+  margin: 0;
+}
 .article .audience {
   margin: 32px 0 16px;
   padding-top: 16px;
