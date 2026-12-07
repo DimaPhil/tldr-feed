@@ -47,6 +47,7 @@ export function postMarkdown(
     post.publishedAt.toISOString().slice(0, 10),
     isHttpUrl(post.url) ? link(watchUrl ? 'Watch the video' : 'Original post', post.url) : '',
     article ? link('Article page', `${origin}/posts/${post.id}/article`) : '',
+    post.transcript ? link('Transcript', `${origin}/posts/${post.id}/transcript.md`) : '',
   ];
   const head = [
     `# ${oneLine(postTitle(post))}`,

@@ -50,6 +50,7 @@ const video: Post = {
   analyzedAt: new Date('2026-01-02T03:04:05Z'),
   article,
   frames: [{ frameId: FRAME, atMs: 61_000, width: 640, height: 360 }],
+  transcript: null,
   media: [{ ...source!.media[0]!, id: 1, position: 0, jobId: 'j', analysis: 'a', error: null }],
 };
 const note: Post = {
@@ -62,6 +63,18 @@ const note: Post = {
   article: null,
   frames: [],
   media: [],
+};
+const SEGMENTS = [{ startMs: 61_000, endMs: 65_000, text: 'Spoken words.' }];
+const spoken: Post = {
+  ...video,
+  id: 8,
+  transcript: {
+    durationMs: 65_000,
+    language: 'en',
+    writer: 'codex',
+    writerModel: 'gpt',
+    engine: 'local sherpa-onnx',
+  },
 };
 const fresh: Post = { ...note, id: 5, status: 'new', summary: null, analyzedAt: null };
 const channels = [
@@ -87,7 +100,9 @@ const app = createApp({
       calls.push(args);
       return listed.slice(0, args[0] as number);
     },
-    get: async (id: number) => [video, note, fresh].find((post) => post.id === id) ?? null,
+    get: async (id: number) => [video, note, fresh, spoken].find((post) => post.id === id) ?? null,
+    transcript: async (post: Post) =>
+      post.transcript ? { ...post.transcript, segments: SEGMENTS } : null,
   },
   channels: {
     list: async () => channels,
@@ -166,9 +181,11 @@ describe('API posts', () => {
           title: 'Shipping fast',
           brief: 'How a release was saved.',
           hasArticle: true,
+          hasTranscript: false,
           links: {
             html: `${ORIGIN}/posts/7/article`,
             markdown: `${ORIGIN}/posts/7/article.md`,
+            transcript: null,
           },
         },
         {
@@ -182,7 +199,8 @@ describe('API posts', () => {
           title: 'A note',
           brief: `Summary of the note. ${'x'.repeat(278)}…`,
           hasArticle: false,
-          links: { html: null, markdown: `${ORIGIN}/posts/6/article.md` },
+          hasTranscript: false,
+          links: { html: null, markdown: `${ORIGIN}/posts/6/article.md`, transcript: null },
         },
       ],
       nextCursor: null,
@@ -232,7 +250,35 @@ describe('API posts', () => {
       summary: null,
       article: null,
       markdown: null,
-      links: { html: null, markdown: null },
+      links: { html: null, markdown: null, transcript: null },
+    });
+  });
+
+  it('returns the transcript with how it was made, where one is stored', async () => {
+    const body = (await (await get('/posts/8/transcript')).json()) as Record<string, any>;
+    expect(body).toMatchObject({
+      id: 8,
+      title: 'Shipping fast',
+      durationMs: 65_000,
+      language: 'en',
+      writer: 'codex',
+      segments: SEGMENTS,
+    });
+    expect(body.markdown).toContain('&t=61s) Spoken words.');
+    const detail = (await (await get('/posts/8')).json()) as Record<string, any>;
+    expect(detail).toMatchObject({
+      hasTranscript: true,
+      transcript: { engine: 'local sherpa-onnx' },
+      links: { transcript: `${ORIGIN}/posts/8/transcript.md` },
+    });
+    expect(detail.transcript).not.toHaveProperty('segments');
+    const none = await get('/posts/7/transcript');
+    expect(none.status).toBe(404);
+    expect(await error(none)).toBe('not_found');
+    expect(await (await get('/posts/7')).json()).toMatchObject({
+      hasTranscript: false,
+      transcript: null,
+      links: { transcript: null },
     });
   });
 

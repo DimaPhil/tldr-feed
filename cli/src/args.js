@@ -9,6 +9,7 @@ Usage:
   tldr feed [--since 24h|7d|<ISO>] [--channel <id>] [--limit n] [--json]
   tldr search <query> [--since ...] [--channel <id>] [--limit n] [--json]
   tldr get <id> [--md|--json]        one post; Markdown by default
+  tldr transcript <id> [--md|--json] a video's full transcript with timestamps
   tldr channels [--json]
   tldr setup --url <url> --token-stdin
   tldr skill install [--force]       install the agent skill for Claude Code and others
@@ -28,6 +29,7 @@ const COMMANDS = {
   feed: { options: LIST, positionals: 0 },
   search: { options: LIST, positionals: 1, usage: 'tldr search <query>' },
   get: { options: ['md', 'json'], positionals: 1, usage: 'tldr get <id>' },
+  transcript: { options: ['md', 'json'], positionals: 1, usage: 'tldr transcript <id>' },
   channels: { options: ['json'], positionals: 0 },
   setup: { options: ['url', 'token-stdin'], positionals: 0 },
   'skill install': { options: ['force'], positionals: 0 },
@@ -102,7 +104,7 @@ export function parseCommand(argv, now) {
   if (options.since !== undefined) options.since = parseSince(options.since, now);
   if (options.limit !== undefined) options.limit = positiveInt(options.limit, '--limit', 100);
   if (options.channel !== undefined) options.channel = positiveInt(options.channel, '--channel');
-  if (command === 'get') {
+  if (command === 'get' || command === 'transcript') {
     positiveInt(args[0], 'the post id');
     if (options.md && options.json) throw new UsageError('choose one of --md and --json');
   }

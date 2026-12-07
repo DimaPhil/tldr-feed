@@ -42,6 +42,14 @@ export async function run(argv, io = {}) {
       if (options.json) out(json(post));
       else if (post.markdown) out(post.markdown.trimEnd());
       else throw new Error(`Post ${post.id} has no analysis yet (status: ${post.status})`);
+    } else if (command === 'transcript') {
+      const transcript = await get(`/posts/${args[0]}/transcript`).catch((error) => {
+        if (error.status !== 404 || !error.message.startsWith('Not found')) throw error;
+        throw new Error(`Post ${args[0]} has no transcript (only videos analysed as articles do)`, {
+          cause: error,
+        });
+      });
+      out(options.json ? json(transcript) : transcript.markdown.trimEnd());
     } else if (command === 'channels') {
       const result = await get('/channels');
       out(options.json ? json(result) : formatChannels(result.channels));

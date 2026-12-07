@@ -1,4 +1,5 @@
 import type { Article, PostFrame } from '../article/article.js';
+import type { TranscriptInfo } from '../article/transcript.js';
 import type { ContentType, MediaContentType } from './content-type.js';
 
 export interface Channel {
@@ -103,6 +104,8 @@ export interface Post {
   article: Article | null;
   /** Stored frames the article's figures show, in article order. */
   frames: PostFrame[];
+  /** The stored transcript the article was written from, without its segments. */
+  transcript: TranscriptInfo | null;
   media: PostMedia[];
 }
 

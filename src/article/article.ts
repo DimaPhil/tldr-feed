@@ -41,11 +41,36 @@ const frameSchema = z.object({
   height: z.number().int().positive(),
 });
 
-/** What is used of a completed `article` job's result; the transcript and the rest are ignored. */
+const segmentSchema = z.object({
+  startMs: atMs,
+  endMs: atMs,
+  text: z.string(),
+  speaker: z.string().optional(),
+});
+
+/**
+ * What is used of a completed `article` job's result. The article and its frames must be well
+ * formed; the transcript and the provenance are kept when they are, and never fail the result.
+ */
 const articleResultSchema = z.object({
   kind: z.literal('article'),
   article: articleSchema,
   frames: z.array(frameSchema),
+  segments: z.array(segmentSchema).catch([]),
+  detectedLanguage: z.string().nullable().catch(null),
+  provider: z.string().catch(''),
+  model: z.string().catch(''),
+  provenance: z
+    .object({
+      transcription: z
+        .object({
+          provider: z.string(),
+          engine: z.string().optional(),
+          model: z.string().nullish(),
+        })
+        .optional(),
+    })
+    .catch({}),
 });
 
 export type ArticleResult = z.infer<typeof articleResultSchema>;

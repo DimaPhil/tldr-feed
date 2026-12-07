@@ -456,8 +456,24 @@ test('a YouTube video analyzed by Codex becomes an article with a frame', async 
     'href',
     watchUrl,
   );
-  // The Markdown twin and the read API serve the same article to agents.
+  // How it was made, and the way to the full transcript.
+  await expect(article.locator('.article-meta')).toContainText('1 min read');
+  await expect(article.locator('.article-footer .made')).toContainText(
+    'Spoken language: English · Article by Codex (fake) · Transcript by local sherpa-onnx',
+  );
   const pageUrl = page.url();
+  await article.getByRole('link', { name: 'Transcript', exact: true }).click();
+  await expect(page).toHaveURL(/\/posts\/\d+\/transcript$/);
+  const transcript = page.locator('article.transcript');
+  await expect(transcript.locator('h2')).toHaveText(['Building it [1:00]']);
+  await expect(transcript.locator('section p')).toHaveText([
+    '[0:00] Welcome to the widget talk.',
+    '[1:01] First we call init.',
+  ]);
+  const spoken = await page.request.get(`${page.url()}.md`);
+  expect(await spoken.text()).toContain(`[1:01](${watchUrl}&t=61s) First we call init.`);
+
+  // The Markdown twin and the read API serve the same article to agents.
   const origin = new URL(pageUrl).origin;
   // Asked for directly: a boosted navigation swaps the body only.
   expect(await (await page.request.get(pageUrl)).text()).toContain(

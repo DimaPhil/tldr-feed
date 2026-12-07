@@ -153,6 +153,30 @@ test('get prints Markdown by default, JSON on request, and fails without an anal
   assert.deepEqual(none.err, ['tldr: Post 5 has no analysis yet (status: new)']);
 });
 
+test('transcript prints the timed transcript, and says when a post has none', async () => {
+  const transcript = { id: 412, segments: [], markdown: '# Transcript: Title\n\n[0:05] Hi\n' };
+  const md = await cli(['transcript', '412'], {
+    respond: () => [200, transcript],
+    env: configured,
+  });
+  assert.equal(md.requests[0].url, 'https://feed.test:8448/api/v1/posts/412/transcript');
+  assert.deepEqual(md.out, ['# Transcript: Title\n\n[0:05] Hi']);
+  const json = await cli(['transcript', '412', '--json'], {
+    respond: () => [200, transcript],
+    env: configured,
+  });
+  assert.deepEqual(JSON.parse(json.out[0]), transcript);
+  const none = await cli(['transcript', '9'], {
+    respond: () => [404, { error: { code: 'not_found', message: 'Not found' } }],
+    env: configured,
+  });
+  assert.equal(none.code, 1);
+  assert.deepEqual(none.err, [
+    'tldr: Post 9 has no transcript (only videos analysed as articles do)',
+  ]);
+  assert.equal((await cli(['transcript'], { env: configured })).code, 2);
+});
+
 test('failures are one line, exit non-zero and never show the token', async () => {
   const cases = [
     [() => [401, { error: { code: 'unauthorized', message: 'no' } }], /token was rejected/],
@@ -283,7 +307,7 @@ test('skill install copies the skill, links it for Claude and keeps local edits'
 
 test('help lists every command and the version matches the package', async () => {
   const help = await cli(['--help']);
-  for (const word of ['feed', 'search', 'get', 'channels', 'setup', 'skill install'])
+  for (const word of ['feed', 'search', 'get', 'transcript', 'channels', 'setup', 'skill install'])
     assert.ok(help.out[0].includes(`tldr ${word}`), word);
   const manifest = JSON.parse(await readFile(new URL('../package.json', import.meta.url), 'utf8'));
   assert.deepEqual((await cli(['--version'])).out, [manifest.version]);

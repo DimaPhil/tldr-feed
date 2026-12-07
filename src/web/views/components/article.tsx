@@ -7,6 +7,7 @@ import { TimestampLink } from './timestamp.js';
 type Figure = NonNullable<Article['sections'][number]['figure']>;
 
 export const articleUrl = (post: Pick<Post, 'id'>) => `/posts/${post.id}/article`;
+export const transcriptUrl = (post: Pick<Post, 'id'>) => `/posts/${post.id}/transcript`;
 
 /** Article text is plain except for inline `code` spans. */
 export function Inline({ text }: { text: string }) {
@@ -73,10 +74,17 @@ export function ArticleBrief({ post, article }: { post: Post; article: Article }
             <Inline text={article.audience} />
           </p>
         ) : null}
-        <a class="read-article" href={articleUrl(post)}>
-          <Icon name="text" size={14} />
-          Read article
-        </a>
+        <p class="brief-links">
+          <a class="read-article" href={articleUrl(post)}>
+            <Icon name="text" size={14} />
+            Read article
+          </a>
+          {post.transcript ? (
+            <a class="read-article" href={transcriptUrl(post)}>
+              Transcript
+            </a>
+          ) : null}
+        </p>
       </div>
       {figure ? (
         <a class="frame-thumb" href={articleUrl(post)} data-tip={figure.caption || undefined}>

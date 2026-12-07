@@ -1,10 +1,16 @@
 import { type Context, Hono } from 'hono';
 import { postMarkdown } from '../../article/article-markdown.js';
+import { transcriptMarkdown } from '../../article/transcript.js';
+import { TranscriptPage } from '../views/pages/transcript-page.js';
 import type { WebDeps } from '../deps.js';
 import { HTTPException } from 'hono/http-exception';
 import { found, intParam, renderPage, requestOrigin } from '../http-helpers.js';
 import { PostCard } from '../views/components/post-card.js';
 import { ArticlePage } from '../views/pages/article-page.js';
+
+/** An `Accept` header that asks for Markdown (and does not rule it out with `q=0`). */
+const wantsMarkdown = (c: Context) =>
+  /\btext\/markdown\b(?!\s*;\s*q=0(?:\.0*)?\s*(?:,|$))/i.test(c.req.header('accept') ?? '');
 
 export function postsRoutes(deps: WebDeps): Hono {
   const app = new Hono();
@@ -25,13 +31,34 @@ export function postsRoutes(deps: WebDeps): Hono {
   app.get('/posts/:id/article.md', markdown);
 
   app.get('/posts/:id/article', async (c) => {
-    if (/\btext\/markdown\b(?!\s*;\s*q=0(?:\.0*)?\s*(?:,|$))/i.test(c.req.header('accept') ?? ''))
-      return markdown(c);
+    if (wantsMarkdown(c)) return markdown(c);
     const post = found(await deps.posts.get(intParam(c, 'id')));
     const article = found(post.article);
     const channel = found(await deps.channels.get(post.channelId));
     c.header('Vary', 'Accept');
     return renderPage(c, <ArticlePage post={post} article={article} channel={channel} />);
+  });
+
+  const transcriptMd = async (c: Context) => {
+    const post = found(await deps.posts.get(intParam(c, 'id')));
+    const transcript = found(await deps.posts.transcript(post));
+    const channel = found(await deps.channels.get(post.channelId));
+    const text = transcriptMarkdown(post, channel, transcript, requestOrigin(c, deps.publicUrl));
+    return c.body(text, 200, { 'Content-Type': 'text/markdown; charset=utf-8', Vary: 'Accept' });
+  };
+
+  app.get('/posts/:id/transcript.md', transcriptMd);
+
+  app.get('/posts/:id/transcript', async (c) => {
+    if (wantsMarkdown(c)) return transcriptMd(c);
+    const post = found(await deps.posts.get(intParam(c, 'id')));
+    const transcript = found(await deps.posts.transcript(post));
+    const channel = found(await deps.channels.get(post.channelId));
+    c.header('Vary', 'Accept');
+    return renderPage(
+      c,
+      <TranscriptPage post={post} channel={channel} segments={transcript.segments} />,
+    );
   });
 
   /** A stored video frame; the name is its content hash, so it never changes. */

@@ -3,6 +3,7 @@ import { type Context, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import type { ContentfulStatusCode } from 'hono/utils/http-status';
 import { postMarkdown, postTitle } from '../../article/article-markdown.js';
+import { transcriptMarkdown } from '../../article/transcript.js';
 import { decodeCursor, encodeCursor } from '../../channels/post-feed.js';
 import type { PostListFilter } from '../../db/posts-repo.js';
 import type { Channel, Post, PostStatus } from '../../domain/models.js';
@@ -93,6 +94,20 @@ export function apiRoutes(deps: WebDeps): Hono {
     return c.json(postDetail(post, channel, requestOrigin(c, deps.publicUrl)));
   });
 
+  api.get('/posts/:id/transcript', async (c) => {
+    const post = found(await deps.posts.get(intParam(c, 'id')));
+    const transcript = found(await deps.posts.transcript(post));
+    const channel = found(await deps.channels.get(post.channelId));
+    const origin = requestOrigin(c, deps.publicUrl);
+    return c.json({
+      id: post.id,
+      title: postTitle(post),
+      url: post.url,
+      ...transcript,
+      markdown: transcriptMarkdown(post, channel, transcript, origin),
+    });
+  });
+
   api.get('/channels', async (c) => {
     const [channels, sections] = await Promise.all([deps.channels.list(), deps.sections.list()]);
     const names = new Map(sections.map((section) => [section.id, section.name]));
@@ -158,9 +173,11 @@ export function postItem(post: Post, channel: Channel | undefined, origin: strin
     title: postTitle(post),
     brief: brief.length > MAX_BRIEF ? `${brief.slice(0, MAX_BRIEF - 1)}…` : brief,
     hasArticle: post.article !== null,
+    hasTranscript: post.transcript !== null,
     links: {
       html: post.article ? page : null,
       markdown: post.article || post.summary ? `${page}.md` : null,
+      transcript: post.transcript ? `${origin}/posts/${post.id}/transcript.md` : null,
     },
   };
 }
@@ -171,6 +188,8 @@ export function postDetail(post: Post, channel: Channel, origin: string) {
   return {
     ...postItem(post, channel, origin),
     summary: post.summary,
+    /** How the article was made; the segments are at `/posts/:id/transcript`. */
+    transcript: post.transcript,
     article: post.article && {
       ...post.article,
       sections: post.article.sections.map(({ figure, ...section }) =>

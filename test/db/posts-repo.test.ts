@@ -395,6 +395,47 @@ describe('PostsRepo articles', () => {
     expect(await posts.get(id)).toMatchObject({ summary: 'plain', article: null, frames: [] });
   });
 
+  it('stores the transcript beside the article, replaces it and removes it without one', async () => {
+    const id = await running();
+    const transcript = {
+      segments: [
+        { startMs: 0, endMs: 1500, text: 'Hello.' },
+        { startMs: 1500, endMs: 4000, text: 'World.', speaker: 'A' },
+      ],
+      durationMs: 4000,
+      language: 'en',
+      writer: 'codex',
+      writerModel: 'gpt',
+      engine: 'local sherpa-onnx',
+    };
+    const { segments, ...info } = transcript;
+    await posts.complete(id, 's', [], { article: article('First'), frames: [], transcript });
+    const read = (await posts.get(id))!;
+    // Lists carry how it was made, never the segments.
+    expect(read.transcript).toEqual(info);
+    expect((await posts.page(read.channelId, 10, null))[0]?.transcript).toEqual(info);
+    expect(await posts.transcript(read)).toEqual(transcript);
+
+    const again = async () => {
+      await posts.enqueue(id);
+      await posts.claimNext();
+    };
+    await again();
+    await posts.complete(id, 's', [], {
+      article: article('Second'),
+      frames: [],
+      transcript: { ...transcript, language: null, segments: [segments[0]!] },
+    });
+    const second = (await posts.get(id))!;
+    expect(second.transcript).toMatchObject({ language: null });
+    expect((await posts.transcript(second))?.segments).toEqual([segments[0]]);
+    await again();
+    await posts.complete(id, 's', [], { article: article('Third'), frames: [] });
+    const third = (await posts.get(id))!;
+    expect(third.transcript).toBeNull();
+    expect(await posts.transcript(third)).toBeNull();
+  });
+
   it('leaves a post that is no longer running untouched', async () => {
     const id = await running();
     const first = { article: article('First', 'a'.repeat(64)), frames: [frame('a', 1)] };
