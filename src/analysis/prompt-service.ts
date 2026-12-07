@@ -2,7 +2,7 @@ import type { PromptsRepo } from '../db/prompts-repo.js';
 import { type ContentType, isContentType } from '../domain/content-type.js';
 import { UserError } from '../lib/errors.js';
 import type { LlmRegistry } from '../llm/llm-registry.js';
-import { isMediaProvider } from '../media-ingest/media-providers.js';
+import { ALL_MEDIA_PROVIDERS, isMediaProvider } from '../media-ingest/media-providers.js';
 
 export interface PromptForm {
   provider: string;
@@ -29,7 +29,7 @@ export class PromptService {
     if (type === 'text') {
       this.llms.get(form.provider);
       if (!form.model.trim()) throw new UserError('Choose a model');
-    } else if (!isMediaProvider(form.provider)) {
+    } else if (form.provider !== ALL_MEDIA_PROVIDERS && !isMediaProvider(form.provider)) {
       throw new UserError(`"${form.provider}" is not a Media Ingest provider`);
     }
     await this.repo.upsert({

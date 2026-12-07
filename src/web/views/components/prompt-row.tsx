@@ -1,6 +1,6 @@
 import type { ContentType } from '../../../domain/content-type.js';
 import type { Prompt } from '../../../domain/models.js';
-import { MEDIA_PROVIDERS } from '../../../media-ingest/media-providers.js';
+import { ALL_MEDIA_PROVIDERS, MEDIA_PROVIDERS } from '../../../media-ingest/media-providers.js';
 import { Icon } from './icon.js';
 
 export interface ProviderOption {
@@ -38,7 +38,10 @@ export function PromptRow(props: PromptRowProps) {
   const url = `${baseUrl}/${contentType}`;
   const shown = prompt ?? inherited ?? null;
   const isText = contentType === 'text';
-  const providers = isText ? props.llmProviders : MEDIA_PROVIDERS;
+  const providers = isText
+    ? props.llmProviders
+    : [{ id: ALL_MEDIA_PROVIDERS, label: 'All providers' }, ...MEDIA_PROVIDERS];
+  const selected = isText ? shown?.provider : (prompt?.provider ?? ALL_MEDIA_PROVIDERS);
   const listId = `models-${baseUrl.replace(/\W+/g, '-')}-${contentType}`;
   return (
     <details class="prompt-row" open={open}>
@@ -55,6 +58,11 @@ export function PromptRow(props: PromptRowProps) {
             name="provider"
             required
             aria-label="Provider"
+            data-tip={
+              isText
+                ? undefined
+                : 'All providers uses the global provider for this media type, or Codex if none is selected. Runs once.'
+            }
             {...(isText
               ? {
                   'hx-get': '/llm/models',
@@ -67,7 +75,7 @@ export function PromptRow(props: PromptRowProps) {
               : {})}
           >
             {providers.map((provider) => (
-              <option value={provider.id} selected={provider.id === shown?.provider}>
+              <option value={provider.id} selected={provider.id === selected}>
                 {provider.label}
               </option>
             ))}

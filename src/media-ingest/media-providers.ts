@@ -8,3 +8,5 @@ export const MEDIA_PROVIDERS = [
 export function isMediaProvider(id: string): boolean {
   return MEDIA_PROVIDERS.some((provider) => provider.id === id);
 }
+
+export const ALL_MEDIA_PROVIDERS = 'all';

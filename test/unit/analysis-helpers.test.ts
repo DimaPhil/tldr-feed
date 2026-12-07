@@ -49,6 +49,23 @@ const prompt = (contentType: Prompt['contentType'], channelId: number | null): P
 });
 
 describe('effectivePrompts', () => {
+  it.each([
+    [undefined, 'all', 'codex'],
+    ['all', undefined, 'codex'],
+    ['all', 'all', 'codex'],
+    ['claude-code', 'all', 'claude-code'],
+    ['all', 'google-gemini', 'google-gemini'],
+  ])('resolves global %s and channel %s to one %s job', (global, channel, expected) => {
+    const result = effectivePrompts(
+      global ? [{ ...prompt('video', null), provider: global }] : [],
+      channel ? [{ ...prompt('video', 7), provider: channel }] : [],
+      ['video'],
+    );
+    expect([...result.values()]).toEqual([
+      { ...prompt('video', channel ? 7 : null), provider: expected },
+    ]);
+  });
+
   it('lets channel prompts override global ones and drops unsupported types', () => {
     const result = effectivePrompts(
       [prompt('text', null), prompt('video', null), prompt('image', null)],

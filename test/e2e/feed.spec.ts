@@ -132,7 +132,9 @@ test('channel prompts override global ones', async ({ page }) => {
   const dialog = page.locator('#prompts-dialog');
   const video = dialog.locator('details.prompt-row', { hasText: 'Video' });
   await expect(video).toContainText('Global');
-  await savePrompt(dialog, 'Video', { provider: 'google-gemini', prompt: 'Channel video prompt' });
+  await expect(video.getByLabel('Provider')).toHaveValue('all');
+  await savePrompt(dialog, 'Video', { provider: 'all', prompt: 'Channel video prompt' });
+  await expect(video.locator('.prompt-state')).toContainText('All providers');
   await expect(dialog.locator('details.prompt-row', { hasText: 'Video' })).toContainText(
     'Override',
   );
