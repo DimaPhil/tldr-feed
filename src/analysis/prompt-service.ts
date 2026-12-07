@@ -2,9 +2,10 @@ import type { PromptsRepo } from '../db/prompts-repo.js';
 import { type ContentType, isContentType } from '../domain/content-type.js';
 import { UserError } from '../lib/errors.js';
 import type { LlmRegistry } from '../llm/llm-registry.js';
-import { ALL_MEDIA_PROVIDERS, isMediaProvider } from '../media-ingest/media-providers.js';
+import { NO_PROMPT_PROVIDER } from '../media-ingest/media-providers.js';
 
 export interface PromptForm {
+  /** Text prompts only; media prompts run on the channel's or the global media provider. */
   provider: string;
   model: string;
   prompt: string;
@@ -29,14 +30,12 @@ export class PromptService {
     if (type === 'text') {
       this.llms.get(form.provider);
       if (!form.model.trim()) throw new UserError('Choose a model');
-    } else if (form.provider !== ALL_MEDIA_PROVIDERS && !isMediaProvider(form.provider)) {
-      throw new UserError(`"${form.provider}" is not a Media Ingest provider`);
     }
     await this.repo.upsert({
       channelId,
       contentType: type,
       prompt,
-      provider: form.provider,
+      provider: type === 'text' ? form.provider : NO_PROMPT_PROVIDER,
       model: type === 'text' ? form.model.trim() : null,
     });
   }

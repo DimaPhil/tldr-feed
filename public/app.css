@@ -1240,6 +1240,12 @@ details.menu {
   flex: 0 0 170px;
   font-size: 13px;
 }
+.media-provider {
+  margin-bottom: 12px;
+}
+.setting select {
+  flex: 1;
+}
 .setting-label .dot {
   margin: 0 8px 0 0;
 }

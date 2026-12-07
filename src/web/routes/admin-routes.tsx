@@ -56,7 +56,10 @@ export function adminRoutes(deps: WebDeps): Hono {
     const key = settingKey(c);
     const { value = '' } = await formFields(c);
     if (!value) throw new UserError('Value is empty');
-    const isUrl = !settingDefinition(key)?.secret;
+    const { secret, options } = settingDefinition(key)!;
+    const isUrl = !secret && !options;
+    if (options && !options.some((option) => option.id === value))
+      throw new UserError(`"${value}" is not one of the choices`);
     if (isUrl && !/^https?:\/\/\S+$/.test(value)) throw new UserError('Enter an http(s) URL');
     await deps.settings.set(key, isUrl ? value.replace(/\/+$/, '') : value);
     deps.llms.forgetModels();

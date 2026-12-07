@@ -1,10 +1,12 @@
 import { type Context, Hono } from 'hono';
 import type { Channel } from '../../domain/models.js';
-import { errorMessage } from '../../lib/errors.js';
+import { UserError, errorMessage } from '../../lib/errors.js';
 import type { WebDeps } from '../deps.js';
 import { formFields, found, intParam, renderPage, toast } from '../http-helpers.js';
 import { llmOptions } from '../llm-options.js';
 import { findToggle } from '../../sources/channel-options.js';
+import { isMediaProvider, resolveMediaProvider } from '../../media-ingest/media-providers.js';
+import { MediaProviderRow } from '../views/components/media-provider-row.js';
 import { ChannelOptionsMenu } from '../views/components/channel-options-menu.js';
 import { ChannelPreview, PreviewError } from '../views/components/channel-preview.js';
 import { CheckStatus } from '../views/components/check-status.js';
@@ -15,6 +17,9 @@ import { ChannelsPage } from '../views/pages/channels-page.js';
 
 export function channelsRoutes(deps: WebDeps): Hono {
   const app = new Hono();
+
+  const globalMediaProvider = async () =>
+    resolveMediaProvider(null, await deps.settings.get('media_provider'));
 
   app.get('/', async (c) => {
     const [channels, sections] = await Promise.all([
@@ -53,14 +58,16 @@ export function channelsRoutes(deps: WebDeps): Hono {
 
   app.get('/channels/:id', async (c) => {
     const channel = found(await deps.channels.get(intParam(c, 'id')));
-    const [page, categories, sections, prompts, globalPrompts, llmProviders] = await Promise.all([
-      deps.feed.page(channel, null),
-      deps.categories.list(),
-      deps.sections.list(),
-      deps.prompts.list(channel.id),
-      deps.prompts.list(null),
-      llmOptions(deps.llms),
-    ]);
+    const [page, categories, sections, prompts, globalPrompts, llmProviders, mediaProvider] =
+      await Promise.all([
+        deps.feed.page(channel, null),
+        deps.categories.list(),
+        deps.sections.list(),
+        deps.prompts.list(channel.id),
+        deps.prompts.list(null),
+        llmOptions(deps.llms),
+        globalMediaProvider(),
+      ]);
     return renderPage(
       c,
       <ChannelPage
@@ -72,6 +79,7 @@ export function channelsRoutes(deps: WebDeps): Hono {
         prompts={prompts}
         globalPrompts={globalPrompts}
         llmProviders={llmProviders}
+        mediaProvider={mediaProvider}
       />,
     );
   });
@@ -109,6 +117,19 @@ export function channelsRoutes(deps: WebDeps): Hono {
     // Takes effect from the next sync; posts already stored stay as they are.
     const channel = found(await deps.channels.setOption(id, toggle.key, enabled === 'true'));
     return c.html(<ChannelOptionsMenu channel={channel} toggles={toggles} />);
+  });
+
+  app.post('/channels/:id/media-provider', async (c) => {
+    const { provider = '' } = await formFields(c);
+    if (provider && !isMediaProvider(provider))
+      throw new UserError(`"${provider}" is not a Media Ingest provider`);
+    // Applies to analyses started from now on; finished ones stay as they are.
+    const channel = found(
+      await deps.channels.setMediaProvider(intParam(c, 'id'), provider || null),
+    );
+    return c.html(
+      <MediaProviderRow channel={channel} globalProvider={await globalMediaProvider()} />,
+    );
   });
 
   /** Syncs now and re-renders the (filtered) feed and the status dot, also when the sync fails. */

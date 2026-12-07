@@ -1,14 +1,26 @@
+import { MEDIA_PROVIDERS } from '../media-ingest/media-providers.js';
+
 export interface SettingDefinition {
   key: string;
   label: string;
   group: string;
   secret: boolean;
   hint?: string;
+  /** A choice between these values instead of free input. */
+  options?: readonly { id: string; label: string }[];
 }
 
 export const SETTINGS = [
   { key: 'media_ingest_url', label: 'URL', group: 'Media Ingest', secret: false },
   { key: 'media_ingest_token', label: 'Owner token', group: 'Media Ingest', secret: true },
+  {
+    key: 'media_provider',
+    label: 'Provider',
+    group: 'Media Ingest',
+    secret: false,
+    hint: 'Analyzes media and writes video articles (Gemini writes a plain summary); a channel can choose its own',
+    options: MEDIA_PROVIDERS,
+  },
   { key: 'telegram_proxy_url', label: 'URL', group: 'Telegram proxy', secret: false },
   {
     key: 'telegram_proxy_token',

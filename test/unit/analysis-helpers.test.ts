@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { categoryInstruction, splitCategories } from '../../src/analysis/categories.js';
 import { effectivePrompts } from '../../src/analysis/prompt-resolver.js';
+import { resolveMediaProvider } from '../../src/media-ingest/media-providers.js';
 import { decodeCursor, encodeCursor } from '../../src/channels/post-feed.js';
 import type { Prompt } from '../../src/domain/models.js';
 import { SecretBox } from '../../src/settings/secret-box.js';
@@ -48,22 +49,28 @@ const prompt = (contentType: Prompt['contentType'], channelId: number | null): P
   model: null,
 });
 
-describe('effectivePrompts', () => {
+describe('resolveMediaProvider', () => {
   it.each([
-    [undefined, 'all', 'codex'],
-    ['all', undefined, 'codex'],
-    ['all', 'all', 'codex'],
-    ['claude-code', 'all', 'claude-code'],
-    ['all', 'google-gemini', 'google-gemini'],
-  ])('resolves global %s and channel %s to one %s job', (global, channel, expected) => {
+    [null, null, 'codex'],
+    [null, 'claude-code', 'claude-code'],
+    ['google-gemini', 'claude-code', 'google-gemini'],
+    ['retired', 'claude-code', 'claude-code'],
+    [null, 'retired', 'codex'],
+  ])('resolves channel %s and global %s to %s', (channel, global, expected) => {
+    expect(resolveMediaProvider(channel, global)).toBe(expected);
+  });
+});
+
+describe('effectivePrompts', () => {
+  it('runs media prompts on the media provider and leaves the text prompt alone', () => {
     const result = effectivePrompts(
-      global ? [{ ...prompt('video', null), provider: global }] : [],
-      channel ? [{ ...prompt('video', 7), provider: channel }] : [],
-      ['video'],
+      [prompt('text', null), { ...prompt('video', null), provider: 'google-gemini' }],
+      [{ ...prompt('video', 7), provider: 'all' }],
+      ['text', 'video'],
+      'claude-code',
     );
-    expect([...result.values()]).toEqual([
-      { ...prompt('video', channel ? 7 : null), provider: expected },
-    ]);
+    expect(result.get('video')).toEqual({ ...prompt('video', 7), provider: 'claude-code' });
+    expect(result.get('text')).toEqual(prompt('text', null));
   });
 
   it('lets channel prompts override global ones and drops unsupported types', () => {
@@ -71,6 +78,7 @@ describe('effectivePrompts', () => {
       [prompt('text', null), prompt('video', null), prompt('image', null)],
       [prompt('video', 7)],
       ['video', 'image'],
+      'codex',
     );
     expect([...result.keys()].toSorted()).toEqual(['image', 'video']);
     expect(result.get('video')?.prompt).toBe('video-7');
