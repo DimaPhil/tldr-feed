@@ -4,6 +4,7 @@ import type { SourceProvider } from '../../../sources/source-provider.js';
 import { ChannelAvatar } from '../components/channel-avatar.js';
 import { CheckStatus } from '../components/check-status.js';
 import { ChannelOptionsMenu } from '../components/channel-options-menu.js';
+import { MediaProviderRow } from '../components/media-provider-row.js';
 import { FollowToggle } from '../components/follow-toggle.js';
 import { Icon } from '../components/icon.js';
 import { PostList } from '../components/post-list.js';
@@ -20,6 +21,8 @@ interface Props {
   prompts: Prompt[];
   globalPrompts: Prompt[];
   llmProviders: ProviderOption[];
+  /** The global media provider this channel follows unless it chooses its own. */
+  mediaProvider: string;
 }
 
 export function ChannelPage(props: Props) {
@@ -103,7 +106,8 @@ export function ChannelPage(props: Props) {
   );
 }
 
-function PromptsDialog({ channel, source, prompts, globalPrompts, llmProviders }: Props) {
+function PromptsDialog(props: Props) {
+  const { channel, source, prompts, globalPrompts, llmProviders } = props;
   return (
     <dialog id="prompts-dialog" class="dialog wide">
       <header>
@@ -114,6 +118,9 @@ function PromptsDialog({ channel, source, prompts, globalPrompts, llmProviders }
           <Icon name="x" />
         </button>
       </header>
+      {source.contentTypes.some((type) => type !== 'text') ? (
+        <MediaProviderRow channel={channel} globalProvider={props.mediaProvider} />
+      ) : null}
       {source.contentTypes.map((type) => (
         <PromptRow
           baseUrl={`/channels/${channel.id}/prompts`}

@@ -2,7 +2,6 @@ import { type Locator, type Page, expect, test } from '@playwright/test';
 import { ChannelsRepo } from '../../src/db/channels-repo.js';
 import { createSql } from '../../src/db/client.js';
 import { PostsRepo } from '../../src/db/posts-repo.js';
-import { PromptsRepo } from '../../src/db/prompts-repo.js';
 import { youtubePosts } from '../../src/sources/youtube/youtube-mapper.js';
 
 const FAKE = 'http://127.0.0.1:4599';
@@ -19,11 +18,11 @@ async function saveSetting(page: Page, id: string, value: string) {
 async function savePrompt(
   scope: Locator,
   type: string,
-  values: { provider: string; model?: string; prompt: string },
+  values: { provider?: string; model?: string; prompt: string },
 ) {
   const row = scope.locator('details.prompt-row', { hasText: type });
   await row.locator('summary').click();
-  await row.locator('select[name=provider]').selectOption(values.provider);
+  if (values.provider) await row.locator('select[name=provider]').selectOption(values.provider);
   if (values.model) await row.locator('input[name=model]').fill(values.model);
   await row.locator('textarea[name=prompt]').fill(values.prompt);
   await row.getByRole('button', { name: 'Save' }).click();
@@ -62,11 +61,13 @@ test('admin configures integrations, categories and global prompts', async ({ pa
     model: 'fake-model',
     prompt: 'Summarize the post',
   });
-  await savePrompt(prompts, 'Video', { provider: 'codex', prompt: 'Describe the video' });
+  await savePrompt(prompts, 'Video', { prompt: 'Describe the video' });
   await expect(prompts.locator('details.prompt-row', { hasText: 'Text' })).toContainText(
     'fake-model',
   );
-  await expect(prompts.locator('details.prompt-row', { hasText: 'Video' })).toContainText('Codex');
+  const video = prompts.locator('details.prompt-row', { hasText: 'Video' });
+  await expect(video.locator('.prompt-state')).toHaveText('Set');
+  await expect(video.locator('select')).toHaveCount(0);
 
   // Secrets are never rendered back.
   await page.reload();
@@ -125,16 +126,26 @@ test('analyzing a post combines media and text analysis', async ({ page }) => {
   expect(await mediaPrompts(page)).toContain('Describe the video');
 });
 
-test('channel prompts override global ones', async ({ page }) => {
+test('channel prompts and the media provider override global ones', async ({ page }) => {
+  // The global provider is a setting; a channel follows it until it chooses its own.
+  await page.goto('/admin');
+  const setting = page.locator('form.setting', { has: page.locator('#media_provider') });
+  await expect(setting.locator('select')).toHaveValue('codex');
+  await setting.locator('select').selectOption('google-gemini');
+  await setting.locator('button[type=submit]').click();
+  await expect(setting.getByRole('button', { name: 'Clear Provider' })).toBeVisible();
+
   await page.goto('/');
   await page.getByRole('link', { name: /Demo Channel/ }).click();
   await page.getByRole('button', { name: 'Prompts' }).click();
   const dialog = page.locator('#prompts-dialog');
+  const provider = dialog.locator('#media-provider select');
+  await expect(provider.locator('option:checked')).toHaveText('Global (Gemini)');
+  await provider.selectOption('claude-code');
+  await expect(dialog.locator('#media-provider option:checked')).toHaveText('Claude Code');
   const video = dialog.locator('details.prompt-row', { hasText: 'Video' });
   await expect(video).toContainText('Global');
-  await expect(video.getByLabel('Provider')).toHaveValue('all');
-  await savePrompt(dialog, 'Video', { provider: 'all', prompt: 'Channel video prompt' });
-  await expect(video.locator('.prompt-state')).toContainText('All providers');
+  await savePrompt(dialog, 'Video', { prompt: 'Channel video prompt' });
   await expect(dialog.locator('details.prompt-row', { hasText: 'Video' })).toContainText(
     'Override',
   );
@@ -144,6 +155,17 @@ test('channel prompts override global ones', async ({ page }) => {
   await post.getByRole('button', { name: 'Analyze' }).click();
   await expect(post.locator('.summary')).toBeVisible({ timeout: 15_000 });
   expect(await mediaPrompts(page)).toContain('Channel video prompt');
+  const requests: { path: string; body: { request?: { provider: string; prompt: string } } }[] =
+    await (await page.request.get(`${FAKE}/control/requests`)).json();
+  expect(
+    requests.find((r) => r.body?.request?.prompt.includes('Channel video prompt'))?.body.request
+      ?.provider,
+  ).toBe('claude-code');
+
+  // Back to the default for the tests that follow.
+  await page.goto('/admin');
+  await setting.getByRole('button', { name: 'Clear Provider' }).click();
+  await expect(setting.locator('select')).toHaveValue('codex');
 });
 
 test('auto-follow analyzes new posts automatically', async ({ page }) => {
@@ -324,14 +346,7 @@ async function youtubeFixture(name: string, videoId: string, videoProvider?: str
       },
     ]);
     await new PostsRepo(sql).insertMany(channel.id, posts);
-    if (videoProvider)
-      await new PromptsRepo(sql).upsert({
-        channelId: channel.id,
-        contentType: 'video',
-        prompt: 'Describe the video',
-        provider: videoProvider,
-        model: null,
-      });
+    if (videoProvider) await channels.setMediaProvider(channel.id, videoProvider);
     return { channel, posts };
   } finally {
     await sql.end();
@@ -339,7 +354,7 @@ async function youtubeFixture(name: string, videoId: string, videoProvider?: str
 }
 
 test('YouTube analysis renders seek links in the summary and media details', async ({ page }) => {
-  // Gemini keeps the free-text analysis; the global Codex prompt would make an article.
+  // Gemini keeps the free-text analysis; the default provider, Codex, would make an article.
   const { channel, posts } = await youtubeFixture('fixture', 'a-b_Cd01234', 'google-gemini');
   await page.route('https://i.ytimg.com/**', (route) => route.abort());
   await page.goto(`/channels/${channel.id}`);

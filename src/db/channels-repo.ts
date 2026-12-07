@@ -129,6 +129,14 @@ export class ChannelsRepo {
     return row ?? null;
   }
 
+  /** Null follows the global media provider. */
+  async setMediaProvider(id: number, provider: string | null): Promise<Channel | null> {
+    const [row] = await this.sql<Channel[]>`
+      update channels set media_provider = ${provider} where id = ${id} returning *`;
+    this.replaceFollowed(id, row ?? null);
+    return row ?? null;
+  }
+
   listWithoutAvatar(): Promise<Channel[]> {
     return this.sql<Channel[]>`select * from channels where avatar_updated_at is null order by id`;
   }

@@ -21,6 +21,8 @@ export interface Channel {
   avatarUpdatedAt: Date | null;
   /** Source-specific settings as stored (loose JSON); typed through the source's toggles. */
   options: Record<string, unknown>;
+  /** Media Ingest provider for this channel's media; null follows the global setting. */
+  mediaProvider: string | null;
   createdAt: Date;
 }
 

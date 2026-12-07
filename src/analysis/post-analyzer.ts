@@ -29,6 +29,8 @@ import {
   splitCategories,
 } from './categories.js';
 import type { MediaAnalysisRequest, MediaAnalyzer } from './media-analyzer.js';
+import { resolveMediaProvider } from '../media-ingest/media-providers.js';
+import type { SettingsReader } from '../settings/settings-store.js';
 import { effectivePrompts } from './prompt-resolver.js';
 import type { TextAnalyzer } from './text-analyzer.js';
 
@@ -42,6 +44,7 @@ export interface PostAnalyzerDeps {
   media: MediaAnalyzer;
   text: TextAnalyzer;
   frames: FrameStore;
+  settings: Pick<SettingsReader, 'get'>;
 }
 
 interface Plan {
@@ -122,13 +125,19 @@ export class PostAnalyzer {
     const channel = await this.deps.channels.get(post.channelId);
     if (!channel) throw new Error(`Channel ${post.channelId} not found`);
     const provider = this.deps.sources.get(channel.provider);
-    const [globalPrompts, channelPrompts, categories, section] = await Promise.all([
+    const [globalPrompts, channelPrompts, categories, section, globalProvider] = await Promise.all([
       this.deps.prompts.list(null),
       this.deps.prompts.list(channel.id),
       this.deps.categories.list(),
       channel.sectionId ? this.deps.sections.get(channel.sectionId) : null,
+      this.deps.settings.get('media_provider'),
     ]);
-    const prompts = effectivePrompts(globalPrompts, channelPrompts, provider.contentTypes);
+    const prompts = effectivePrompts(
+      globalPrompts,
+      channelPrompts,
+      provider.contentTypes,
+      resolveMediaProvider(channel.mediaProvider, globalProvider),
+    );
     const context = section ? `Channel section: ${section.name}` : '';
     return { channel, prompts, categories, context };
   }

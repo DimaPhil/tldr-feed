@@ -19,15 +19,25 @@ export function SettingRow({ setting }: { setting: SettingView }) {
         <span class={`dot${stored || defaultValue ? ' on' : ''}`} data-tip={state}></span>
         {definition.label}
       </label>
-      <input
-        id={definition.key}
-        name="value"
-        type={definition.secret ? 'password' : 'url'}
-        autocomplete="off"
-        required
-        placeholder={definition.secret ? (stored ? '••••••••' : 'Not set') : (defaultValue ?? '')}
-        value={definition.secret ? '' : stored ? (value ?? '') : ''}
-      />
+      {definition.options ? (
+        <select id={definition.key} name="value" required>
+          {definition.options.map((option) => (
+            <option value={option.id} selected={option.id === value}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+      ) : (
+        <input
+          id={definition.key}
+          name="value"
+          type={definition.secret ? 'password' : 'url'}
+          autocomplete="off"
+          required
+          placeholder={definition.secret ? (stored ? '••••••••' : 'Not set') : (defaultValue ?? '')}
+          value={definition.secret ? '' : stored ? (value ?? '') : ''}
+        />
+      )}
       <button
         type="submit"
         class="icon-btn accent"

@@ -19,6 +19,7 @@ import { GeminiProvider } from './llm/gemini-provider.js';
 import { LlmRegistry } from './llm/llm-registry.js';
 import { OpenAiCompatibleProvider } from './llm/openai-compatible-provider.js';
 import { MediaIngestClient } from './media-ingest/media-ingest-client.js';
+import { DEFAULT_MEDIA_PROVIDER } from './media-ingest/media-providers.js';
 import { ChannelMonitor } from './monitor/channel-monitor.js';
 import type { SecretBox } from './settings/secret-box.js';
 import { SettingsStore } from './settings/settings-store.js';
@@ -41,6 +42,7 @@ export function createContainer(sql: Sql, box: SecretBox, config: Config): Conta
     media_ingest_url: config.MEDIA_INGEST_URL,
     telegram_proxy_url: config.TELEGRAM_PROXY_URL,
     openai_base_url: 'https://api.openai.com/v1',
+    media_provider: DEFAULT_MEDIA_PROVIDER,
   });
 
   const dbRefreshMs = config.MONITOR_DB_REFRESH_SECONDS * 1000;
@@ -87,6 +89,7 @@ export function createContainer(sql: Sql, box: SecretBox, config: Config): Conta
     }),
     text: new TextAnalyzer(llms),
     frames,
+    settings,
   });
   const queue = new AnalysisQueue(posts, analyzer, {
     concurrency: config.ANALYSIS_CONCURRENCY,

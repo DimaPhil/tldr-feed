@@ -222,6 +222,7 @@ describe('PostAnalyzer', () => {
     prompts: Prompt[],
     channelOverrides: Partial<Channel> = {},
     refreshMedia?: () => Promise<FetchedMedia[]>,
+    globalProvider: string | null = null,
   ) {
     const source = {
       id: channelOverrides.provider ?? channel.provider,
@@ -251,6 +252,7 @@ describe('PostAnalyzer', () => {
       media,
       text,
       frames,
+      settings: { get: async () => globalProvider },
     } as unknown as PostAnalyzerDeps;
     return { analyzer: new PostAnalyzer(deps), posts, media, text, frames };
   }
@@ -270,6 +272,22 @@ describe('PostAnalyzer', () => {
     expect(text.analyze).not.toHaveBeenCalled();
     expect(posts.saveMediaResult).toHaveBeenCalledWith(9, { analysis: 'Video findings' });
     expect(posts.complete).toHaveBeenCalledWith(5, 'Video findings', ['AI'], null);
+  });
+
+  it.each([
+    [null, null, 'codex'],
+    [null, 'claude-code', 'claude-code'],
+    ['google-gemini', 'claude-code', 'google-gemini'],
+  ])('runs media on channel provider %s over global %s: %s', async (own, global, expected) => {
+    // The provider stored with a media prompt is not a choice.
+    const { analyzer, media } = setup(
+      [prompt('video', 'all')],
+      { mediaProvider: own },
+      undefined,
+      global,
+    );
+    await analyzer.analyze(basePost);
+    expect(media.analyze).toHaveBeenCalledWith(expect.objectContaining({ provider: expected }));
   });
 
   it('feeds media findings into the text prompt when the post has text', async () => {
@@ -404,7 +422,8 @@ describe('PostAnalyzer', () => {
   const youtube = (provider: string) => {
     const url = 'https://www.youtube.com/watch?v=a-b_Cd01234';
     return {
-      prompts: [prompt('video', provider)],
+      prompts: [prompt('video', 'all')],
+      own: { mediaProvider: provider },
       post: {
         ...basePost,
         externalId: 'a-b_Cd01234',
@@ -426,8 +445,8 @@ describe('PostAnalyzer', () => {
   });
 
   it('stores a YouTube video’s article, its frames and a plain-text summary', async () => {
-    const { prompts, post } = youtube('codex');
-    const { analyzer, posts, media, frames } = setup(prompts, { sectionId: 3 });
+    const { prompts, post, own } = youtube('codex');
+    const { analyzer, posts, media, frames } = setup(prompts, { ...own, sectionId: 3 });
     await analyzer.analyze(post);
     expect(media.analyze).not.toHaveBeenCalled();
     const [[sent]] = media.analyzeArticle.mock.calls as unknown as [[{ prompt: string }]];
@@ -445,8 +464,8 @@ describe('PostAnalyzer', () => {
   });
 
   it('keeps Gemini on understanding jobs, and keys the two job kinds apart', async () => {
-    const { prompts, post } = youtube('google-gemini');
-    const { analyzer, posts, media } = setup(prompts);
+    const { prompts, post, own } = youtube('google-gemini');
+    const { analyzer, posts, media } = setup(prompts, own);
     await analyzer.analyze(post);
     expect(media.analyzeArticle).not.toHaveBeenCalled();
     expect(posts.complete).toHaveBeenCalledWith(5, 'Video findings', ['AI'], null);
@@ -456,14 +475,14 @@ describe('PostAnalyzer', () => {
   });
 
   it('keeps the article and drops a figure whose frame cannot be copied', async () => {
-    const { prompts, post } = youtube('claude-code');
+    const { prompts, post, own } = youtube('claude-code');
     for (const failure of [
       () => Promise.resolve(null),
       () => Promise.reject(new HttpError(403, '403')),
       // Not the image the id names.
       () => Promise.resolve({ data: new Uint8Array(2) }),
     ]) {
-      const { analyzer, posts, media } = setup(prompts);
+      const { analyzer, posts, media } = setup(prompts, own);
       media.frame.mockImplementationOnce(failure);
       await analyzer.analyze(post);
       const [, , , stored] = posts.complete.mock.calls[0] as unknown as [0, 0, 0, ArticleResult];
@@ -474,8 +493,8 @@ describe('PostAnalyzer', () => {
   });
 
   it('fails for a retry, storing nothing, when a frame copy fails for a passing reason', async () => {
-    const { prompts, post } = youtube('claude-code');
-    const { analyzer, posts, media } = setup(prompts);
+    const { prompts, post, own } = youtube('claude-code');
+    const { analyzer, posts, media } = setup(prompts, own);
     media.frame.mockRejectedValueOnce(new HttpError(503, '503'));
     const failure = await analyzer.analyze(post).catch((error: unknown) => error);
     expect(isTransient(failure)).toBe(true);
@@ -483,8 +502,8 @@ describe('PostAnalyzer', () => {
   });
 
   it('does not download a frame it already has', async () => {
-    const { prompts, post } = youtube('codex');
-    const { analyzer, media, frames, posts } = setup(prompts);
+    const { prompts, post, own } = youtube('codex');
+    const { analyzer, media, frames, posts } = setup(prompts, own);
     frames.has.mockResolvedValueOnce(true);
     await analyzer.analyze(post);
     expect(media.frame).not.toHaveBeenCalled();

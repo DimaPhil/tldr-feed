@@ -1,6 +1,5 @@
 import type { ContentType } from '../../../domain/content-type.js';
 import type { Prompt } from '../../../domain/models.js';
-import { ALL_MEDIA_PROVIDERS, MEDIA_PROVIDERS } from '../../../media-ingest/media-providers.js';
 import { Icon } from './icon.js';
 
 export interface ProviderOption {
@@ -28,9 +27,9 @@ export const CONTENT_LABELS: Record<ContentType, string> = {
 
 const TYPE_TIPS: Record<ContentType, string> = {
   text: 'Runs here with the selected LLM; receives the post text plus media findings',
-  image: 'Sent to Media Ingest',
-  video: 'Sent to Media Ingest',
-  audio: 'Sent to Media Ingest',
+  image: 'Sent to Media Ingest, to the media provider',
+  video: 'Sent to Media Ingest, to the media provider',
+  audio: 'Sent to Media Ingest, to the media provider',
 };
 
 export function PromptRow(props: PromptRowProps) {
@@ -38,10 +37,7 @@ export function PromptRow(props: PromptRowProps) {
   const url = `${baseUrl}/${contentType}`;
   const shown = prompt ?? inherited ?? null;
   const isText = contentType === 'text';
-  const providers = isText
-    ? props.llmProviders
-    : [{ id: ALL_MEDIA_PROVIDERS, label: 'All providers' }, ...MEDIA_PROVIDERS];
-  const selected = isText ? shown?.provider : (prompt?.provider ?? ALL_MEDIA_PROVIDERS);
+  const providers = props.llmProviders;
   const listId = `models-${baseUrl.replace(/\W+/g, '-')}-${contentType}`;
   return (
     <details class="prompt-row" open={open}>
@@ -50,51 +46,39 @@ export function PromptRow(props: PromptRowProps) {
           <Icon name={contentType} />
           {CONTENT_LABELS[contentType]}
         </span>
-        <PromptState prompt={prompt} inherited={inherited} providers={providers} />
+        <PromptState prompt={prompt} inherited={inherited} providers={isText ? providers : null} />
       </summary>
       <form hx-post={url} hx-target="closest details" hx-swap="outerHTML">
-        <div class="prompt-fields">
-          <select
-            name="provider"
-            required
-            aria-label="Provider"
-            data-tip={
-              isText
-                ? undefined
-                : 'All providers uses the global provider for this media type, or Codex if none is selected. Runs once.'
-            }
-            {...(isText
-              ? {
-                  'hx-get': '/llm/models',
-                  // Only when the row is (or gets) opened, not for every collapsed row on the page.
-                  'hx-trigger':
-                    "load[this.closest('details').open], toggle[this.closest('details').open] from:closest details, change",
-                  'hx-target': `#${listId}`,
-                  'hx-swap': 'innerHTML',
-                }
-              : {})}
-          >
-            {providers.map((provider) => (
-              <option value={provider.id} selected={provider.id === selected}>
-                {provider.label}
-              </option>
-            ))}
-          </select>
-          {isText ? (
-            <>
-              <input
-                name="model"
-                list={listId}
-                required
-                placeholder="Model"
-                aria-label="Model"
-                value={shown?.model ?? ''}
-                autocomplete="off"
-              />
-              <datalist id={listId}></datalist>
-            </>
-          ) : null}
-        </div>
+        {isText ? (
+          <div class="prompt-fields">
+            <select
+              name="provider"
+              required
+              aria-label="Provider"
+              hx-get="/llm/models"
+              // Only when the row is (or gets) opened, not for every collapsed row on the page.
+              hx-trigger="load[this.closest('details').open], toggle[this.closest('details').open] from:closest details, change"
+              hx-target={`#${listId}`}
+              hx-swap="innerHTML"
+            >
+              {providers.map((provider) => (
+                <option value={provider.id} selected={provider.id === shown?.provider}>
+                  {provider.label}
+                </option>
+              ))}
+            </select>
+            <input
+              name="model"
+              list={listId}
+              required
+              placeholder="Model"
+              aria-label="Model"
+              value={shown?.model ?? ''}
+              autocomplete="off"
+            />
+            <datalist id={listId}></datalist>
+          </div>
+        ) : null}
         <textarea name="prompt" rows={4} required placeholder="Instructions…" aria-label="Prompt">
           {shown?.prompt ?? ''}
         </textarea>
@@ -128,12 +112,17 @@ function PromptState({
 }: {
   prompt: Prompt | null;
   inherited: Prompt | null | undefined;
-  providers: readonly ProviderOption[];
+  /** Null for media prompts, which do not choose a provider. */
+  providers: readonly ProviderOption[] | null;
 }) {
   const describe = (p: Prompt) =>
-    [providers.find((provider) => provider.id === p.provider)?.label ?? p.provider, p.model]
-      .filter(Boolean)
-      .join(' · ');
+    providers
+      ? [providers.find((provider) => provider.id === p.provider)?.label ?? p.provider, p.model]
+          .filter(Boolean)
+          .join(' · ')
+      : inherited === undefined
+        ? 'Set'
+        : '';
   if (prompt)
     return (
       <span class="prompt-state">
