@@ -25,7 +25,7 @@ TLDR_API_TOKEN. The token is set in the app: Admin → Integrations → Agent AP
 
 const LIST = ['since', 'channel', 'limit', 'cursor', 'json'];
 /** Options each command takes, and how many positional arguments. */
-const COMMANDS = {
+export const COMMANDS = {
   feed: { options: LIST, positionals: 0 },
   search: { options: LIST, positionals: 1, usage: 'tldr search <query>' },
   get: { options: ['md', 'json'], positionals: 1, usage: 'tldr get <id>' },

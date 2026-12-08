@@ -3,7 +3,7 @@ import { mkdtemp, readFile, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { HELP } from '../src/args.js';
+import { COMMANDS as DECLARED, HELP } from '../src/args.js';
 import { run } from '../src/cli.js';
 
 const read = (path) => readFile(new URL(path, import.meta.url), 'utf8');
@@ -12,8 +12,7 @@ const section = (markdown, heading) =>
 /** `/posts/{id}` as a matcher for request paths. */
 const pattern = (endpoint) => new RegExp(`^/api/v1${endpoint.replace(/\{\w+\}/g, '[^/]+')}$`);
 
-/** Commands as `tldr --help` lists them. */
-const COMMANDS = [...HELP.matchAll(/^ {2}tldr ([a-z]+(?: install)?)\b/gm)].map((m) => m[1]);
+const COMMANDS = Object.keys(DECLARED);
 const OFFLINE = ['skill install'];
 /** One invocation of each command that reads the API. */
 const SAMPLES = {
@@ -29,6 +28,9 @@ test('the skill and README "Agent access" cover every command, and every endpoin
   const skill = await read('../skill/SKILL.md');
   const readme = section(await read('../../README.md'), 'Agent access');
   for (const command of COMMANDS) {
+    assert.ok(HELP.includes(`tldr ${command}`), `HELP in cli/src/args.js lacks tldr ${command}`);
+    for (const option of DECLARED[command].options)
+      assert.ok(HELP.includes(`--${option}`), `HELP in cli/src/args.js lacks --${option}`);
     if (!OFFLINE.includes(command))
       assert.ok(skill.includes(`tldr ${command}`), `SKILL.md lacks tldr ${command}`);
     assert.ok(readme.includes(`tldr ${command}`), `README "Agent access" lacks tldr ${command}`);
@@ -72,10 +74,26 @@ test('the skill and README "Agent access" cover every command, and every endpoin
 
 test('the CLI stays dependency-free: it installs from a checkout with npm install -g ./cli', async () => {
   const manifest = JSON.parse(await read('../package.json'));
-  assert.equal(manifest.dependencies, undefined);
-  for (const file of await readdir(new URL('../src', import.meta.url))) {
-    const imports = [...(await read(`../src/${file}`)).matchAll(/^import .* from '([^']+)'/gm)];
-    for (const [, specifier] of imports)
-      assert.match(specifier, /^(node:|\.\/)/, `${file} imports ${specifier}`);
+  for (const field of ['dependencies', 'optionalDependencies', 'peerDependencies'])
+    assert.deepEqual(Object.keys(manifest[field] ?? {}), [], `cli/package.json has ${field}`);
+  const files = (
+    await Promise.all(
+      ['src', 'bin'].map(async (dir) =>
+        (await readdir(new URL(`../${dir}`, import.meta.url), { recursive: true })).map(
+          (name) => `${dir}/${name}`,
+        ),
+      ),
+    )
+  ).flat();
+  for (const file of files.filter((name) => name.endsWith('.js'))) {
+    const specifiers = (await read(`../${file}`)).matchAll(
+      /\b(?:from|import)\s*\(?\s*['"]([^'"]+)['"]/g,
+    );
+    for (const [, specifier] of specifiers)
+      assert.match(
+        specifier,
+        /^(node:|\.\.?\/)/,
+        `${file} imports ${specifier}: cli/ ships without node_modules`,
+      );
   }
 });

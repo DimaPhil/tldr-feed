@@ -11,6 +11,7 @@ const files = (dir: string): string[] =>
     .filter((name) => /\.tsx?$/.test(name))
     .map((name) => `${dir}/${name}`);
 const source = (file: string) => readFileSync(new URL(file, root), 'utf8');
+const code = (file: string) => source(file).replace(/\/\*[\s\S]*?\*\/|\/\/.*$/gm, '');
 
 describe('architecture', () => {
   it('only the composition root constructs services, repos and providers', () => {
@@ -18,12 +19,12 @@ describe('architecture', () => {
       .filter((file) => !['src/container.ts', 'src/main.ts'].includes(file))
       .flatMap((file) =>
         [
-          ...source(file).matchAll(
+          ...code(file).matchAll(
             /\bnew (\w+(?:Repo|Provider|Store|Client|Registry|Service|Queue|Monitor|Analyzer|Feed))\(/g,
           ),
         ].map((match) => `${file}: new ${match[1]}`),
       );
-    expect(offenders).toEqual([]);
+    expect(offenders, 'construct these in src/container.ts and pass them in').toEqual([]);
   });
 
   it('every source folder is registered and parses through a tested, I/O-free mapper', () => {
@@ -45,8 +46,8 @@ describe('architecture', () => {
     const tests = files('test/unit').map(source).join('\n');
     for (const folder of folders) {
       const mapper = `src/sources/${folder}/${folder}-mapper.ts`;
-      expect(source(mapper), mapper).not.toMatch(
-        /\bfetch\(|from '\.\.\/\.\.\/(db|settings|lib\/http)\//,
+      expect(code(mapper), `${mapper} must stay I/O-free: fetch in the provider`).not.toMatch(
+        /\bfetch\(|from '(\.\.\/\.\.\/(db|settings)\/|\.\.\/\.\.\/lib\/(http|sse)\.js|node:(fs|http|https|net)\b)/,
       );
       expect(tests, `no unit test imports ${mapper}`).toContain(
         `sources/${folder}/${folder}-mapper.js'`,

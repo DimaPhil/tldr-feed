@@ -6,10 +6,16 @@ import { execFileSync } from 'node:child_process';
 const git = (...args) =>
   execFileSync('git', args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim();
 let base;
-try {
-  base = git('merge-base', 'HEAD', 'origin/main');
-} catch {
-  console.log('check-migrations: no origin/main here; skipped');
+for (const ref of ['origin/main', 'main']) {
+  try {
+    base = git('merge-base', 'HEAD', ref);
+    break;
+  } catch {
+    // try the next ref
+  }
+}
+if (!base) {
+  console.log('check-migrations: no origin/main or main here; skipped');
   process.exit(0);
 }
 const changed = git('diff', '--name-only', '--diff-filter=DMRT', base, '--', 'migrations/');
