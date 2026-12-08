@@ -10,8 +10,9 @@ const SAFE_METHODS = new Set(['GET', 'HEAD', 'OPTIONS']);
 export function csrfGuard(): MiddlewareHandler {
   return async (c, next) => {
     if (SAFE_METHODS.has(c.req.method)) return next();
-    const crossSite = c.req.header('sec-fetch-site') === 'cross-site';
-    if (crossSite || c.req.header('hx-request') !== 'true') return c.text('Forbidden', 403);
+    if (c.req.header('sec-fetch-site') === 'cross-site') return c.text('Forbidden', 403);
+    if (c.req.header('hx-request') !== 'true')
+      return c.text('Forbidden: writes need the HX-Request: true header, which htmx sends', 403);
     return next();
   };
 }
