@@ -8,14 +8,15 @@
     "start": "node dist/main.js",
     "dev": "tsx watch --env-file-if-exists=.env.local src/main.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
-    "lint": "oxlint --deny-warnings src test cli",
+    "lint": "oxlint --deny-warnings src test cli scripts",
     "format": "oxfmt --write .",
     "format:check": "oxfmt --check .",
     "test": "vitest run && pnpm test:cli",
     "test:cli": "node --test \"cli/test/*.test.js\"",
     "test:e2e": "playwright test",
-    "check": "pnpm typecheck && pnpm lint && pnpm format:check && pnpm test",
-    "test:db": "vitest run --config vitest.db.config.ts"
+    "check": "pnpm check:migrations && pnpm typecheck && pnpm lint && pnpm format:check && pnpm test",
+    "test:db": "vitest run --config vitest.db.config.ts",
+    "check:migrations": "node scripts/check-migrations.mjs"
   },
   "dependencies": {
     "@hono/node-server": "^1.19.18",
