@@ -23,6 +23,23 @@ jobs:
       - run: pnpm check
       - run: pnpm build
 
+  # The migration runner records applied names only, so an edited, renamed or deleted migration
+  # silently diverges databases that already ran it from fresh ones.
+  migrations:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Applied migrations are unchanged
+        run: |
+          changed=$(git diff --name-only --diff-filter=DMRT "origin/$GITHUB_BASE_REF...HEAD" -- migrations/)
+          if [ -n "$changed" ]; then
+            echo "::error::Migrations already on $GITHUB_BASE_REF changed: $(echo $changed). Add a new numbered migration instead."
+            exit 1
+          fi
+
   # Database and browser tests only for pull requests and manual runs, to keep pushes cheap.
   e2e:
     if: github.event_name != 'push'
