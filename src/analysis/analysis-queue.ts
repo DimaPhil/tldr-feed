@@ -1,10 +1,20 @@
 import type { PostsRepo } from '../db/posts-repo.js';
 import type { Post } from '../domain/models.js';
+import { type Clock, systemClock } from '../lib/clock.js';
 import { errorMessage, isTransient } from '../lib/errors.js';
+import { logEvent } from '../lib/log.js';
 import { type Sleep, sleep as defaultSleep } from '../lib/sleep.js';
 
 export interface Analyzer {
   analyze(post: Post): Promise<void>;
+}
+
+export interface QueueStats {
+  active: number;
+  completed: number;
+  retried: number;
+  failed: number;
+  recovered: number;
 }
 
 export interface QueueOptions {
@@ -20,6 +30,7 @@ export interface QueueOptions {
   /** Wait before retrying after a database error. */
   errorRetryMs?: number;
   sleep?: Sleep;
+  clock?: Clock;
 }
 
 const STOP_WAIT_MS = 5000;
@@ -45,10 +56,15 @@ export class AnalysisQueue {
   private timerAt = Infinity;
   /** Posts this process is analyzing; their leases are renewed, not waited on. */
   private readonly active = new Set<number>();
+  private completedCount = 0;
+  private retriedCount = 0;
+  private failedCount = 0;
+  private recoveredCount = 0;
   private readonly leaseMs: number;
   private readonly idleMs: number;
   private readonly errorRetryMs: number;
   private readonly sleep: Sleep;
+  private readonly clock: Clock;
 
   constructor(
     private readonly posts: PostsRepo,
@@ -59,6 +75,18 @@ export class AnalysisQueue {
     this.idleMs = options.idleMs ?? 30 * 60_000;
     this.errorRetryMs = Math.min(options.errorRetryMs ?? 30_000, this.idleMs);
     this.sleep = options.sleep ?? defaultSleep;
+    this.clock = options.clock ?? systemClock;
+  }
+
+  /** In-memory operational counters (zero DB queries; safe for frequent `/healthz` probes). */
+  stats(): QueueStats {
+    return {
+      active: this.active.size,
+      completed: this.completedCount,
+      retried: this.retriedCount,
+      failed: this.failedCount,
+      recovered: this.recoveredCount,
+    };
   }
 
   start(): void {
@@ -99,44 +127,63 @@ export class AnalysisQueue {
   /** Processes one queued post; returns false when the queue is empty. */
   async runOnce(): Promise<boolean> {
     const recovered = await this.posts.requeueStale(this.leaseMs, [...this.active], MAX_ATTEMPTS);
-    if (recovered > 0) console.info(`analysis: recovered ${recovered} stale post(s)`);
-    const id = await this.posts.claimNext();
-    if (id === null) return false;
+    if (recovered > 0) {
+      this.recoveredCount += recovered;
+      logEvent('info', 'analysis.recovered', { count: recovered });
+    }
+    const claim = await this.posts.claimNext();
+    if (claim === null) return false;
+    const { id, claimToken } = claim;
     // Before any other await: another worker's lease check must already see it as ours.
     this.active.add(id);
-    const heartbeat = setInterval(
+    const heartbeat = this.clock.setInterval(
       () =>
-        void this.posts
-          .heartbeat(id)
-          .catch((error: unknown) =>
-            console.warn(`analysis: post ${id} heartbeat failed: ${errorMessage(error)}`),
-          ),
+        void this.posts.heartbeat(id, claimToken).catch((error: unknown) =>
+          logEvent('warn', 'analysis.heartbeat_failed', {
+            postId: id,
+            error: errorMessage(error),
+          }),
+        ),
       this.leaseMs / 3,
     );
     try {
       const post = await this.posts.get(id);
-      if (post) await this.analyze(post);
+      if (post && post.claimToken === claimToken) await this.analyze(post, claimToken);
     } finally {
-      clearInterval(heartbeat);
+      this.clock.clearInterval(heartbeat);
       this.active.delete(id);
     }
     return true;
   }
 
-  private async analyze(post: Post): Promise<void> {
+  private async analyze(post: Post, claimToken: number): Promise<void> {
+    const started = this.clock.now();
     try {
       await this.analyzer.analyze(post);
+      this.completedCount++;
     } catch (error) {
       const message = errorMessage(error);
       const delay = isTransient(error) ? RETRY_DELAYS_MS[post.attempts - 1] : undefined;
       if (delay === undefined) {
-        console.warn(`analysis: post ${post.id} failed: ${message}`);
-        await this.posts.fail(post.id, message);
+        this.failedCount++;
+        logEvent('warn', 'analysis.failed', {
+          postId: post.id,
+          attempts: post.attempts,
+          durationMs: this.clock.now() - started,
+          error: message,
+        });
+        await this.posts.fail(post.id, message, claimToken);
         return;
       }
-      console.warn(`analysis: post ${post.id} retries in ${delay / 1000} s: ${message}`);
+      this.retriedCount++;
+      logEvent('warn', 'analysis.retry_scheduled', {
+        postId: post.id,
+        attempts: post.attempts,
+        delaySec: delay / 1000,
+        error: message,
+      });
       // Held back in the database; idle workers schedule their next look for when it is due.
-      await this.posts.retryLater(post.id, message, delay);
+      await this.posts.retryLater(post.id, message, delay, claimToken);
     }
   }
 
@@ -178,11 +225,11 @@ export class AnalysisQueue {
     }
     return new Promise((resolve) => {
       this.waiters.push(resolve);
-      const at = Date.now() + ms;
+      const at = this.clock.now() + ms;
       if (this.timer && this.timerAt <= at) return;
       this.clearTimer();
       this.timerAt = at;
-      this.timer = setTimeout(() => {
+      this.timer = this.clock.setTimeout(() => {
         this.timer = null;
         this.wake();
       }, ms);
@@ -190,7 +237,7 @@ export class AnalysisQueue {
   }
 
   private clearTimer(): void {
-    if (this.timer) clearTimeout(this.timer);
+    if (this.timer) this.clock.clearTimeout(this.timer);
     this.timer = null;
     this.timerAt = Infinity;
   }

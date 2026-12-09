@@ -9,6 +9,7 @@ const MINUTE = 60_000;
 function fakePosts() {
   const queued: number[] = [];
   const attempts = new Map<number, number>();
+  const tokens = new Map<number, number>();
   return {
     queued,
     attempts,
@@ -20,10 +21,16 @@ function fakePosts() {
     ),
     claimNext: vi.fn(async () => {
       const id = queued.shift();
-      if (id !== undefined) attempts.set(id, (attempts.get(id) ?? 0) + 1);
-      return id ?? null;
+      if (id === undefined) return null;
+      attempts.set(id, (attempts.get(id) ?? 0) + 1);
+      const claimToken = (tokens.get(id) ?? 0) + 1;
+      tokens.set(id, claimToken);
+      return { id, claimToken };
     }),
-    get: vi.fn(async (id: number) => ({ id, attempts: attempts.get(id) ?? 1 }) as Post),
+    get: vi.fn(
+      async (id: number) =>
+        ({ id, attempts: attempts.get(id) ?? 1, claimToken: tokens.get(id) ?? 1 }) as Post,
+    ),
     heartbeat: vi.fn(async () => {}),
     fail: vi.fn(async () => {}),
     retryLater: vi.fn(async () => {}),
@@ -161,7 +168,7 @@ describe('AnalysisQueue', () => {
       { concurrency: 1 },
     );
     await expect(queue.runOnce()).resolves.toBe(true);
-    expect(posts.fail).toHaveBeenCalledWith(3, 'nope');
+    expect(posts.fail).toHaveBeenCalledWith(3, 'nope', 1);
   });
 
   it('holds transient failures back for a retry until the attempts run out', async () => {
@@ -176,14 +183,23 @@ describe('AnalysisQueue', () => {
       },
       { concurrency: 1 },
     );
-    for (const delay of RETRY_DELAYS_MS) {
+    for (const [index, delay] of RETRY_DELAYS_MS.entries()) {
       posts.queued.push(4);
       await queue.runOnce();
-      expect(posts.retryLater).toHaveBeenLastCalledWith(4, '503 Service Unavailable', delay);
+      expect(posts.retryLater).toHaveBeenLastCalledWith(
+        4,
+        '503 Service Unavailable',
+        delay,
+        index + 1,
+      );
     }
     posts.queued.push(4);
     await queue.runOnce();
-    expect(posts.fail).toHaveBeenCalledWith(4, '503 Service Unavailable');
+    expect(posts.fail).toHaveBeenCalledWith(
+      4,
+      '503 Service Unavailable',
+      RETRY_DELAYS_MS.length + 1,
+    );
     expect(posts.retryLater).toHaveBeenCalledTimes(RETRY_DELAYS_MS.length);
   });
 

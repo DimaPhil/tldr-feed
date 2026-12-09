@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { Article } from '../../src/article/article.js';
+import { type Article, parseFrameId } from '../../src/article/article.js';
 import { postMarkdown } from '../../src/article/article-markdown.js';
 import { encodeCursor } from '../../src/channels/post-feed.js';
 import type { Channel, Post } from '../../src/domain/models.js';
@@ -7,7 +7,8 @@ import { youtubePosts } from '../../src/sources/youtube/youtube-mapper.js';
 import { createApp } from '../../src/web/app.js';
 import type { WebDeps } from '../../src/web/deps.js';
 
-const FRAME = 'ab'.repeat(32);
+const FRAME = parseFrameId('ab'.repeat(32));
+const LOST_FRAME = parseFrameId('cd'.repeat(32));
 const article: Article = {
   title: 'Shipping fast',
   dek: 'How a release was saved.',
@@ -23,7 +24,7 @@ const article: Article = {
       heading: 'Lost',
       atMs: 90_000,
       paragraphs: [],
-      figure: { frameId: 'cd'.repeat(32), atMs: 90_000, caption: '', alt: '' },
+      figure: { frameId: LOST_FRAME, atMs: 90_000, caption: '', alt: '' },
     },
   ],
   audience: '',
@@ -45,6 +46,7 @@ const video: Post = {
   categories: ['AI'],
   error: null,
   analysisRun: 1,
+  claimToken: 1,
   attempts: 1,
   forceFresh: false,
   analyzedAt: new Date('2026-01-02T03:04:05Z'),

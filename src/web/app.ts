@@ -1,8 +1,10 @@
+import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { type Context, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
-import { UserError } from '../lib/errors.js';
+import { UserError, errorMessage } from '../lib/errors.js';
+import { logEvent } from '../lib/log.js';
 import { HTMX_FILE, PUBLIC_DIR, cacheControl } from './assets.js';
 import { csrfGuard } from './csrf-guard.js';
 import type { WebDeps } from './deps.js';
@@ -20,10 +22,25 @@ function onFound(_path: string, c: Context): void {
 export function createApp(deps: WebDeps): Hono {
   const app = new Hono();
 
+  // Lightweight request correlation ID for tracing logs & API responses (zero DB queries).
+  app.use(async (c, next) => {
+    const incoming = c.req.header('x-request-id');
+    const requestId = incoming && /^[\w-]{1,64}$/.test(incoming) ? incoming : randomUUID();
+    c.header('X-Request-Id', requestId);
+    await next();
+  });
+
   // Before the CSRF guard: the API is read-only and answers every method itself, in JSON.
   app.route('/api/v1', apiRoutes(deps));
   app.use(csrfGuard());
-  app.get('/healthz', (c) => c.json({ ok: true }));
+  // Health check MUST stay DB-free so Neon can scale to zero between Docker health probes.
+  app.get('/healthz', (c) =>
+    c.json({
+      ok: true,
+      ...(deps.queue?.stats ? { queue: deps.queue.stats() } : {}),
+      ...(deps.monitor?.stats ? { monitor: deps.monitor.stats() } : {}),
+    }),
+  );
   // Browsers and feed readers probe the root path regardless of <link rel="icon">.
   app.get(
     '/favicon.ico',
@@ -55,7 +72,12 @@ export function createApp(deps: WebDeps): Hono {
     if (error instanceof HTTPException) return error.getResponse();
     if (error instanceof UserError) return c.text(error.message, 422);
     if ((error as { code?: string }).code === '23505') return c.text('Already exists', 409);
-    console.error(error);
+    logEvent('error', 'http.error', {
+      requestId: c.res.headers.get('X-Request-Id') ?? undefined,
+      method: c.req.method,
+      path: c.req.path,
+      error: errorMessage(error),
+    });
     return c.text(error.message || 'Unexpected error', 500);
   });
 

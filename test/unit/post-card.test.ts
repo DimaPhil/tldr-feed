@@ -26,6 +26,7 @@ const post: Post = {
   categories: [],
   error: null,
   analysisRun: 1,
+  claimToken: 1,
   attempts: 1,
   forceFresh: false,
   analyzedAt: null,
@@ -68,8 +69,8 @@ describe('YouTube summary timestamps', () => {
 
   it('leaves non-YouTube, mismatched and ambiguous posts alone', () => {
     for (const changes of [
-      { media: [{ ...video, source: { kind: 'http', uri: post.url } }] },
-      { media: [{ ...video, source: { kind: 'youtube', uri: 'https://example.org' } }] },
+      { media: [{ ...video, source: { kind: 'http' as const, uri: post.url } }] },
+      { media: [{ ...video, source: { kind: 'youtube' as const, uri: 'https://example.org' } }] },
       { media: [{ ...video, contentType: 'audio' as const }] },
       { media: [video, video] },
       { media: [{ ...video, url: 'https://example.org' }] },

@@ -1,12 +1,15 @@
+import { createHash } from 'node:crypto';
 import { mkdtemp, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { describe, expect, it } from 'vitest';
 import {
   type Article,
+  type FrameId,
   formatTimestamp,
   isFrameId,
   parseArticleResult,
+  parseFrameId,
   withFrames,
 } from '../../src/article/article.js';
 import { postMarkdown, postTitle } from '../../src/article/article-markdown.js';
@@ -25,7 +28,8 @@ import type { WebDeps } from '../../src/web/deps.js';
 import { postsRoutes } from '../../src/web/routes/posts-routes.js';
 import { PostCard } from '../../src/web/views/components/post-card.js';
 
-const FRAME = 'ab'.repeat(32);
+const FRAME_BYTES = new Uint8Array([1, 2, 3]);
+const FRAME = parseFrameId(createHash('sha256').update(FRAME_BYTES).digest('hex'));
 const frame = { frameId: FRAME, atMs: 61_000, width: 640, height: 360 };
 const article: Article = {
   title: 'Shipping <fast>',
@@ -161,13 +165,18 @@ describe('FrameStore', () => {
     const store = new FrameStore(dir);
     expect(await store.has(FRAME)).toBe(false);
     expect(await store.read(FRAME)).toBeNull();
-    await store.write(FRAME, new Uint8Array([1, 2, 3]));
-    await store.write(FRAME, new Uint8Array([1, 2, 3]));
+    await store.write(FRAME, FRAME_BYTES);
+    await store.write(FRAME, FRAME_BYTES);
     expect(await readdir(dir)).toEqual([`${FRAME}.webp`]);
     expect(await store.has(FRAME)).toBe(true);
     expect([...(await store.read(FRAME))!]).toEqual([1, 2, 3]);
     expect(await store.read(`../nested/${FRAME}`)).toBeNull();
-    await expect(store.write('../evil', new Uint8Array(1))).rejects.toThrow(/Invalid frame id/);
+    await expect(store.write('../evil' as FrameId, new Uint8Array(1))).rejects.toThrow(
+      /Invalid frame id/,
+    );
+    await expect(store.write(FRAME, new Uint8Array([9, 9, 9]))).rejects.toThrow(
+      /does not match its SHA-256 id/,
+    );
   });
 });
 
@@ -186,6 +195,7 @@ const post: Post = {
   categories: ['AI'],
   error: null,
   analysisRun: 1,
+  claimToken: 1,
   attempts: 1,
   forceFresh: false,
   analyzedAt: null,

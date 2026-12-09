@@ -1,10 +1,11 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { access, mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises';
 import path from 'node:path';
-import { isFrameId } from './article.js';
+import { invariant } from '../lib/invariant.js';
+import { type FrameId, isFrameId, parseFrameId } from './article.js';
 
 /** Whether `data` is the image a frame id names: the id is the SHA-256 of the bytes. */
-export function matchesFrameId(id: string, data: Uint8Array): boolean {
+export function matchesFrameId(id: FrameId, data: Uint8Array): boolean {
   return createHash('sha256').update(data).digest('hex') === id;
 }
 
@@ -15,16 +16,17 @@ export function matchesFrameId(id: string, data: Uint8Array): boolean {
 export class FrameStore {
   constructor(private readonly dir: string) {}
 
-  async has(id: string): Promise<boolean> {
+  async has(id: FrameId): Promise<boolean> {
     return access(this.file(id)).then(
       () => true,
       () => false,
     );
   }
 
-  /** Atomic: readers see the whole file or none. */
-  async write(id: string, data: Uint8Array): Promise<void> {
+  /** Atomic: readers see the whole file or none. Enforces content-addressing integrity. */
+  async write(id: FrameId, data: Uint8Array): Promise<void> {
     const file = this.file(id);
+    invariant(matchesFrameId(id, data), `frame ${id} content does not match its SHA-256 id`);
     await mkdir(this.dir, { recursive: true });
     const partial = `${file}.${randomUUID()}.tmp`;
     try {
@@ -47,8 +49,7 @@ export class FrameStore {
     }
   }
 
-  private file(id: string): string {
-    if (!isFrameId(id)) throw new Error('Invalid frame id');
-    return path.join(this.dir, `${id}.webp`);
+  private file(id: FrameId): string {
+    return path.join(this.dir, `${parseFrameId(id)}.webp`);
   }
 }

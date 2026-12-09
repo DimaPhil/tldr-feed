@@ -22,8 +22,10 @@ export class SecretBox {
   }
 
   decrypt(sealed: string): string {
-    const [version, iv, tag, data] = sealed.split('.');
-    if (version !== VERSION || !iv || !tag || !data) throw new Error('Unsupported secret format');
+    const parts = sealed.split('.');
+    const [version, iv, tag, data] = parts;
+    if (parts.length !== 4 || version !== VERSION || !iv || !tag || data === undefined)
+      throw new Error('Unsupported secret format');
     const decipher = createDecipheriv(ALGORITHM, this.key, Buffer.from(iv, 'base64'));
     decipher.setAuthTag(Buffer.from(tag, 'base64'));
     return Buffer.concat([decipher.update(Buffer.from(data, 'base64')), decipher.final()]).toString(

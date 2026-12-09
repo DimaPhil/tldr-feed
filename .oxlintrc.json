@@ -1,7 +1,16 @@
 {
+  "plugins": ["typescript", "unicorn", "oxc", "import"],
   "categories": {
     "correctness": "error",
     "suspicious": "warn"
+  },
+  "rules": {
+    "eqeqeq": "error",
+    "no-eval": "error",
+    "no-var": "error",
+    "no-throw-literal": "error",
+    "import/no-cycle": "error",
+    "import/no-self-import": "error"
   },
   "ignorePatterns": [
     "dist/**",

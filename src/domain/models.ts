@@ -38,9 +38,11 @@ export interface ChannelStats {
   failed: number;
 }
 
+export type MediaSourceKind = 'http' | 'telegram' | 'youtube';
+
 /** Source reference understood by Media Ingest (`{ kind, uri }`). */
 export interface MediaSource {
-  kind: string;
+  kind: MediaSourceKind;
   uri: string;
 }
 
@@ -80,7 +82,12 @@ export interface PostMedia extends FetchedMedia {
 }
 
 /** Mirrors the `posts.status` check constraint. */
-export type PostStatus = 'new' | 'queued' | 'running' | 'done' | 'failed';
+export const POST_STATUSES = ['new', 'queued', 'running', 'done', 'failed'] as const;
+export type PostStatus = (typeof POST_STATUSES)[number];
+
+export function isPostStatus(value: string): value is PostStatus {
+  return (POST_STATUSES as readonly string[]).includes(value);
+}
 
 export interface Post {
   id: number;
@@ -95,6 +102,8 @@ export interface Post {
   categories: string[];
   error: string | null;
   analysisRun: number;
+  /** Monotonic fencing token incremented on every claim; guards writes from stalled workers. */
+  claimToken: number;
   /** Analysis runs since the last manual enqueue; bounds automatic retries. */
   attempts: number;
   /** A finished analysis is being redone: media must not reuse Media Ingest's retained results. */

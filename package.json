@@ -14,9 +14,13 @@
     "test": "vitest run && pnpm test:cli",
     "test:cli": "node --test \"cli/test/*.test.js\"",
     "test:e2e": "playwright test",
-    "check": "pnpm check:migrations && pnpm typecheck && pnpm lint && pnpm format:check && pnpm test",
+    "check": "pnpm check:migrations && pnpm check:deadcode && pnpm check:evals && pnpm typecheck && pnpm lint && pnpm format:check && pnpm test",
     "test:db": "vitest run --config vitest.db.config.ts",
-    "check:migrations": "node scripts/check-migrations.mjs"
+    "test:mutation": "node scripts/mutation-test.mjs",
+    "eval": "node scripts/run-evals.mjs",
+    "check:migrations": "node scripts/check-migrations.mjs",
+    "check:deadcode": "node scripts/check-deadcode.mjs",
+    "check:evals": "node scripts/run-evals.mjs --verify"
   },
   "dependencies": {
     "@hono/node-server": "^1.19.18",

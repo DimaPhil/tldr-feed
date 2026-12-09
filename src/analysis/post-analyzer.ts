@@ -1,5 +1,10 @@
 import { createHash } from 'node:crypto';
-import { type ArticleResult, type PostFrame, withFrames } from '../article/article.js';
+import {
+  type ArticleResult,
+  type FrameId,
+  type PostFrame,
+  withFrames,
+} from '../article/article.js';
 import { articleText } from '../article/article-text.js';
 import type { PostTranscript } from '../article/transcript.js';
 import { type FrameStore, matchesFrameId } from '../article/frame-store.js';
@@ -20,6 +25,7 @@ import {
 } from '../domain/models.js';
 import { TransientError, UserError, errorMessage, isTransient } from '../lib/errors.js';
 import type { Image } from '../lib/http.js';
+import { invariant } from '../lib/invariant.js';
 import type { SourceRegistry } from '../sources/source-registry.js';
 import { timestampPattern, youtubeWatchUrl } from '../sources/youtube/timestamps.js';
 import type { MediaJobKind } from '../media-ingest/media-ingest-client.js';
@@ -30,7 +36,7 @@ import {
   splitCategories,
 } from './categories.js';
 import type { MediaAnalysisRequest, MediaAnalyzer } from './media-analyzer.js';
-import { resolveMediaProvider } from '../media-ingest/media-providers.js';
+import { type MediaProviderId, resolveMediaProvider } from '../media-ingest/media-providers.js';
 import type { SettingsReader } from '../settings/settings-store.js';
 import { effectivePrompts } from './prompt-resolver.js';
 import type { TextAnalyzer } from './text-analyzer.js';
@@ -64,7 +70,7 @@ interface MediaOutcome {
   article?: PostArticle;
 }
 
-const ARTICLE_PROVIDERS = new Set(['codex', 'claude-code']);
+const ARTICLE_PROVIDERS: ReadonlySet<MediaProviderId> = new Set(['codex', 'claude-code']);
 
 /**
  * A YouTube video analyzed by an agent provider becomes an article with frames; every other
@@ -77,7 +83,7 @@ export function mediaJobKind(
 ): MediaJobKind {
   return media.contentType === 'video' &&
     media.source.kind === 'youtube' &&
-    ARTICLE_PROVIDERS.has(prompt.provider)
+    ARTICLE_PROVIDERS.has(prompt.provider as MediaProviderId)
     ? 'article'
     : 'understanding';
 }
@@ -111,7 +117,13 @@ export class PostAnalyzer {
       );
       const result = splitCategories(output, plan.categories);
       if (!result.text) throw new Error('The text model returned no summary');
-      return this.deps.posts.complete(post.id, result.text, result.categories);
+      return this.deps.posts.complete(
+        post.id,
+        result.text,
+        result.categories,
+        null,
+        post.claimToken,
+      );
     }
     if (media.length === 0) throw new UserError('No prompt configured for this post’s content');
     await this.deps.posts.complete(
@@ -119,6 +131,7 @@ export class PostAnalyzer {
       media.map((outcome) => outcome.text).join('\n\n'),
       [...new Set(media.flatMap((outcome) => outcome.categories))],
       (media.length === 1 && media[0]!.article) || null,
+      post.claimToken,
     );
   }
 
@@ -224,6 +237,16 @@ export class PostAnalyzer {
   ): Promise<Omit<MediaOutcome, 'media'>> {
     const result = await this.deps.media.analyzeArticle(request);
     const kept = withFrames(result.article, await this.keepFrames(result));
+    // Postcondition: every surviving figure references a stored frame in `kept.frames`.
+    const keptIds = new Set(kept.frames.map((frame) => frame.frameId));
+    for (const section of kept.article.sections) {
+      if (section.figure) {
+        invariant(
+          keptIds.has(section.figure.frameId),
+          `figure references unkept frame ${section.figure.frameId}`,
+        );
+      }
+    }
     // The stored article names the same categories as the post.
     const known = knownCategories(kept.article.categories, categories);
     const article = { ...kept.article, categories: known };
@@ -240,9 +263,9 @@ export class PostAnalyzer {
    * not a usable image is left out (its figure is then dropped). A failure that may pass, or a
    * failed write, fails the analysis instead: the retry replays the finished job and copies again.
    */
-  private async keepFrames({ article, frames }: ArticleResult): Promise<Map<string, PostFrame>> {
+  private async keepFrames({ article, frames }: ArticleResult): Promise<Map<FrameId, PostFrame>> {
     const listed = new Map(frames.map(({ id, ...meta }) => [id, meta]));
-    const kept = new Map<string, PostFrame>();
+    const kept = new Map<FrameId, PostFrame>();
     for (const { figure } of article.sections) {
       if (!figure || kept.has(figure.frameId)) continue;
       const meta = listed.get(figure.frameId);
@@ -254,7 +277,7 @@ export class PostAnalyzer {
   }
 
   /** Stores one frame unless it is stored already; returns why it cannot be shown, if it cannot. */
-  private async copyFrame(id: string): Promise<string | undefined> {
+  private async copyFrame(id: FrameId): Promise<string | undefined> {
     if (await this.deps.frames.has(id)) return undefined;
     let image: Image | null;
     try {

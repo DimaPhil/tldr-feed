@@ -1,3 +1,4 @@
+import { assertNever } from '../../../lib/invariant.js';
 import type { SettingDefinition } from '../../../settings/definitions.js';
 import { Icon } from './icon.js';
 
@@ -9,8 +10,50 @@ export interface SettingView {
   defaultValue: string | null;
 }
 
-export function SettingRow({ setting }: { setting: SettingView }) {
+function SettingControl({ setting }: { setting: SettingView }) {
   const { definition, stored, value, defaultValue } = setting;
+  switch (definition.kind) {
+    case 'select':
+      return (
+        <select id={definition.key} name="value" required>
+          {definition.options.map((option) => (
+            <option value={option.id} selected={option.id === value}>
+              {option.label}
+            </option>
+          ))}
+        </select>
+      );
+    case 'secret':
+      return (
+        <input
+          id={definition.key}
+          name="value"
+          type="password"
+          autocomplete="off"
+          required
+          placeholder={stored ? '••••••••' : 'Not set'}
+          value=""
+        />
+      );
+    case 'url':
+      return (
+        <input
+          id={definition.key}
+          name="value"
+          type="url"
+          autocomplete="off"
+          required
+          placeholder={defaultValue ?? ''}
+          value={stored ? (value ?? '') : ''}
+        />
+      );
+    default:
+      return assertNever(definition);
+  }
+}
+
+export function SettingRow({ setting }: { setting: SettingView }) {
+  const { definition, stored, defaultValue } = setting;
   const url = `/admin/settings/${definition.key}`;
   const state = stored ? 'Saved' : defaultValue ? 'Using default' : 'Not set';
   return (
@@ -19,25 +62,7 @@ export function SettingRow({ setting }: { setting: SettingView }) {
         <span class={`dot${stored || defaultValue ? ' on' : ''}`} data-tip={state}></span>
         {definition.label}
       </label>
-      {definition.options ? (
-        <select id={definition.key} name="value" required>
-          {definition.options.map((option) => (
-            <option value={option.id} selected={option.id === value}>
-              {option.label}
-            </option>
-          ))}
-        </select>
-      ) : (
-        <input
-          id={definition.key}
-          name="value"
-          type={definition.secret ? 'password' : 'url'}
-          autocomplete="off"
-          required
-          placeholder={definition.secret ? (stored ? '••••••••' : 'Not set') : (defaultValue ?? '')}
-          value={definition.secret ? '' : stored ? (value ?? '') : ''}
-        />
-      )}
+      <SettingControl setting={setting} />
       <button
         type="submit"
         class="icon-btn accent"

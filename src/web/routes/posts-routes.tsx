@@ -1,4 +1,5 @@
 import { type Context, Hono } from 'hono';
+import { isFrameId } from '../../article/article.js';
 import { postMarkdown } from '../../article/article-markdown.js';
 import { transcriptMarkdown } from '../../article/transcript.js';
 import { TranscriptPage } from '../views/pages/transcript-page.js';
@@ -63,8 +64,9 @@ export function postsRoutes(deps: WebDeps): Hono {
 
   /** A stored video frame; the name is its content hash, so it never changes. */
   app.get('/frames/:file', async (c) => {
-    const id = /^([0-9a-f]{64})\.webp$/.exec(c.req.param('file'))?.[1];
-    const data = id ? await deps.frames.read(id) : null;
+    const file = c.req.param('file');
+    const stem = file.endsWith('.webp') ? file.slice(0, -5) : '';
+    const data = isFrameId(stem) ? await deps.frames.read(stem) : null;
     if (!data) throw new HTTPException(404);
     return c.body(data, 200, {
       'Content-Type': 'image/webp',
