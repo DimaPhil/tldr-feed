@@ -1,6 +1,7 @@
 import { type Context, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { UserError } from '../../lib/errors.js';
+import { assertNever } from '../../lib/invariant.js';
 import { SETTINGS, type SettingKey, settingDefinition } from '../../settings/definitions.js';
 import type { SettingsStore } from '../../settings/settings-store.js';
 import type { WebDeps } from '../deps.js';
@@ -56,12 +57,23 @@ export function adminRoutes(deps: WebDeps): Hono {
     const key = settingKey(c);
     const { value = '' } = await formFields(c);
     if (!value) throw new UserError('Value is empty');
-    const { secret, options } = settingDefinition(key)!;
-    const isUrl = !secret && !options;
-    if (options && !options.some((option) => option.id === value))
-      throw new UserError(`"${value}" is not one of the choices`);
-    if (isUrl && !/^https?:\/\/\S+$/.test(value)) throw new UserError('Enter an http(s) URL');
-    await deps.settings.set(key, isUrl ? value.replace(/\/+$/, '') : value);
+    const definition = settingDefinition(key)!;
+    let normalized = value;
+    switch (definition.kind) {
+      case 'select':
+        if (!definition.options.some((option) => option.id === value))
+          throw new UserError(`"${value}" is not one of the choices`);
+        break;
+      case 'url':
+        if (!/^https?:\/\/\S+$/.test(value)) throw new UserError('Enter an http(s) URL');
+        normalized = value.replace(/\/+$/, '');
+        break;
+      case 'secret':
+        break;
+      default:
+        assertNever(definition);
+    }
+    await deps.settings.set(key, normalized);
     deps.llms.forgetModels();
     return c.html(<SettingRow setting={await settingView(deps.settings, key)} />);
   });
@@ -94,7 +106,7 @@ async function settingView(settings: SettingsStore, key: SettingKey): Promise<Se
   return {
     definition,
     stored: await settings.isStored(key),
-    value: definition.secret ? null : await settings.get(key),
+    value: definition.kind === 'secret' ? null : await settings.get(key),
     defaultValue: settings.defaultFor(key),
   };
 }

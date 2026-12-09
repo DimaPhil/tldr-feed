@@ -1,6 +1,7 @@
 import type { ChannelService } from '../channels/channel-service.js';
 import type { ChannelsRepo } from '../db/channels-repo.js';
 import type { Channel } from '../domain/models.js';
+import { type Clock, systemClock } from '../lib/clock.js';
 import { errorMessage } from '../lib/errors.js';
 import type { SourceProvider } from '../sources/source-provider.js';
 import type { SourceRegistry } from '../sources/source-registry.js';
@@ -8,6 +9,13 @@ import type { SourceRegistry } from '../sources/source-registry.js';
 export interface Enqueuer {
   /** Queues the channel's posts due for analysis (see `PostsRepo.queueFollowed`). */
   queueFollowed(channelId: number): Promise<number>;
+}
+
+export interface MonitorStats {
+  activeWatches: number;
+  inFlightSyncs: number;
+  ticks: number;
+  lastTickAt: string | null;
 }
 
 export interface MonitorOptions {
@@ -22,6 +30,7 @@ export interface MonitorOptions {
    * so an idle monitor lets Neon scale to zero between ticks.
    */
   dbRefreshMs?: number;
+  clock?: Clock;
 }
 
 const FULL_SYNC_MS = 6 * 60 * 60_000;
@@ -52,6 +61,9 @@ export class ChannelMonitor {
   private readonly fullSyncMs: number;
   private readonly pushDebounceMs: number;
   private readonly dbRefreshMs: number;
+  private readonly clock: Clock;
+  private tickCount = 0;
+  private lastTickAt: number | null = null;
   /** Per channel: the running sync, and whether another one was requested meanwhile. */
   private readonly running = new Map<number, Promise<number>>();
   private readonly again = new Set<number>();
@@ -61,8 +73,11 @@ export class ChannelMonitor {
   >();
   /** Per pushing source: the channels watched and the open stream. */
   private readonly watches = new Map<string, { key: string; abort: AbortController }>();
-  /** Per channel: subscribed (`null`), or failed attempts and when to retry. */
-  private readonly subscriptions = new Map<number, { failures: number; retryAt: number } | null>();
+  /** Per channel: subscribed, or failed attempts and when to retry. */
+  private readonly subscriptions = new Map<
+    number,
+    { state: 'subscribed' } | { state: 'backoff'; failures: number; retryAt: number }
+  >();
 
   constructor(
     private readonly channels: ChannelsRepo,
@@ -74,6 +89,17 @@ export class ChannelMonitor {
     this.fullSyncMs = options.fullSyncMs ?? FULL_SYNC_MS;
     this.pushDebounceMs = options.pushDebounceMs ?? PUSH_DEBOUNCE_MS;
     this.dbRefreshMs = options.dbRefreshMs ?? DB_REFRESH_MS;
+    this.clock = options.clock ?? systemClock;
+  }
+
+  /** In-memory operational counters (zero DB queries; safe for frequent `/healthz` probes). */
+  stats(): MonitorStats {
+    return {
+      activeWatches: this.watches.size,
+      inFlightSyncs: this.running.size,
+      ticks: this.tickCount,
+      lastTickAt: this.lastTickAt === null ? null : new Date(this.lastTickAt).toISOString(),
+    };
   }
 
   start(): void {
@@ -82,17 +108,17 @@ export class ChannelMonitor {
       this.tick = this.runOnce()
         .catch((error: unknown) => console.error(`monitor: tick failed: ${errorMessage(error)}`))
         .finally(() => {
-          if (!this.stopped) this.timer = setTimeout(run, this.options.intervalMs);
+          if (!this.stopped) this.timer = this.clock.setTimeout(run, this.options.intervalMs);
         });
     };
-    this.timer = setTimeout(run, 0);
+    this.timer = this.clock.setTimeout(run, 0);
   }
 
   async stop(): Promise<void> {
     this.stopped = true;
-    if (this.timer) clearTimeout(this.timer);
+    if (this.timer) this.clock.clearTimeout(this.timer);
     this.timer = null;
-    for (const { timeout } of this.debounce.values()) clearTimeout(timeout);
+    for (const { timeout } of this.debounce.values()) this.clock.clearTimeout(timeout);
     this.debounce.clear();
     for (const { abort } of this.watches.values()) abort.abort();
     this.watches.clear();
@@ -102,7 +128,9 @@ export class ChannelMonitor {
 
   async runOnce(): Promise<void> {
     const followed = await this.channels.listFollowed();
-    const now = Date.now();
+    const now = this.clock.now();
+    this.tickCount++;
+    this.lastTickAt = now;
     const age = (channel: Channel) =>
       channel.syncedAt ? now - channel.syncedAt.getTime() : Infinity;
     // Once one full sync is due, also run those due soon: one database burst instead of many.
@@ -145,7 +173,7 @@ export class ChannelMonitor {
   async followChanged(channel: Channel): Promise<void> {
     const provider = this.sources.get(channel.provider);
     // An explicit toggle retries a join that failed before.
-    if (channel.autoFollow && this.subscriptions.get(channel.id) !== null)
+    if (channel.autoFollow && this.subscriptions.get(channel.id)?.state !== 'subscribed')
       this.subscriptions.delete(channel.id);
     if (channel.autoFollow) await this.subscribe(provider, channel);
     if (this.stopped) return;
@@ -180,7 +208,7 @@ export class ChannelMonitor {
     const markers = await this.markers(provider, channels);
     const unchanged: Channel[] = [];
     let synced = false;
-    const now = Date.now();
+    const now = this.clock.now();
     for (const channel of channels) {
       if (this.stopped) break;
       const marker = markers.get(channel.externalId) ?? null;
@@ -219,15 +247,19 @@ export class ChannelMonitor {
   /** Best effort, once per channel per process when it works; failures retry with backoff. */
   private async subscribe(provider: SourceProvider, channel: Channel): Promise<void> {
     if (!provider.subscribe) return;
-    const state = this.subscriptions.get(channel.id);
-    if (state === null || (state && Date.now() < state.retryAt)) return;
+    const current = this.subscriptions.get(channel.id);
+    if (current?.state === 'subscribed' || (current && this.clock.now() < current.retryAt)) return;
     try {
       await provider.subscribe(channel);
-      this.subscriptions.set(channel.id, null);
+      this.subscriptions.set(channel.id, { state: 'subscribed' });
     } catch (error) {
-      const failures = (state?.failures ?? 0) + 1;
+      const failures = (current?.state === 'backoff' ? current.failures : 0) + 1;
       const delay = SUBSCRIBE_RETRY_MS[Math.min(failures, SUBSCRIBE_RETRY_MS.length) - 1]!;
-      this.subscriptions.set(channel.id, { failures, retryAt: Date.now() + delay });
+      this.subscriptions.set(channel.id, {
+        state: 'backoff',
+        failures,
+        retryAt: this.clock.now() + delay,
+      });
       console.warn(
         `monitor: subscribe ${channel.provider}/${channel.handle}: ${errorMessage(error)}`,
       );
@@ -279,7 +311,7 @@ export class ChannelMonitor {
     const ids = new Map(channels.map((channel) => [channel.externalId, channel.id]));
     let failures = 0;
     while (!signal.aborted) {
-      const opened = Date.now();
+      const opened = this.clock.now();
       try {
         await provider.watch!(
           channels,
@@ -295,11 +327,11 @@ export class ChannelMonitor {
         console.warn(`monitor: ${provider.id} push stream: ${errorMessage(error)}`);
       }
       // A stream that stayed up a while was healthy: retry quickly.
-      failures = Date.now() - opened > 60_000 ? 0 : failures + 1;
+      failures = this.clock.now() - opened > 60_000 ? 0 : failures + 1;
       const delay = WATCH_RETRY_MS[Math.min(failures, WATCH_RETRY_MS.length - 1)]!;
       await new Promise<void>((resolve) => {
-        const onAbort = () => (clearTimeout(timeout), resolve());
-        const timeout = setTimeout(() => {
+        const onAbort = () => (this.clock.clearTimeout(timeout), resolve());
+        const timeout = this.clock.setTimeout(() => {
           signal.removeEventListener('abort', onAbort);
           resolve();
         }, delay);
@@ -315,13 +347,16 @@ export class ChannelMonitor {
   private pushed(providerId: string, id: number, marker: string | null): void {
     const key = `${providerId}:${id}`;
     const pending = this.debounce.get(key);
-    const since = pending?.since ?? Date.now();
-    clearTimeout(pending?.timeout);
+    const since = pending?.since ?? this.clock.now();
+    if (pending) this.clock.clearTimeout(pending.timeout);
     const wait = Math.max(
       0,
-      Math.min(this.pushDebounceMs, since + this.pushDebounceMs * PUSH_DEBOUNCE_MAX - Date.now()),
+      Math.min(
+        this.pushDebounceMs,
+        since + this.pushDebounceMs * PUSH_DEBOUNCE_MAX - this.clock.now(),
+      ),
     );
-    const timeout = setTimeout(() => {
+    const timeout = this.clock.setTimeout(() => {
       this.debounce.delete(key);
       void this.recheck(id, marker);
     }, wait);

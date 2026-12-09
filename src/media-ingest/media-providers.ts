@@ -5,9 +5,11 @@ export const MEDIA_PROVIDERS = [
   { id: 'claude-code', label: 'Claude Code' },
 ] as const;
 
-export const DEFAULT_MEDIA_PROVIDER = 'codex';
+export type MediaProviderId = (typeof MEDIA_PROVIDERS)[number]['id'];
 
-export function isMediaProvider(id: string): boolean {
+export const DEFAULT_MEDIA_PROVIDER: MediaProviderId = 'codex';
+
+export function isMediaProvider(id: string): id is MediaProviderId {
   return MEDIA_PROVIDERS.some((provider) => provider.id === id);
 }
 
@@ -19,9 +21,12 @@ export function mediaProviderLabel(id: string): string {
  * The provider for a channel's media: its own choice, else the global setting, else Codex.
  * A value Media Ingest no longer offers is skipped.
  */
-export function resolveMediaProvider(channel: string | null, global: string | null): string {
+export function resolveMediaProvider(
+  channel: string | null,
+  global: string | null,
+): MediaProviderId {
   return (
-    [channel, global].find((id): id is string => !!id && isMediaProvider(id)) ??
+    [channel, global].find((id): id is MediaProviderId => id !== null && isMediaProvider(id)) ??
     DEFAULT_MEDIA_PROVIDER
   );
 }

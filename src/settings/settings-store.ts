@@ -15,6 +15,8 @@ export interface SettingsReader {
  */
 export class SettingsStore implements SettingsReader {
   private cache: Map<string, string> | null = null;
+  /** Coalesces concurrent cold loads into one DB round trip (critical on Neon). */
+  private inflight: { writes: number; promise: Promise<Map<string, string>> } | null = null;
   /** Bumped by every write, so a load that raced one is not cached. */
   private writes = 0;
 
@@ -58,14 +60,22 @@ export class SettingsStore implements SettingsReader {
     this.cache = null;
   }
 
-  private async load(): Promise<Map<string, string>> {
-    if (this.cache) return this.cache;
+  private load(): Promise<Map<string, string>> {
+    if (this.cache) return Promise.resolve(this.cache);
+    if (this.inflight && this.inflight.writes === this.writes) return this.inflight.promise;
     const writes = this.writes;
-    const rows = await this.sql<{ key: string; value: string }[]>`select key, value from settings`;
-    const values = new Map(rows.flatMap((row) => this.open(row.key, row.value)));
-    // A write during the query may be missing from its result: use it once, reload next time.
-    if (writes === this.writes) this.cache = values;
-    return values;
+    const promise = this.sql<{ key: string; value: string }[]>`select key, value from settings`
+      .then((rows) => {
+        const values = new Map(rows.flatMap((row) => this.open(row.key, row.value)));
+        // A write during the query may be missing from its result: use it once, reload next time.
+        if (writes === this.writes) this.cache = values;
+        return values;
+      })
+      .finally(() => {
+        if (this.inflight?.promise === promise) this.inflight = null;
+      });
+    this.inflight = { writes, promise };
+    return promise;
   }
 
   /** A value sealed with a different key (e.g. a lost key file) reads as unset. */

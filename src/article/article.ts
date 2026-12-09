@@ -2,17 +2,31 @@ import { z } from 'zod';
 
 const FRAME_ID = /^[0-9a-f]{64}$/;
 
+declare const FRAME_ID_BRAND: unique symbol;
+
+/** Branded SHA-256 hex digest identifying a stored frame; unvalidated strings never reach disk. */
+export type FrameId = string & { readonly [FRAME_ID_BRAND]: true };
+
 /** Frame ids are SHA-256 hex digests; anything else never reaches a file path. */
-export function isFrameId(value: string): boolean {
+export function isFrameId(value: string): value is FrameId {
   return FRAME_ID.test(value);
+}
+
+/** Validates and brands a frame id, or throws on anything other than 64 lowercase hex digits. */
+export function parseFrameId(value: string): FrameId {
+  if (!isFrameId(value)) throw new Error('Invalid frame id');
+  return value;
 }
 
 /** Position in the video; fits the `integer` columns that store it. */
 const atMs = z.number().min(0).max(2_000_000_000).transform(Math.round);
-const frameId = z.string().regex(FRAME_ID);
+const frameId = z
+  .string()
+  .regex(FRAME_ID)
+  .transform((value) => value as FrameId);
 
 /** The `article` object of a Media Ingest `article` job, as stored in `posts.article`. */
-export const articleSchema = z.object({
+const articleSchema = z.object({
   title: z.string().trim().min(1),
   dek: z.string(),
   takeaways: z.array(z.object({ label: z.string(), text: z.string(), atMs })),
@@ -77,7 +91,7 @@ export type ArticleResult = z.infer<typeof articleResultSchema>;
 
 /** A frame kept for a post: its file is `<frameId>.webp` in the frame store. */
 export interface PostFrame {
-  frameId: string;
+  frameId: FrameId;
   atMs: number;
   width: number;
   height: number;
@@ -108,9 +122,9 @@ export function formatTimestamp(ms: number): string {
 /** The article without figures whose frame is not among `kept`, and those frames in article order. */
 export function withFrames(
   article: Article,
-  kept: ReadonlyMap<string, PostFrame>,
+  kept: ReadonlyMap<FrameId, PostFrame>,
 ): { article: Article; frames: PostFrame[] } {
-  const frames = new Map<string, PostFrame>();
+  const frames = new Map<FrameId, PostFrame>();
   const sections = article.sections.map(({ figure, ...section }) => {
     const frame = figure && kept.get(figure.frameId);
     if (!frame) return section;

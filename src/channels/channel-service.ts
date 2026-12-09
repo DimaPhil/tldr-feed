@@ -6,7 +6,7 @@ import type { PostPage, ResolvedChannel, SourceProvider } from '../sources/sourc
 import type { SourceRegistry } from '../sources/source-registry.js';
 import type { AvatarService } from './avatar-service.js';
 
-export const PREVIEW_SIZE = 10;
+const PREVIEW_SIZE = 10;
 /** Posts fetched when previewing/adding: a full feed page, so the first view needs no source call. */
 const INITIAL_SIZE = 20;
 /** How long a preview's source data is reused by the Add that usually follows it. */

@@ -65,9 +65,11 @@ Node 22+, pnpm 11, Docker for the test database.
 pnpm install
 docker compose -f compose.test.yml -p tldr-test up -d --wait
 DATABASE_URL=postgres://postgres:test-only@127.0.0.1:54331/postgres pnpm dev
-pnpm check       # applied-migration guard, typecheck, oxlint, oxfmt, unit tests (server and CLI)
-pnpm test:db     # repository SQL against Postgres; resets the tldr_test database
-pnpm test:e2e    # Playwright against fake upstreams; resets the tldr_test database
+pnpm check         # migration guard, dead-code & eval checks, typecheck, oxlint, oxfmt, unit/formal/property/simulation/contract tests
+pnpm test:db       # repository SQL, differential & model-based tests against Postgres; resets tldr_test
+pnpm test:e2e      # Playwright against fake upstreams; resets tldr_test
+pnpm test:mutation # targeted mutation testing across critical invariants
+pnpm eval          # verifies agent-judgment evals (`--cmd "<agent>"` runs a live ablation)
 ```
 
 Migrations in `migrations/` run on startup over `DATABASE_URL_UNPOOLED` when set. E2E needs `pnpm exec playwright install chromium` once; CI runs it only on pull requests and manual runs.

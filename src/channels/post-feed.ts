@@ -4,7 +4,7 @@ import type { Channel, Post } from '../domain/models.js';
 import { errorMessage } from '../lib/errors.js';
 import type { ChannelService } from './channel-service.js';
 
-export const FEED_PAGE_SIZE = 20;
+const FEED_PAGE_SIZE = 20;
 const MAX_HISTORY_FETCHES = 3;
 
 export interface FeedPage {

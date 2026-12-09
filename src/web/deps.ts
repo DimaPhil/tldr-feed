@@ -28,6 +28,6 @@ export interface WebDeps {
   channelService: ChannelService;
   promptService: PromptService;
   feed: PostFeed;
-  queue: Pick<AnalysisQueue, 'enqueue'>;
-  monitor: Pick<ChannelMonitor, 'check' | 'followChanged'>;
+  queue: Pick<AnalysisQueue, 'enqueue'> & Partial<Pick<AnalysisQueue, 'stats'>>;
+  monitor: Pick<ChannelMonitor, 'check' | 'followChanged'> & Partial<Pick<ChannelMonitor, 'stats'>>;
 }

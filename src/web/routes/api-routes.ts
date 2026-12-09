@@ -6,14 +6,13 @@ import { postMarkdown, postTitle } from '../../article/article-markdown.js';
 import { transcriptMarkdown } from '../../article/transcript.js';
 import { decodeCursor, encodeCursor } from '../../channels/post-feed.js';
 import type { PostListFilter } from '../../db/posts-repo.js';
-import type { Channel, Post, PostStatus } from '../../domain/models.js';
+import { type Channel, POST_STATUSES, type Post, isPostStatus } from '../../domain/models.js';
 import type { WebDeps } from '../deps.js';
 import { found, intParam, requestOrigin } from '../http-helpers.js';
 
 const DEFAULT_LIMIT = 20;
 const MAX_LIMIT = 100;
 const MAX_BRIEF = 300;
-const STATUSES: readonly PostStatus[] = ['new', 'queued', 'running', 'done', 'failed'];
 
 class ApiError extends Error {
   constructor(
@@ -134,9 +133,9 @@ function listParams(query: Record<string, string>) {
   const filter: PostListFilter = { status: 'done' };
   if (query.status === 'any') delete filter.status;
   else if (query.status !== undefined) {
-    if (!STATUSES.includes(query.status as PostStatus))
-      throw invalid(`status must be one of: ${STATUSES.join(', ')}, any`);
-    filter.status = query.status as PostStatus;
+    if (!isPostStatus(query.status))
+      throw invalid(`status must be one of: ${POST_STATUSES.join(', ')}, any`);
+    filter.status = query.status;
   }
   if (query.q?.trim()) filter.query = query.q.trim();
   if (query.channel !== undefined) {

@@ -1,5 +1,6 @@
 import type { ContentType } from '../domain/content-type.js';
 import type { Prompt } from '../domain/models.js';
+import type { MediaProviderId } from '../media-ingest/media-providers.js';
 
 /**
  * Effective prompt per content type: a channel prompt overrides the global one, and every media
@@ -9,7 +10,7 @@ export function effectivePrompts(
   globalPrompts: Prompt[],
   channelPrompts: Prompt[],
   supported: readonly ContentType[],
-  mediaProvider: string,
+  mediaProvider: MediaProviderId,
 ): Map<ContentType, Prompt> {
   const result = new Map<ContentType, Prompt>();
   for (const prompt of [...globalPrompts, ...channelPrompts]) {

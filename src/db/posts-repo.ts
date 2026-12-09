@@ -3,6 +3,7 @@ import type { PostTranscript, TranscriptSegment } from '../article/transcript.js
 import type { MediaContentType } from '../domain/content-type.js';
 import {
   type FetchedPost,
+  type MediaSourceKind,
   type Post,
   type PostMedia,
   type PostStatus,
@@ -19,11 +20,17 @@ interface MediaRow {
   contentType: MediaContentType;
   url: string;
   thumbnailUrl: string | null;
-  sourceKind: string;
+  sourceKind: MediaSourceKind;
   sourceUri: string;
   jobId: string | null;
   analysis: string | null;
   error: string | null;
+}
+
+/** Claimed post handle carrying the monotonic fencing token that authorizes its writes. */
+export interface PostClaim {
+  id: number;
+  claimToken: number;
 }
 
 /** An article and the stored frames its figures show. */
@@ -60,7 +67,7 @@ export interface InsertResult {
 }
 
 const postColumns = `id, channel_id, external_id, published_at, text, url, links, status, summary,
-  categories, error, analysis_run, attempts, force_fresh, analyzed_at, article,
+  categories, error, analysis_run, claim_token, attempts, force_fresh, analyzed_at, article,
   (select coalesce(jsonb_agg(jsonb_build_object('frameId', f.frame_id, 'atMs', f.at_ms,
       'width', f.width, 'height', f.height) order by f.position), '[]'::jsonb)
     from post_frames f where f.post_id = posts.id) as frames,
@@ -248,25 +255,27 @@ export class PostsRepo {
   }
 
   /**
-   * Atomically takes the oldest queued post that is due and starts its lease; returns its id.
-   * The run reads the post afterwards, so earlier content changes are covered by it.
+   * Atomically takes the oldest queued post that is due and starts its lease with a new monotonic
+   * fencing token. The run reads the post afterwards, so earlier content changes are covered by it.
    */
-  async claimNext(): Promise<number | null> {
-    const [row] = await this.sql<{ id: number }[]>`
+  async claimNext(): Promise<PostClaim | null> {
+    const [row] = await this.sql<PostClaim[]>`
       update posts set status = 'running', claimed_at = now(), attempts = attempts + 1,
-        content_changed = false
+        claim_token = claim_token + 1, content_changed = false
       where id = (
         select id from posts
         where status = 'queued' and (retry_at is null or retry_at <= now())
         order by queued_at limit 1 for update skip locked
       )
-      returning id`;
-    return row?.id ?? null;
+      returning id, claim_token`;
+    return row ?? null;
   }
 
-  /** Renews the lease of a running analysis. */
-  async heartbeat(id: number): Promise<void> {
-    await this.sql`update posts set claimed_at = now() where id = ${id} and status = 'running'`;
+  /** Renews the lease of a running analysis, fenced on its claim token. */
+  async heartbeat(id: number, claimToken: number): Promise<void> {
+    await this.sql`
+      update posts set claimed_at = now()
+      where id = ${id} and status = 'running' and claim_token = ${claimToken}`;
   }
 
   /**
@@ -303,11 +312,11 @@ export class PostsRepo {
   }
 
   /** Puts a running post back in the queue, held back for `delayMs`, keeping the error. */
-  async retryLater(id: number, error: string, delayMs: number): Promise<void> {
+  async retryLater(id: number, error: string, delayMs: number, claimToken: number): Promise<void> {
     await this.sql`
       update posts set status = 'queued', error = ${error},
         retry_at = now() + ${delayMs} * interval '1 millisecond'
-      where id = ${id} and status = 'running'`;
+      where id = ${id} and status = 'running' and claim_token = ${claimToken}`;
   }
 
   async saveMediaResult(
@@ -323,17 +332,19 @@ export class PostsRepo {
   }
 
   /**
-   * Stores a run's result. Applies only while the post is still running (not requeued or redone
-   * meanwhile). When its content changed during the run (a sync added text or media), the result
-   * is kept but the post is queued again, so the newer content is analyzed too. The article and
-   * its frame rows and transcript are replaced with the result's (none: removed); frame files are
-   * not deleted.
+   * Stores a run's result. Applies only while the same claim still owns the post (fenced by
+   * `claimToken`, so a stalled worker whose lease expired cannot overwrite a newer run). When its
+   * content changed during the run (a sync added text or media), the result is kept and the post
+   * is queued again with a fresh retry budget, so the newer content is analyzed too. The article
+   * and its frame rows and transcript are replaced with the result's (none: removed); frame files
+   * are not deleted.
    */
   async complete(
     id: number,
     summary: string,
     categories: string[],
     article: PostArticle | null = null,
+    claimToken?: number,
   ): Promise<void> {
     await this.sql.begin(async (tx) => {
       const stored = await tx`
@@ -341,8 +352,11 @@ export class PostsRepo {
           article = ${article ? tx.json(article.article) : null},
           retry_at = null, analyzed_at = now(),
           status = case when content_changed then 'queued' else 'done' end,
-          queued_at = case when content_changed then now() else queued_at end
+          queued_at = case when content_changed then now() else queued_at end,
+          attempts = case when content_changed then 0 else attempts end,
+          force_fresh = case when content_changed then false else force_fresh end
         where id = ${id} and status = 'running'
+          ${claimToken === undefined ? tx`` : tx`and claim_token = ${claimToken}`}
         returning id`;
       if (stored.length === 0) return;
       await tx`delete from post_frames where post_id = ${id}`;
@@ -375,10 +389,10 @@ export class PostsRepo {
     return row ? { ...post.transcript, segments: row.segments } : null;
   }
 
-  async fail(id: number, error: string): Promise<void> {
+  async fail(id: number, error: string, claimToken: number): Promise<void> {
     await this.sql`
       update posts set status = 'failed', error = ${error}, retry_at = null
-      where id = ${id} and status = 'running'`;
+      where id = ${id} and status = 'running' and claim_token = ${claimToken}`;
   }
 
   private async getMany(ids: number[]): Promise<Post[]> {
@@ -404,12 +418,15 @@ function toPostMedia(row: MediaRow): PostMedia & { postId: number } {
   return { ...rest, source: { kind: sourceKind, uri: sourceUri } };
 }
 
-/** `MERGED_TEXT` for two parts of one batch; `older` is the part published first. */
-function mergeText(newer: string, older: string, album: boolean): string {
-  if (!older || newer.includes(older)) return newer;
-  if (!newer || older.includes(newer)) return older;
-  if (album) return `${older}\n\n${newer}`;
-  return older.length > newer.length ? older : newer;
+/**
+ * JS mirror of `MERGED_TEXT` (verified differentially against Postgres in `test/db/`).
+ * Keeps `existing` unless `incoming` strictly extends or lengthens it; album parts are joined.
+ */
+export function mergeText(existing: string, incoming: string, album: boolean): string {
+  if (!incoming || existing.includes(incoming)) return existing;
+  if (!existing || incoming.includes(existing)) return incoming;
+  if (album) return `${existing}\n\n${incoming}`;
+  return incoming.length > existing.length ? incoming : existing;
 }
 
 /** A source item with an unparsable date is skipped rather than failing the whole page. */
@@ -429,7 +446,10 @@ function mergeDuplicates(posts: FetchedPost[]): FetchedPost[] {
       continue;
     }
     // Sources list newest first: a later part of the same album is the older one.
-    existing.text = mergeText(existing.text, post.text, post.externalId.startsWith('album:'));
+    const album = post.externalId.startsWith('album:');
+    existing.text = album
+      ? mergeText(post.text, existing.text, true)
+      : mergeText(existing.text, post.text, false);
     existing.links = [...new Set([...existing.links, ...post.links])];
     const known = new Set(existing.media.map((media) => mediaKey(media.source)));
     existing.media.push(...post.media.filter((media) => !known.has(mediaKey(media.source))));

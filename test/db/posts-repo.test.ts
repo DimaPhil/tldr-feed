@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import path from 'node:path';
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { parseFrameId } from '../../src/article/article.js';
 import { type Sql, createSql } from '../../src/db/client.js';
 import { ChannelsRepo } from '../../src/db/channels-repo.js';
 import { MIGRATIONS_DIR, migrate } from '../../src/db/migrate.js';
@@ -175,8 +176,9 @@ describe('PostsRepo queue', () => {
     const id = await channel();
     const [p] = (await posts.insertMany(id, [post('1')])).inserted;
     await posts.enqueue(p!.id);
-    expect(await posts.claimNext()).toBe(p!.id);
-    await posts.retryLater(p!.id, '503', 60_000);
+    const firstClaim = await posts.claimNext();
+    expect(firstClaim).toEqual({ id: p!.id, claimToken: 1 });
+    await posts.retryLater(p!.id, '503', 60_000, firstClaim!.claimToken);
     expect(await status(p!.id)).toMatchObject({ status: 'queued', attempts: 1, error: '503' });
     expect(await posts.claimNext()).toBeNull();
     const ms = await posts.msUntilNextWork(LEASE, []);
@@ -184,7 +186,7 @@ describe('PostsRepo queue', () => {
     expect(ms).toBeLessThanOrEqual(60_000);
     // Analyzing by hand skips the wait and starts a fresh retry budget.
     await posts.enqueue(p!.id);
-    expect(await posts.claimNext()).toBe(p!.id);
+    expect(await posts.claimNext()).toEqual({ id: p!.id, claimToken: 2 });
     expect((await status(p!.id)).attempts).toBe(1);
   });
 
@@ -209,26 +211,46 @@ describe('PostsRepo queue', () => {
     });
   });
 
-  it('ignores results of a run that no longer owns the post', async () => {
+  it('ignores results of a run that no longer owns the post (including a zombie worker)', async () => {
     const id = await channel();
     const [p] = (await posts.insertMany(id, [post('1')])).inserted;
     await posts.enqueue(p!.id);
-    await posts.claimNext();
-    await posts.complete(p!.id, 'Summary', []);
-    await posts.fail(p!.id, 'late failure of a stale run');
+    const claim1 = (await posts.claimNext())!;
+    await posts.complete(p!.id, 'Summary', [], null, claim1.claimToken);
+    await posts.fail(p!.id, 'late failure of a stale run', claim1.claimToken);
     expect(await status(p!.id)).toMatchObject({ status: 'done', error: null });
+
+    // Zombie worker: claim2 stalls past its lease, claim3 takes over; claim2's late writes cannot
+    // overwrite, fail, retry or extend the lease of claim3.
+    await posts.enqueue(p!.id);
+    const claim2 = (await posts.claimNext())!;
+    await sql`update posts set claimed_at = now() - interval '1 hour' where id = ${p!.id}`;
+    await posts.requeueStale(LEASE, [], 4);
+    const claim3 = (await posts.claimNext())!;
+    expect(claim3.claimToken).toBeGreaterThan(claim2.claimToken);
+    await posts.complete(p!.id, 'Zombie summary', [], null, claim2.claimToken);
+    await posts.fail(p!.id, 'Zombie error', claim2.claimToken);
+    await posts.retryLater(p!.id, 'Zombie retry', 60_000, claim2.claimToken);
+    expect(await status(p!.id)).toMatchObject({ status: 'running', error: null });
+    await posts.complete(p!.id, 'Fresh summary', [], null, claim3.claimToken);
+    expect(await posts.get(p!.id)).toMatchObject({ status: 'done', summary: 'Fresh summary' });
   });
 
-  it('queues a post again when its content grew while it was analyzed', async () => {
+  it('queues a post again with a fresh retry budget when its content grew while it was analyzed', async () => {
     const id = await channel();
     const [p] = (await posts.insertMany(id, [post('1')])).inserted;
     await posts.enqueue(p!.id);
-    await posts.claimNext();
+    const claim = (await posts.claimNext())!;
+    await sql`update posts set attempts = 4, force_fresh = true where id = ${p!.id}`;
     const analyzed = (await posts.get(p!.id))!;
     await posts.insertMany(id, [post('1', { text: 'post 1, and the thread grew' })]);
-    await posts.complete(analyzed.id, 'Summary of the first part', []);
-    expect((await status(p!.id)).status).toBe('queued');
-    expect((await posts.get(p!.id))?.summary).toBe('Summary of the first part');
+    await posts.complete(analyzed.id, 'Summary of the first part', [], null, claim.claimToken);
+    expect(await posts.get(p!.id)).toMatchObject({
+      status: 'queued',
+      summary: 'Summary of the first part',
+      attempts: 0,
+      forceFresh: false,
+    });
   });
 });
 
@@ -328,7 +350,7 @@ describe('PostsRepo.list', () => {
 });
 
 const frame = (char: string, atMs: number) => ({
-  frameId: char.repeat(64),
+  frameId: parseFrameId(char.repeat(64)),
   atMs,
   width: 640,
   height: 360,
@@ -342,7 +364,9 @@ const article = (title: string, frameId?: string) => ({
       heading: 'Intro',
       atMs: 0,
       paragraphs: ['A `snake_case` word.'],
-      ...(frameId ? { figure: { frameId, atMs: 2000, caption: 'Cap', alt: 'Alt' } } : {}),
+      ...(frameId
+        ? { figure: { frameId: parseFrameId(frameId), atMs: 2000, caption: 'Cap', alt: 'Alt' } }
+        : {}),
     },
   ],
   audience: 'Everyone',
