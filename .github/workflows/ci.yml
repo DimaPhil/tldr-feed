@@ -78,6 +78,7 @@ jobs:
           node-version: 22
           cache: pnpm
       - run: pnpm install --frozen-lockfile
+      - run: pnpm db:types && git diff --exit-code -- src/db/generated.ts
       - run: pnpm test:db
       - run: pnpm exec playwright install --with-deps --only-shell chromium
       - run: pnpm test:e2e

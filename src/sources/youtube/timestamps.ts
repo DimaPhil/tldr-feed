@@ -10,7 +10,7 @@ export function timestampSeconds(label: string): number {
     .reduce((total, field) => total * 60 + Number(field), 0);
 }
 
-export function youtubeWatchUrl(post: Post): string | null {
+export function youtubeWatchUrl(post: Pick<Post, 'externalId' | 'url' | 'media'>): string | null {
   const url = `https://www.youtube.com/watch?v=${post.externalId}`;
   const [video] = post.media;
   return /^[\w-]{11}$/u.test(post.externalId) &&

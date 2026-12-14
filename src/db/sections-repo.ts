@@ -1,27 +1,42 @@
+import { sql } from 'kysely';
 import type { Section } from '../domain/models.js';
-import type { Sql } from './client.js';
+import { database, type Sql } from './client.js';
 
 /** User-defined groups of channels; deleting one leaves its channels unsectioned. */
 export class SectionsRepo {
-  constructor(private readonly sql: Sql) {}
+  private readonly db;
+
+  constructor(client: Sql) {
+    this.db = database(client);
+  }
 
   list(): Promise<Section[]> {
-    return this.sql<Section[]>`select id, name from sections order by position, id`;
+    return this.db
+      .selectFrom('sections')
+      .select(['id', 'name'])
+      .orderBy('position')
+      .orderBy('id')
+      .execute();
   }
 
   async get(id: number): Promise<Section | null> {
-    const [row] = await this.sql<Section[]>`select id, name from sections where id = ${id}`;
+    const row = await this.db
+      .selectFrom('sections')
+      .select(['id', 'name'])
+      .where('id', '=', id)
+      .executeTakeFirst();
     return row ?? null;
   }
 
   async create(name: string): Promise<void> {
-    await this.sql`
-      insert into sections (name, position)
-      values (${name}, (select coalesce(max(position), 0) + 1 from sections))`;
+    const position = this.db
+      .selectFrom('sections')
+      .select(({ fn }) => sql<number>`coalesce(${fn.max('position')}, 0) + 1`.as('nextPosition'));
+    await this.db.insertInto('sections').values({ name, position }).execute();
   }
 
   async rename(id: number, name: string): Promise<void> {
-    await this.sql`update sections set name = ${name} where id = ${id}`;
+    await this.db.updateTable('sections').set({ name }).where('id', '=', id).execute();
   }
 
   /** Moves a section before another one, or to the end when `beforeId` is null. */
@@ -29,13 +44,19 @@ export class SectionsRepo {
     const ids = (await this.list()).map((section) => section.id).filter((other) => other !== id);
     const index = beforeId === null ? -1 : ids.indexOf(beforeId);
     ids.splice(index === -1 ? ids.length : index, 0, id);
-    await this.sql`
-      update sections set position = ordered.position
-      from unnest(${this.sql.array(ids)}::int[]) with ordinality as ordered(id, position)
-      where sections.id = ordered.id`;
+    const ordered = sql<{
+      id: number;
+      position: number;
+    }>`unnest(${ids}::int[]) with ordinality`.as<'ordered'>(sql`ordered(id, position)`);
+    await this.db
+      .updateTable('sections')
+      .from(ordered)
+      .set((expr) => ({ position: expr.ref('ordered.position') }))
+      .whereRef('sections.id', '=', 'ordered.id')
+      .execute();
   }
 
   async delete(id: number): Promise<void> {
-    await this.sql`delete from sections where id = ${id}`;
+    await this.db.deleteFrom('sections').where('id', '=', id).execute();
   }
 }

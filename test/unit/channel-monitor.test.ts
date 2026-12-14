@@ -129,7 +129,6 @@ describe('ChannelMonitor', () => {
 
   it('survives a failing tick and schedules the next one', async () => {
     vi.useFakeTimers();
-    vi.spyOn(console, 'error').mockImplementation(() => {});
     const { monitor, repo } = setup([channel(1)], { latestMarkers: unchangedMarkers(1) });
     repo.listFollowed.mockRejectedValueOnce(new Error('connection reset'));
     monitor.start();
@@ -190,7 +189,6 @@ describe('ChannelMonitor', () => {
   });
 
   it('retries a failed subscribe only after a backoff', async () => {
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
     const subscribe = vi.fn(async () => {
       throw new Error('FLOOD_WAIT');
     });
@@ -204,7 +202,6 @@ describe('ChannelMonitor', () => {
     vi.spyOn(Date, 'now').mockReturnValue(Date.now() + 6 * MINUTE);
     await monitor.runOnce();
     expect(subscribe).toHaveBeenCalledTimes(2);
-    vi.restoreAllMocks();
   });
 
   it('collapses a burst of pushes into one sync that records the newest marker', async () => {

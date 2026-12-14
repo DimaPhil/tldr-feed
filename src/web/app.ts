@@ -3,8 +3,9 @@ import path from 'node:path';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { type Context, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
-import { UserError, errorMessage } from '../lib/errors.js';
-import { logEvent } from '../lib/log.js';
+import { routePath } from 'hono/route';
+import { UserError } from '../lib/errors.js';
+import { errorFields, logEvent, withLogContext } from '../lib/log.js';
 import { HTMX_FILE, PUBLIC_DIR, cacheControl } from './assets.js';
 import { csrfGuard } from './csrf-guard.js';
 import type { WebDeps } from './deps.js';
@@ -27,7 +28,18 @@ export function createApp(deps: WebDeps): Hono {
     const incoming = c.req.header('x-request-id');
     const requestId = incoming && /^[\w-]{1,64}$/.test(incoming) ? incoming : randomUUID();
     c.header('X-Request-Id', requestId);
-    await next();
+    const started = performance.now();
+    await withLogContext({ requestId }, async () => {
+      await next();
+      const status = c.res.status;
+      const route = routePath(c);
+      logEvent(status >= 500 ? 'error' : route === '/healthz' ? 'debug' : 'info', 'http.request', {
+        method: c.req.method,
+        route,
+        status,
+        durationMs: Math.round(performance.now() - started),
+      });
+    });
   });
 
   // Before the CSRF guard: the API is read-only and answers every method itself, in JSON.
@@ -72,12 +84,7 @@ export function createApp(deps: WebDeps): Hono {
     if (error instanceof HTTPException) return error.getResponse();
     if (error instanceof UserError) return c.text(error.message, 422);
     if ((error as { code?: string }).code === '23505') return c.text('Already exists', 409);
-    logEvent('error', 'http.error', {
-      requestId: c.res.headers.get('X-Request-Id') ?? undefined,
-      method: c.req.method,
-      path: c.req.path,
-      error: errorMessage(error),
-    });
+    logEvent('error', 'http.error', errorFields(error));
     return c.text(error.message || 'Unexpected error', 500);
   });
 

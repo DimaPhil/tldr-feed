@@ -2,7 +2,7 @@ import type { Channel } from '../../../domain/models.js';
 import { Icon, sourceIcon } from './icon.js';
 
 interface Props {
-  channel: Pick<Channel, 'id' | 'provider' | 'avatarUpdatedAt'>;
+  channel: Pick<Channel, 'provider' | 'avatarUrl'>;
   /** Source name, shown as the tooltip. */
   label: string;
   size?: number;
@@ -13,20 +13,15 @@ export function ChannelAvatar({ channel, label, size = 28 }: Props) {
   const icon = sourceIcon(channel.provider);
   return (
     <span class="channel-avatar" style={`--size: ${size}px`} data-tip={label}>
-      {channel.avatarUpdatedAt ? (
+      <Icon name={icon} size={Math.round(size * 0.55)} />
+      {channel.avatarUrl ? (
         <>
-          <img
-            src={`/channels/${channel.id}/avatar?v=${channel.avatarUpdatedAt.getTime()}`}
-            alt=""
-            loading="lazy"
-          />
+          <img src={channel.avatarUrl} referrerpolicy="no-referrer" alt="" loading="lazy" />
           <span class="source-badge">
             <Icon name={icon} size={9} />
           </span>
         </>
-      ) : (
-        <Icon name={icon} size={Math.round(size * 0.55)} />
-      )}
+      ) : null}
     </span>
   );
 }

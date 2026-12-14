@@ -1,5 +1,5 @@
 import type { Channel } from '../../../domain/models.js';
-import { type ChannelToggle, readOptions } from '../../../sources/channel-options.js';
+import type { ChannelToggle } from '../../../sources/channel-options.js';
 import { Icon } from './icon.js';
 
 /** The source's per-channel toggles (X: include reposts); nothing when it offers none. */
@@ -9,7 +9,6 @@ export function ChannelOptionsMenu(props: {
 }) {
   const { channel, toggles = [] } = props;
   if (toggles.length === 0) return null;
-  const options = readOptions(toggles, channel.options);
   return (
     <details class="menu" id="channel-options">
       <summary class="menu-button" data-tip="Channel options" aria-label="Channel options">
@@ -18,7 +17,7 @@ export function ChannelOptionsMenu(props: {
       </summary>
       <div class="menu-panel" role="menu">
         {toggles.map((toggle) => {
-          const enabled = options[toggle.key] ?? toggle.default;
+          const enabled = channel[toggle.key];
           return (
             <button
               type="button"

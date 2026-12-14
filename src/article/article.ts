@@ -19,48 +19,63 @@ export function parseFrameId(value: string): FrameId {
 }
 
 /** Position in the video; fits the `integer` columns that store it. */
-const atMs = z.number().min(0).max(2_000_000_000).transform(Math.round);
+const milliseconds = z.number().min(0).max(2_000_000_000);
+const roundedMs = milliseconds.transform(Math.round);
+const storedMs = milliseconds.int();
 const frameId = z
   .string()
   .regex(FRAME_ID)
   .transform((value) => value as FrameId);
 
 /** The `article` object of a Media Ingest `article` job, as stored in `posts.article`. */
-const articleSchema = z.object({
-  title: z.string().trim().min(1),
-  dek: z.string(),
-  takeaways: z.array(z.object({ label: z.string(), text: z.string(), atMs })),
-  sections: z
-    .array(
-      z.object({
-        heading: z.string(),
-        atMs,
-        paragraphs: z.array(z.string()),
-        figure: z.object({ frameId, atMs, caption: z.string(), alt: z.string() }).optional(),
-      }),
-    )
-    .min(1),
-  audience: z.string(),
-  categories: z.array(z.string()),
-  language: z.string(),
-});
+function articleDocument(object: typeof z.object | typeof z.strictObject, atMs: z.ZodType<number>) {
+  return object({
+    title: z.string().trim().min(1),
+    dek: z.string(),
+    takeaways: z.array(object({ label: z.string(), text: z.string(), atMs })),
+    sections: z
+      .array(
+        object({
+          heading: z.string(),
+          atMs,
+          paragraphs: z.array(z.string()),
+          figure: object({ frameId, atMs, caption: z.string(), alt: z.string() }).optional(),
+        }),
+      )
+      .min(1),
+    audience: z.string(),
+    categories: z.array(z.string()),
+    language: z.string(),
+  });
+}
+
+export const storedArticle = articleDocument(z.strictObject, storedMs);
+export const storedPreview = storedArticle
+  .pick({ title: true, dek: true, takeaways: true, audience: true })
+  .extend({ sections: storedArticle.shape.sections.element.pick({ figure: true }).array() });
+const articleSchema = articleDocument(z.object, roundedMs);
 
 export type Article = z.infer<typeof articleSchema>;
 export type ArticleSection = Article['sections'][number];
 
 const frameSchema = z.object({
   id: frameId,
-  atMs,
+  atMs: roundedMs,
   width: z.number().int().positive(),
   height: z.number().int().positive(),
 });
 
 const segmentSchema = z.object({
-  startMs: atMs,
-  endMs: atMs,
+  startMs: roundedMs,
+  endMs: roundedMs,
   text: z.string(),
   speaker: z.string().optional(),
 });
+
+const ordered = ({ startMs, endMs }: { startMs: number; endMs: number }) => endMs >= startMs;
+export const storedSegments = z.array(
+  segmentSchema.extend({ startMs: storedMs, endMs: storedMs }).strict().refine(ordered),
+);
 
 /**
  * What is used of a completed `article` job's result. The article and its frames must be well
@@ -70,7 +85,7 @@ const articleResultSchema = z.object({
   kind: z.literal('article'),
   article: articleSchema,
   frames: z.array(frameSchema),
-  segments: z.array(segmentSchema).catch([]),
+  segments: z.array(segmentSchema.refine(ordered)).catch([]),
   detectedLanguage: z.string().nullable().catch(null),
   provider: z.string().catch(''),
   model: z.string().catch(''),
@@ -79,8 +94,10 @@ const articleResultSchema = z.object({
       transcription: z
         .object({
           provider: z.string(),
-          engine: z.string().optional(),
-          model: z.string().nullish(),
+          engine: z.string().optional().catch(undefined),
+          model: z.string().nullish().catch(undefined),
+          trackKind: z.enum(['manual', 'automatic']).optional().catch(undefined),
+          language: z.string().trim().min(1).optional().catch(undefined),
         })
         .optional(),
     })

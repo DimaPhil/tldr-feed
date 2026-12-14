@@ -2,7 +2,7 @@ import type { PostsRepo } from '../db/posts-repo.js';
 import type { Post } from '../domain/models.js';
 import { type Clock, systemClock } from '../lib/clock.js';
 import { errorMessage, isTransient } from '../lib/errors.js';
-import { logEvent } from '../lib/log.js';
+import { errorFields, logEvent, withLogContext } from '../lib/log.js';
 import { type Sleep, sleep as defaultSleep } from '../lib/sleep.js';
 
 export interface Analyzer {
@@ -96,11 +96,11 @@ export class AnalysisQueue {
     void this.posts.queueFollowed().then(
       (queued) => {
         if (queued > 0) {
-          console.info(`analysis: queued ${queued} waiting post(s)`);
+          logEvent('info', 'analysis.sweep', { queued });
           this.wake();
         }
       },
-      (error: unknown) => console.warn(`analysis: startup sweep failed: ${errorMessage(error)}`),
+      (error: unknown) => logEvent('warn', 'analysis.sweep_failed', errorFields(error)),
     );
   }
 
@@ -114,6 +114,7 @@ export class AnalysisQueue {
   /** Every enqueue must go through here (not `PostsRepo`): idle workers rely on the wake. */
   async enqueue(postId: number): Promise<void> {
     await this.posts.enqueue(postId);
+    logEvent('info', 'analysis.enqueued', { postId });
     this.wake();
   }
 
@@ -136,54 +137,70 @@ export class AnalysisQueue {
     const { id, claimToken } = claim;
     // Before any other await: another worker's lease check must already see it as ours.
     this.active.add(id);
+    await withLogContext({ jobId: `${id}:${claimToken}`, postId: id }, () =>
+      this.runClaim(id, claimToken, claim.waitMs),
+    );
+    return true;
+  }
+
+  private async runClaim(id: number, claimToken: number, waitMs?: number): Promise<void> {
+    const started = this.clock.now();
+    logEvent('info', 'analysis.started', { waitMs });
     const heartbeat = this.clock.setInterval(
       () =>
-        void this.posts.heartbeat(id, claimToken).catch((error: unknown) =>
-          logEvent('warn', 'analysis.heartbeat_failed', {
-            postId: id,
-            error: errorMessage(error),
-          }),
-        ),
+        void this.posts
+          .heartbeat(id, claimToken)
+          .catch((error: unknown) =>
+            logEvent('warn', 'analysis.heartbeat_failed', errorFields(error)),
+          ),
       this.leaseMs / 3,
     );
     try {
       const post = await this.posts.get(id);
-      if (post && post.claimToken === claimToken) await this.analyze(post, claimToken);
+      if (post && post.claimToken === claimToken) await this.analyze(post, claimToken, started);
+      else logEvent('warn', 'analysis.claim_lost', { durationMs: this.clock.now() - started });
+    } catch (error) {
+      logEvent('error', 'analysis.claim_error', {
+        durationMs: this.clock.now() - started,
+        ...errorFields(error),
+      });
+      throw error;
     } finally {
       this.clock.clearInterval(heartbeat);
       this.active.delete(id);
     }
-    return true;
   }
 
-  private async analyze(post: Post, claimToken: number): Promise<void> {
-    const started = this.clock.now();
+  private async analyze(post: Post, claimToken: number, started: number): Promise<void> {
     try {
       await this.analyzer.analyze(post);
       this.completedCount++;
+      logEvent('info', 'analysis.completed', {
+        attempts: post.attempts,
+        durationMs: this.clock.now() - started,
+      });
     } catch (error) {
       const message = errorMessage(error);
       const delay = isTransient(error) ? RETRY_DELAYS_MS[post.attempts - 1] : undefined;
       if (delay === undefined) {
+        await this.posts.fail(post.id, message, claimToken);
         this.failedCount++;
         logEvent('warn', 'analysis.failed', {
-          postId: post.id,
           attempts: post.attempts,
           durationMs: this.clock.now() - started,
-          error: message,
+          ...errorFields(error),
         });
-        await this.posts.fail(post.id, message, claimToken);
         return;
       }
-      this.retriedCount++;
-      logEvent('warn', 'analysis.retry_scheduled', {
-        postId: post.id,
-        attempts: post.attempts,
-        delaySec: delay / 1000,
-        error: message,
-      });
       // Held back in the database; idle workers schedule their next look for when it is due.
       await this.posts.retryLater(post.id, message, delay, claimToken);
+      this.retriedCount++;
+      logEvent('warn', 'analysis.retry_scheduled', {
+        durationMs: this.clock.now() - started,
+        attempts: post.attempts,
+        delayMs: delay,
+        ...errorFields(error),
+      });
     }
   }
 
@@ -194,7 +211,10 @@ export class AnalysisQueue {
         if (await this.runOnce()) continue;
         wait = await this.untilLeaseExpiry();
       } catch (error) {
-        console.error(`analysis: worker error: ${errorMessage(error)}`);
+        logEvent('error', 'analysis.worker_error', {
+          ...errorFields(error),
+          delayMs: this.errorRetryMs,
+        });
         wait = this.errorRetryMs;
       }
       if (this.running) await this.idle(wait);

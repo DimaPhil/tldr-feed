@@ -1,6 +1,6 @@
 import type { ChannelsRepo } from '../db/channels-repo.js';
 import type { PostFilter, PostPageCursor, PostsRepo } from '../db/posts-repo.js';
-import type { Channel, Post } from '../domain/models.js';
+import type { Channel, Post, PostPreview } from '../domain/models.js';
 import { errorMessage } from '../lib/errors.js';
 import type { ChannelService } from './channel-service.js';
 
@@ -8,7 +8,7 @@ const FEED_PAGE_SIZE = 20;
 const MAX_HISTORY_FETCHES = 3;
 
 export interface FeedPage {
-  posts: Post[];
+  posts: PostPreview[];
   /** Cursor for the next page (possibly empty: from the top), or null at the end. */
   next: string | null;
   /** Older posts could not be pulled from the source; `next` retries. */

@@ -78,6 +78,23 @@ describe('article result validation', () => {
     });
   });
 
+  it.each(['manual', 'automatic'])('keeps %s caption metadata independently', (trackKind) => {
+    const transcription = {
+      provider: 'youtube',
+      trackKind,
+      language: 'ru',
+      engine: 1,
+      model: false,
+    };
+    const parsed = parseArticleResult({ ...result, provenance: { transcription } });
+    expect(parsed.provenance.transcription).toEqual({
+      provider: 'youtube',
+      trackKind,
+      language: 'ru',
+    });
+    expect(parsed.segments).toEqual(result.segments);
+  });
+
   it('accepts a result whose transcript or provenance is missing or malformed', () => {
     const { segments: _s, provenance: _p, detectedLanguage: _l, ...bare } = result;
     for (const odd of [bare, { ...result, segments: [{ text: 'no times' }], provenance: 7 }])

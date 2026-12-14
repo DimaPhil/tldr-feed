@@ -139,7 +139,6 @@ describe('AnalysisQueue', () => {
 
   it('retries soon after a database error instead of idling', async () => {
     vi.useFakeTimers();
-    vi.spyOn(console, 'error').mockImplementation(() => {});
     const posts = fakePosts();
     posts.claimNext.mockRejectedValueOnce(new Error('connection reset'));
     const queue = new AnalysisQueue(
@@ -172,7 +171,6 @@ describe('AnalysisQueue', () => {
   });
 
   it('holds transient failures back for a retry until the attempts run out', async () => {
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
     const posts = fakePosts();
     const queue = new AnalysisQueue(
       posts as unknown as PostsRepo,

@@ -1,5 +1,5 @@
 import { type Article, type PostFrame, formatTimestamp } from '../../../article/article.js';
-import type { Post } from '../../../domain/models.js';
+import type { Post, PostPreview } from '../../../domain/models.js';
 import { youtubeWatchUrl } from '../../../sources/youtube/timestamps.js';
 import { Icon } from './icon.js';
 import { TimestampLink } from './timestamp.js';
@@ -24,7 +24,13 @@ export function AtLink({ watchUrl, atMs }: { watchUrl: string | null; atMs: numb
   );
 }
 
-export function Takeaways({ article, watchUrl }: { article: Article; watchUrl: string | null }) {
+export function Takeaways({
+  article,
+  watchUrl,
+}: {
+  article: Pick<Article, 'takeaways'>;
+  watchUrl: string | null;
+}) {
   if (article.takeaways.length === 0) return null;
   return (
     <ul class="takeaways">
@@ -55,7 +61,13 @@ export function FrameImage({ figure, frames }: { figure: Figure; frames: PostFra
 }
 
 /** The article as shown on a feed card: what it says in brief, one frame, and the way in. */
-export function ArticleBrief({ post, article }: { post: Post; article: Article }) {
+export function ArticleBrief({
+  post,
+  article,
+}: {
+  post: PostPreview;
+  article: NonNullable<PostPreview['article']>;
+}) {
   const watchUrl = youtubeWatchUrl(post);
   const figure = article.sections
     .map((section) => section.figure)

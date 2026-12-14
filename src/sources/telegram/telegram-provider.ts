@@ -1,6 +1,7 @@
 import { CONTENT_TYPES } from '../../domain/content-type.js';
 import { UserError } from '../../lib/errors.js';
-import { HttpError, type Image, fetchImage, fetchJson, joinUrl } from '../../lib/http.js';
+import { HttpError, fetchJson, joinUrl } from '../../lib/http.js';
+import { logEvent } from '../../lib/log.js';
 import { readEventStream } from '../../lib/sse.js';
 import type { SettingsReader } from '../../settings/settings-store.js';
 import type { ChannelRef, PostPage, ResolvedChannel, SourceProvider } from '../source-provider.js';
@@ -62,13 +63,6 @@ export class TelegramProvider implements SourceProvider {
     };
   }
 
-  async avatar(channel: ChannelRef): Promise<Image | null> {
-    const { url, headers } = await this.request(
-      `/chats/${encodeURIComponent(channel.externalId)}/photo`,
-    );
-    return fetchImage(url, { headers });
-  }
-
   /** One proxy call per 100 channels; only joined channels report their newest message. */
   async latestMarkers(channels: ChannelRef[]): Promise<Map<string, string | null>> {
     const markers = new Map<string, string | null>();
@@ -92,7 +86,7 @@ export class TelegramProvider implements SourceProvider {
     const { url, headers } = await this.request(
       `/chats/${encodeURIComponent(channel.externalId)}/join`,
     );
-    await fetchJson(url, { method: 'POST', headers });
+    await fetchJson(url, { service: this.id, method: 'POST', headers });
   }
 
   /** New-message notifications for joined channels, streamed by the proxy. */
@@ -115,13 +109,13 @@ export class TelegramProvider implements SourceProvider {
     await readEventStream(response, idleMs, ({ event, data }) => {
       // The proxy names why it ended a stream (overflow, telegram-disconnected, …); the caller
       // reconnects and the next tick's batched check re-syncs whatever was missed.
-      if (event === 'closed') console.info(`telegram: push stream closed: ${data.slice(0, 200)}`);
+      if (event === 'closed') logEvent('info', 'telegram.stream_closed');
       if (event !== 'message') return;
       let message: { chat_id?: unknown; message_id?: unknown };
       try {
         message = JSON.parse(data) as typeof message;
       } catch {
-        console.warn(`telegram: ignored malformed push: ${data.slice(0, 200)}`);
+        logEvent('warn', 'telegram.malformed_push');
         return;
       }
       if (typeof message.chat_id !== 'string') return;
@@ -134,7 +128,7 @@ export class TelegramProvider implements SourceProvider {
 
   private async get<T>(path: string): Promise<Envelope<T>> {
     const { url, headers } = await this.request(path);
-    return fetchJson(url, { headers });
+    return fetchJson(url, { service: this.id, headers });
   }
 
   private async request(path: string) {

@@ -1,30 +1,47 @@
 import type { ChannelsRepo } from '../db/channels-repo.js';
 import type { Channel } from '../domain/models.js';
-import { errorMessage } from '../lib/errors.js';
-import { fetchImage } from '../lib/http.js';
+import { errorFields, logEvent } from '../lib/log.js';
 import type { SourceRegistry } from '../sources/source-registry.js';
 
-/** Fetches channel avatars from their sources. Best effort: failures only log. */
+const PUBLIC_AVATAR =
+  /^https:\/\/(?:pbs\.twimg\.com|yt3\.(?:ggpht|googleusercontent)\.com|cdn\.discordapp\.com)\/[^?#\s]+(?:\?size=64)?$/;
+
 export class AvatarService {
   constructor(
     private readonly sources: SourceRegistry,
     private readonly channels: ChannelsRepo,
   ) {}
 
-  /** `knownUrl` skips the source lookup when resolving the channel already returned it. */
-  async refresh(channel: Channel, knownUrl?: string): Promise<void> {
-    const provider = this.sources.get(channel.provider);
-    if (!knownUrl && !provider.avatar) return;
+  private async lookup(channel: Channel, knownUrl?: string): Promise<string | null> {
     try {
-      const avatar = knownUrl ? await fetchImage(knownUrl) : await provider.avatar!(channel);
-      if (avatar) await this.channels.saveAvatar(channel.id, avatar);
+      const url = knownUrl ?? (await this.sources.get(channel.provider).avatarUrl?.(channel));
+      return url && PUBLIC_AVATAR.test(url) ? url : null;
     } catch (error) {
-      console.warn(`avatar: ${channel.provider} ${channel.handle}: ${errorMessage(error)}`);
+      logEvent('warn', 'avatar.lookup_failed', { channelId: channel.id, ...errorFields(error) });
+      return null;
     }
   }
 
-  /** Fills in avatars for channels added before avatars existed (or whose fetch failed). */
+  async refresh(channel: Channel, knownUrl?: string): Promise<void> {
+    const url = await this.lookup(channel, knownUrl);
+    if (!url) return;
+    try {
+      await this.channels.saveAvatars([{ id: channel.id, url }]);
+    } catch (error) {
+      logEvent('warn', 'avatar.save_failed', { channelId: channel.id, ...errorFields(error) });
+    }
+  }
+
   async backfill(): Promise<void> {
-    for (const channel of await this.channels.listWithoutAvatar()) await this.refresh(channel);
+    const providers = this.sources
+      .list()
+      .filter((source) => source.avatarUrl)
+      .map((source) => source.id);
+    const avatars = [];
+    for (const channel of await this.channels.listWithoutAvatar(providers)) {
+      const url = await this.lookup(channel);
+      if (url) avatars.push({ id: channel.id, url });
+    }
+    await this.channels.saveAvatars(avatars);
   }
 }

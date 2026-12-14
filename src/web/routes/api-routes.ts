@@ -6,7 +6,14 @@ import { postMarkdown, postTitle } from '../../article/article-markdown.js';
 import { transcriptMarkdown } from '../../article/transcript.js';
 import { decodeCursor, encodeCursor } from '../../channels/post-feed.js';
 import type { PostListFilter } from '../../db/posts-repo.js';
-import { type Channel, POST_STATUSES, type Post, isPostStatus } from '../../domain/models.js';
+import {
+  type Channel,
+  POST_STATUSES,
+  type Post,
+  type PostPreview,
+  isPostStatus,
+} from '../../domain/models.js';
+import { errorFields, logEvent } from '../../lib/log.js';
 import type { WebDeps } from '../deps.js';
 import { found, intParam, requestOrigin } from '../http-helpers.js';
 
@@ -47,7 +54,7 @@ export function apiRoutes(deps: WebDeps): Hono {
     if (error instanceof ApiError) return fail(c, error);
     if (error instanceof HTTPException && error.status === 404)
       return fail(c, new ApiError(404, 'not_found', 'Not found'));
-    console.error(error);
+    logEvent('error', 'http.error', errorFields(error));
     return fail(c, new ApiError(500, 'internal_error', 'Unexpected error'));
   });
 
@@ -156,7 +163,7 @@ function listParams(query: Record<string, string>) {
 }
 
 /** A post as listed: enough to pick what to read. */
-export function postItem(post: Post, channel: Channel | undefined, origin: string) {
+export function postItem(post: PostPreview, channel: Channel | undefined, origin: string) {
   const brief = (post.article?.dek || post.summary || '').replace(/\s+/gu, ' ').trim();
   const page = `${origin}/posts/${post.id}/article`;
   return {

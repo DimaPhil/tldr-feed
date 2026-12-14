@@ -26,6 +26,7 @@ import {
 import { TransientError, UserError, errorMessage, isTransient } from '../lib/errors.js';
 import type { Image } from '../lib/http.js';
 import { invariant } from '../lib/invariant.js';
+import { logEvent } from '../lib/log.js';
 import type { SourceRegistry } from '../sources/source-registry.js';
 import { timestampPattern, youtubeWatchUrl } from '../sources/youtube/timestamps.js';
 import type { MediaJobKind } from '../media-ingest/media-ingest-client.js';
@@ -271,7 +272,7 @@ export class PostAnalyzer {
       const meta = listed.get(figure.frameId);
       const fault = meta ? await this.copyFrame(figure.frameId) : 'not among the result’s frames';
       if (meta && !fault) kept.set(figure.frameId, { frameId: figure.frameId, ...meta });
-      else console.warn(`frames: dropped ${figure.frameId}: ${fault}`);
+      else logEvent('warn', 'frames.dropped', { reason: fault });
     }
     return kept;
   }
@@ -284,7 +285,7 @@ export class PostAnalyzer {
       image = await this.deps.media.frame(id);
     } catch (error) {
       if (isTransient(error)) throw error;
-      return errorMessage(error);
+      return 'download failed';
     }
     if (!image) return 'not found';
     if (!matchesFrameId(id, image.data)) return 'content does not match its id';
@@ -342,13 +343,22 @@ function textInput(post: Post, media: MediaOutcome[], context: string): string {
 export function transcriptOf(result: ArticleResult): PostTranscript | null {
   const segments = result.segments.filter((segment) => segment.text.trim());
   if (segments.length === 0) return null;
-  const { provider = '', engine = '', model } = result.provenance.transcription ?? {};
+  const {
+    provider = '',
+    engine,
+    model,
+    trackKind,
+    language,
+  } = result.provenance.transcription ?? {};
+  const youtube = provider === 'youtube';
   return {
     segments,
     durationMs: Math.max(...segments.map((segment) => segment.endMs)),
-    language: result.detectedLanguage,
+    language: result.detectedLanguage?.trim() || (youtube && language) || null,
     writer: result.provider,
     writerModel: result.model,
-    engine: [provider, engine || model].filter(Boolean).join(' '),
+    engine: (youtube ? ['YouTube', trackKind, 'captions'] : [provider, engine || model])
+      .filter(Boolean)
+      .join(' '),
   };
 }

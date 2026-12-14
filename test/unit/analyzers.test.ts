@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { describe, expect, it, vi } from 'vitest';
-import { type ArticleResult, parseFrameId } from '../../src/article/article.js';
+import { type ArticleResult, parseArticleResult, parseFrameId } from '../../src/article/article.js';
 import { MediaAnalyzer } from '../../src/analysis/media-analyzer.js';
 import {
   PostAnalyzer,
@@ -489,6 +489,49 @@ describe('PostAnalyzer', () => {
       7,
     );
     expect(transcriptOf({ ...articleResult, segments: [] })).toBeNull();
+  });
+
+  it.each([
+    ['manual', 'ru', null, 'YouTube manual captions', 'ru'],
+    ['automatic', 'ru', 'en', 'YouTube automatic captions', 'en'],
+    ['unknown', 'ru', '  ', 'YouTube captions', 'ru'],
+    ['automatic', 42, null, 'YouTube automatic captions', null],
+    [undefined, undefined, null, 'YouTube captions', null],
+  ])(
+    'attributes %s captions with track language %s',
+    (trackKind, source, detectedLanguage, engine, language) => {
+      const segments = [{ startMs: 400, endMs: 1700, text: 'пример' }];
+      const transcription = {
+        provider: 'youtube',
+        trackKind,
+        language: source,
+        format: 'vtt',
+        sha256: 'a'.repeat(64),
+        parserVersion: '1',
+      };
+      const parsed = parseArticleResult({
+        ...articleResult,
+        detectedLanguage,
+        segments,
+        provenance: { transcription },
+      });
+      expect(transcriptOf(parsed)).toEqual({
+        ...TRANSCRIPT,
+        segments,
+        durationMs: 1700,
+        engine,
+        language,
+      });
+    },
+  );
+
+  it('keeps local, legacy and silent results independent of captions', () => {
+    expect(transcriptOf(parseArticleResult(articleResult))).toEqual(TRANSCRIPT);
+    expect(transcriptOf(parseArticleResult({ ...articleResult, provenance: undefined }))).toEqual({
+      ...TRANSCRIPT,
+      engine: '',
+    });
+    expect(transcriptOf(parseArticleResult({ ...articleResult, segments: [] }))).toBeNull();
   });
 
   it('keeps Gemini on understanding jobs, and keys the two job kinds apart', async () => {

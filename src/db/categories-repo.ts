@@ -1,39 +1,64 @@
+import { sql } from 'kysely';
 import type { Category } from '../domain/models.js';
-import type { Sql } from './client.js';
+import { database, type Sql } from './client.js';
 
 /** Categories; posts store category names, so renames and deletes are applied to them too. */
 export class CategoriesRepo {
-  constructor(private readonly sql: Sql) {}
+  private readonly db;
+
+  constructor(client: Sql) {
+    this.db = database(client);
+  }
 
   list(): Promise<Category[]> {
-    return this.sql<Category[]>`select id, name, description from categories order by name`;
+    return this.db
+      .selectFrom('categories')
+      .select(['id', 'name', 'description'])
+      .orderBy('name')
+      .execute();
   }
 
   async create(name: string, description: string): Promise<void> {
-    await this.sql`insert into categories (name, description) values (${name}, ${description})`;
+    await this.db.insertInto('categories').values({ name, description }).execute();
   }
 
   async update(id: number, name: string, description: string): Promise<void> {
-    await this.sql.begin(async (tx) => {
-      const [old] = await tx<{ name: string }[]>`
-        select name from categories where id = ${id} for update`;
-      await tx`update categories set name = ${name}, description = ${description} where id = ${id}`;
-      if (old && old.name !== name) {
-        await tx`
-          update posts set categories = array_replace(categories, ${old.name}, ${name})
-          where categories @> array[${old.name}]::text[]`;
+    await this.db.transaction().execute(async (tx) => {
+      const old = await tx
+        .selectFrom('categories')
+        .select('name')
+        .where('id', '=', id)
+        .forUpdate()
+        .executeTakeFirst();
+      if (!old) return;
+      await tx.updateTable('categories').set({ name, description }).where('id', '=', id).execute();
+      if (old.name !== name) {
+        await tx
+          .updateTable('posts')
+          .set(({ fn, val }) => ({
+            categories: fn<string[]>('array_replace', ['categories', val(old.name), val(name)]),
+          }))
+          .where('categories', '@>', sql<string[]>`array[${old.name}]::text[]`)
+          .execute();
       }
     });
   }
 
   async delete(id: number): Promise<void> {
-    await this.sql.begin(async (tx) => {
-      const [old] = await tx<{ name: string }[]>`
-        delete from categories where id = ${id} returning name`;
+    await this.db.transaction().execute(async (tx) => {
+      const old = await tx
+        .deleteFrom('categories')
+        .where('id', '=', id)
+        .returning('name')
+        .executeTakeFirst();
       if (old) {
-        await tx`
-          update posts set categories = array_remove(categories, ${old.name})
-          where categories @> array[${old.name}]::text[]`;
+        await tx
+          .updateTable('posts')
+          .set(({ fn, val }) => ({
+            categories: fn<string[]>('array_remove', ['categories', val(old.name)]),
+          }))
+          .where('categories', '@>', sql<string[]>`array[${old.name}]::text[]`)
+          .execute();
       }
     });
   }

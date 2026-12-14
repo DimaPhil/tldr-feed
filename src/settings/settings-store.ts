@@ -1,5 +1,6 @@
-import type { Sql } from '../db/client.js';
+import { database, type Sql } from '../db/client.js';
 import { UserError } from '../lib/errors.js';
+import { logEvent } from '../lib/log.js';
 import type { SettingKey } from './definitions.js';
 import type { SecretBox } from './secret-box.js';
 
@@ -14,6 +15,7 @@ export interface SettingsReader {
  * environment defaults apply until a value is saved.
  */
 export class SettingsStore implements SettingsReader {
+  private readonly db;
   private cache: Map<string, string> | null = null;
   /** Coalesces concurrent cold loads into one DB round trip (critical on Neon). */
   private inflight: { writes: number; promise: Promise<Map<string, string>> } | null = null;
@@ -21,10 +23,12 @@ export class SettingsStore implements SettingsReader {
   private writes = 0;
 
   constructor(
-    private readonly sql: Sql,
+    client: Sql,
     private readonly box: SecretBox,
     private readonly defaults: Partial<Record<SettingKey, string>> = {},
-  ) {}
+  ) {
+    this.db = database(client);
+  }
 
   async get(key: SettingKey): Promise<string | null> {
     return (await this.load()).get(key) ?? this.defaults[key] ?? null;
@@ -47,15 +51,22 @@ export class SettingsStore implements SettingsReader {
 
   async set(key: SettingKey, value: string): Promise<void> {
     const sealed = this.box.encrypt(value);
-    await this.sql`
-      insert into settings (key, value) values (${key}, ${sealed})
-      on conflict (key) do update set value = excluded.value, updated_at = now()`;
+    await this.db
+      .insertInto('settings')
+      .values({ key, value: sealed })
+      .onConflict((conflict) =>
+        conflict.column('key').doUpdateSet(({ ref, fn }) => ({
+          value: ref('excluded.value'),
+          updatedAt: fn<Date>('now'),
+        })),
+      )
+      .execute();
     this.writes++;
     this.cache = null;
   }
 
   async clear(key: SettingKey): Promise<void> {
-    await this.sql`delete from settings where key = ${key}`;
+    await this.db.deleteFrom('settings').where('key', '=', key).execute();
     this.writes++;
     this.cache = null;
   }
@@ -64,7 +75,10 @@ export class SettingsStore implements SettingsReader {
     if (this.cache) return Promise.resolve(this.cache);
     if (this.inflight && this.inflight.writes === this.writes) return this.inflight.promise;
     const writes = this.writes;
-    const promise = this.sql<{ key: string; value: string }[]>`select key, value from settings`
+    const promise = this.db
+      .selectFrom('settings')
+      .select(['key', 'value'])
+      .execute()
       .then((rows) => {
         const values = new Map(rows.flatMap((row) => this.open(row.key, row.value)));
         // A write during the query may be missing from its result: use it once, reload next time.
@@ -83,7 +97,7 @@ export class SettingsStore implements SettingsReader {
     try {
       return [[key, this.box.decrypt(sealed)]];
     } catch {
-      console.warn(`settings: cannot decrypt "${key}"; re-enter it in Admin`);
+      logEvent('warn', 'settings.decryptFailed', { key });
       return [];
     }
   }

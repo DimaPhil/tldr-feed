@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { UserError } from '../../src/lib/errors.js';
-import { findToggle, readOptions } from '../../src/sources/channel-options.js';
+import { findToggle } from '../../src/sources/channel-options.js';
 import {
   type FxStatus,
   type FxTimelineEntry,
@@ -57,8 +57,6 @@ describe('x handle', () => {
 });
 
 describe('x posts', () => {
-  afterEach(() => vi.restoreAllMocks());
-
   it('keeps own posts and drops reposts and replies to others', () => {
     const entries: FxTimelineEntry[] = [
       status('10', { reposted_by: OWNER, author: OTHER }),
@@ -216,17 +214,14 @@ describe('x posts', () => {
   });
 
   it('survives a thread entry without statuses', () => {
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
     const broken = { type: 'thread', conversation_id: '1' } as unknown as FxTimelineEntry;
     expect(xPosts([status('71'), broken, status('69')], '1').map((p) => p.externalId)).toEqual([
       '71',
       '69',
     ]);
-    vi.restoreAllMocks();
   });
 
   it('skips a malformed entry instead of failing the page', () => {
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
     const broken = status('70', {
       media: { all: [{ type: 'photo', url: 'not a url' }] },
     });
@@ -234,7 +229,6 @@ describe('x posts', () => {
       '71',
       '69',
     ]);
-    vi.restoreAllMocks();
   });
 
   it('caps the newest reposts by the fetch time, or the page itself on older pages', () => {
@@ -260,14 +254,7 @@ describe('x posts', () => {
 });
 
 describe('channel options', () => {
-  const toggles = [{ key: 'reposts', label: 'Reposts', tip: '', default: false }] as const;
-
-  it('reads stored JSON leniently: unknown keys ignored, missing or malformed ones defaulted', () => {
-    expect(readOptions(toggles, { reposts: true, removed: 1 })).toEqual({ reposts: true });
-    expect(readOptions(toggles, { reposts: 'yes' })).toEqual({ reposts: false });
-    expect(readOptions(toggles, null)).toEqual({ reposts: false });
-    expect(readOptions(toggles, undefined)).toEqual({ reposts: false });
-  });
+  const toggles = [{ key: 'reposts', label: 'Reposts', tip: '' }] as const;
 
   it('rejects options the source does not declare', () => {
     expect(findToggle(toggles, 'reposts').key).toBe('reposts');
@@ -397,14 +384,13 @@ describe('x provider', () => {
       },
     });
     const provider = new XProvider('https://fx.test/2', () => 2_000_000_000_000);
-    const ids = async (options?: Record<string, unknown>) =>
-      (await provider.fetchPage({ ...channel, options }, null, 20)).posts.map((p) => p.externalId);
+    const ids = async (reposts?: boolean) =>
+      (await provider.fetchPage({ ...channel, reposts }, null, 20)).posts.map((p) => p.externalId);
     expect(await ids()).toEqual(['70']);
-    expect(await ids({ reposts: false })).toEqual(['70']);
-    expect(await ids({ reposts: true })).toEqual(['71', '70']);
+    expect(await ids(false)).toEqual(['70']);
+    expect(await ids(true)).toEqual(['71', '70']);
     expect(
-      (await provider.fetchPage({ ...channel, options: { reposts: true } }, null, 20)).posts[0]
-        ?.publishedAt,
+      (await provider.fetchPage({ ...channel, reposts: true }, null, 20)).posts[0]?.publishedAt,
     ).toEqual(new Date(2_000_000_000_000 - 1));
   });
 });

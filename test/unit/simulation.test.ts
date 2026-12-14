@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { AnalysisQueue, RETRY_DELAYS_MS } from '../../src/analysis/analysis-queue.js';
 import type { ChannelService } from '../../src/channels/channel-service.js';
 import type { ChannelsRepo } from '../../src/db/channels-repo.js';
@@ -6,7 +6,6 @@ import type { PostClaim, PostsRepo } from '../../src/db/posts-repo.js';
 import type { Channel, Post, PostStatus } from '../../src/domain/models.js';
 import type { Clock } from '../../src/lib/clock.js';
 import { TransientError } from '../../src/lib/errors.js';
-import { logEvent } from '../../src/lib/log.js';
 import { ChannelMonitor } from '../../src/monitor/channel-monitor.js';
 import type { SourceProvider } from '../../src/sources/source-provider.js';
 import { SourceRegistry } from '../../src/sources/source-registry.js';
@@ -307,79 +306,72 @@ async function runChaosSimulation(seed: number): Promise<{ trace: string[]; rows
   crashed.claimedAt = clock.now() - 4 * 60_000;
   zombies.push({ id: 1, claimToken: 1, version: 1 });
 
-  const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-  const info = vi.spyOn(console, 'info').mockImplementation(() => {});
-  try {
-    const queue = new AnalysisQueue(
-      db as unknown as PostsRepo,
-      {
-        analyze: async (post) => {
-          const seenVersion = Number(post.text.slice(1));
-          const workMs = rng.int(1000, 15_000);
-          await clock.sleep(workMs);
+  const queue = new AnalysisQueue(
+    db as unknown as PostsRepo,
+    {
+      analyze: async (post) => {
+        const seenVersion = Number(post.text.slice(1));
+        const workMs = rng.int(1000, 15_000);
+        await clock.sleep(workMs);
 
-          // Randomly grow post content mid-analysis.
-          if (rng.bool(0.25)) {
-            db.growContent(post.id);
-            trace.push(`t=${clock.now()} grow post=${post.id}`);
-          }
+        // Randomly grow post content mid-analysis.
+        if (rng.bool(0.25)) {
+          db.growContent(post.id);
+          trace.push(`t=${clock.now()} grow post=${post.id}`);
+        }
 
-          // Randomly inject transient 503 or permanent failure.
-          const roll = rng.next();
-          if (roll < 0.35) {
-            trace.push(`t=${clock.now()} transient post=${post.id} attempt=${post.attempts}`);
-            throw new TransientError('503 upstream busy');
-          }
-          if (roll < 0.45 && post.id === 8) {
-            trace.push(`t=${clock.now()} permanent post=${post.id}`);
-            throw new Error('400 malformed media');
-          }
+        // Randomly inject transient 503 or permanent failure.
+        const roll = rng.next();
+        if (roll < 0.35) {
+          trace.push(`t=${clock.now()} transient post=${post.id} attempt=${post.attempts}`);
+          throw new TransientError('503 upstream busy');
+        }
+        if (roll < 0.45 && post.id === 8) {
+          trace.push(`t=${clock.now()} permanent post=${post.id}`);
+          throw new Error('400 malformed media');
+        }
 
-          trace.push(`t=${clock.now()} complete post=${post.id} v=${seenVersion}`);
-          await db.complete(post.id, `sum-v${seenVersion}`, [], null, post.claimToken, seenVersion);
-        },
+        trace.push(`t=${clock.now()} complete post=${post.id} v=${seenVersion}`);
+        await db.complete(post.id, `sum-v${seenVersion}`, [], null, post.claimToken, seenVersion);
       },
-      {
-        concurrency: 3,
-        leaseMs: 5 * 60_000,
-        idleMs: 30 * 60_000,
-        clock,
-        sleep: clock.sleep,
-      },
-    );
+    },
+    {
+      concurrency: 3,
+      leaseMs: 5 * 60_000,
+      idleMs: 30 * 60_000,
+      clock,
+      sleep: clock.sleep,
+    },
+  );
 
-    queue.start();
-    // Advance 4 virtual hours in 1-minute slices, injecting zombie writes & checking invariants.
-    for (let minute = 0; minute < 240; minute++) {
-      await clock.advanceBy(60_000);
-      if (minute === 10 && zombies.length > 0) {
-        const z = zombies[0]!;
-        await db.complete(z.id, 'ZOMBIE_CORRUPTION', [], null, z.claimToken, z.version);
-        await db.fail(z.id, 'ZOMBIE_ERROR', z.claimToken);
-        trace.push(`t=${clock.now()} zombie_attempted post=${z.id}`);
-      }
-      // Continuous safety invariants at every virtual minute.
-      for (const row of db.rows.values()) {
-        expect(row.summary).not.toBe('ZOMBIE_CORRUPTION');
-        expect(row.error).not.toBe('ZOMBIE_ERROR');
-        expect(row.attempts).toBeLessThanOrEqual(RETRY_DELAYS_MS.length + 1);
-      }
+  queue.start();
+  // Advance 4 virtual hours in 1-minute slices, injecting zombie writes & checking invariants.
+  for (let minute = 0; minute < 240; minute++) {
+    await clock.advanceBy(60_000);
+    if (minute === 10 && zombies.length > 0) {
+      const z = zombies[0]!;
+      await db.complete(z.id, 'ZOMBIE_CORRUPTION', [], null, z.claimToken, z.version);
+      await db.fail(z.id, 'ZOMBIE_ERROR', z.claimToken);
+      trace.push(`t=${clock.now()} zombie_attempted post=${z.id}`);
     }
-
-    await queue.stop();
-    const rows = [...db.rows.values()].toSorted((a, b) => a.id - b.id);
-    for (const row of rows) {
-      expect(['done', 'failed']).toContain(row.status);
-      if (row.status === 'done') {
-        expect(row.analyzedVersion).toBe(row.version);
-        expect(row.contentChanged).toBe(false);
-      }
+    // Continuous safety invariants at every virtual minute.
+    for (const row of db.rows.values()) {
+      expect(row.summary).not.toBe('ZOMBIE_CORRUPTION');
+      expect(row.error).not.toBe('ZOMBIE_ERROR');
+      expect(row.attempts).toBeLessThanOrEqual(RETRY_DELAYS_MS.length + 1);
     }
-    return { trace, rows };
-  } finally {
-    warn.mockRestore();
-    info.mockRestore();
   }
+
+  await queue.stop();
+  const rows = [...db.rows.values()].toSorted((a, b) => a.id - b.id);
+  for (const row of rows) {
+    expect(['done', 'failed']).toContain(row.status);
+    if (row.status === 'done') {
+      expect(row.analyzedVersion).toBe(row.version);
+      expect(row.contentChanged).toBe(false);
+    }
+  }
+  return { trace, rows };
 }
 
 describe('deterministic simulation testing (DST) & record-and-replay', () => {
@@ -414,8 +406,8 @@ describe('deterministic simulation testing (DST) & record-and-replay', () => {
       lastError: null,
       latestMarker: 'm1',
       syncedAt: new Date(clock.now()),
-      avatarUpdatedAt: null,
-      options: {},
+      avatarUrl: null,
+      reposts: false,
       mediaProvider: null,
       createdAt: new Date(clock.now() - 3600_000),
     };
@@ -486,24 +478,5 @@ describe('deterministic simulation testing (DST) & record-and-replay', () => {
     expect(db.dbTouchTimes.length).toBe(touchesBeforeHealthz);
 
     await Promise.all([monitor.stop(), queue.stop()]);
-  });
-
-  it('supports structured JSON and key=value logging via logEvent', () => {
-    const spy = vi.spyOn(console, 'info').mockImplementation(() => {});
-    const prev = process.env.LOG_FORMAT;
-    try {
-      delete process.env.LOG_FORMAT;
-      logEvent('info', 'test.event', { postId: 5, msg: 'hello world' });
-      expect(spy).toHaveBeenLastCalledWith('test.event postId=5 msg="hello world"');
-
-      process.env.LOG_FORMAT = 'json';
-      logEvent('info', 'test.event', { postId: 5, ok: true });
-      const parsed = JSON.parse(spy.mock.calls.at(-1)![0] as string) as Record<string, unknown>;
-      expect(parsed).toMatchObject({ level: 'info', event: 'test.event', postId: 5, ok: true });
-    } finally {
-      if (prev === undefined) delete process.env.LOG_FORMAT;
-      else process.env.LOG_FORMAT = prev;
-      spy.mockRestore();
-    }
   });
 });

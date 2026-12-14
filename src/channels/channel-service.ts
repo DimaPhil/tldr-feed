@@ -2,6 +2,7 @@ import type { ChannelsRepo } from '../db/channels-repo.js';
 import type { InsertResult, PostsRepo } from '../db/posts-repo.js';
 import type { Channel, FetchedPost } from '../domain/models.js';
 import { UserError, errorMessage } from '../lib/errors.js';
+import { logEvent } from '../lib/log.js';
 import type { PostPage, ResolvedChannel, SourceProvider } from '../sources/source-provider.js';
 import type { SourceRegistry } from '../sources/source-registry.js';
 import type { AvatarService } from './avatar-service.js';
@@ -141,7 +142,8 @@ export class ChannelService {
       const gap = complete
         ? null
         : `More than ${MAX_SYNC_PAGES * SYNC_SIZE} new posts since the last sync; older ones were skipped`;
-      if (gap) console.warn(`sync: ${channel.provider}/${channel.handle}: ${gap}`);
+      if (gap)
+        logEvent('warn', 'channel.sync_gap', { channelId: channel.id, pages: MAX_SYNC_PAGES });
       await this.channels.markSynced(channel.id, marker, gap);
       return result;
     } catch (error) {

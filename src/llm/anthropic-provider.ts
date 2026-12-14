@@ -53,6 +53,7 @@ export class AnthropicProvider implements TextLlmProvider {
   private async request<T>(path: string, body?: unknown, timeoutMs = 180_000): Promise<T> {
     const key = await this.settings.require('anthropic_api_key', 'Anthropic API key');
     return fetchJson(`${this.api}${path}`, {
+      service: this.id,
       method: body ? 'POST' : 'GET',
       headers: {
         'x-api-key': key,

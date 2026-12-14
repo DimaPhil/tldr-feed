@@ -5,6 +5,7 @@
   "type": "module",
   "scripts": {
     "build": "tsc -p tsconfig.build.json",
+    "db:types": "tsx scripts/db-types.ts",
     "start": "node dist/main.js",
     "dev": "tsx watch --env-file-if-exists=.env.local src/main.ts",
     "typecheck": "tsc -p tsconfig.json --noEmit",
@@ -26,6 +27,9 @@
     "@hono/node-server": "^1.19.18",
     "hono": "^4.13.16",
     "htmx.org": "^2.0.11",
+    "kysely": "^0.29.9",
+    "kysely-postgres-js": "^5.1.0",
+    "pino": "^10.4.0",
     "postgres": "^3.4.9",
     "zod": "^4.6.7"
   },
@@ -34,8 +38,10 @@
     "@neon/env": "^1.6.9",
     "@playwright/test": "1.64.1",
     "@types/node": "^22.20.5",
+    "kysely-codegen": "^0.20.0",
     "oxfmt": "0.76.0",
     "oxlint": "1.91.0",
+    "pg": "^8.23.1",
     "tsx": "^4.23.15",
     "typescript": "^5.9.3",
     "vitest": "^3.2.7"

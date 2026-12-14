@@ -1,6 +1,7 @@
 import { type ArticleResult, parseArticleResult } from '../article/article.js';
 import type { MediaSource } from '../domain/models.js';
 import { TransientError, isTransient } from '../lib/errors.js';
+import { errorFields, logEvent } from '../lib/log.js';
 import { type Sleep, sleep as defaultSleep } from '../lib/sleep.js';
 import type { Image } from '../lib/http.js';
 import type {
@@ -59,23 +60,47 @@ export class MediaAnalyzer {
 
   private async run(kind: MediaJobKind, request: MediaAnalysisRequest): Promise<MediaJob> {
     const { onJob, ...submission } = request;
+    const started = performance.now();
     let job = await this.client.submit({ kind, ...submission });
+    const fields = {
+      mediaJobId: /^[\w-]{1,128}$/.test(job.id) ? job.id : undefined,
+      provider: request.provider,
+      kind,
+    };
+    logEvent('info', 'media.submitted', fields);
     await onJob?.(job.id);
     // The same idempotency key replays a previous job; give a failed one another chance.
-    if (job.status === 'failed') job = await this.client.retry(job.id);
+    if (job.status === 'failed') {
+      logEvent('info', 'media.retry', fields);
+      job = await this.client.retry(job.id);
+    }
     const deadline = Date.now() + this.options.timeoutMs;
     let errors = 0;
+    let polls = 0;
     while (job.status === 'queued' || job.status === 'running') {
       // Still running upstream: a later attempt with the same key picks the same job up again.
       if (Date.now() > deadline) throw new TransientError(`Media Ingest job ${job.id} timed out`);
       await this.sleep(this.options.pollMs);
+      polls++;
       try {
         job = await this.client.get(job.id);
         errors = 0;
       } catch (error) {
         if (!isTransient(error) || ++errors >= MAX_POLL_ERRORS) throw error;
+        logEvent('warn', 'media.poll_retry', {
+          ...fields,
+          ...errorFields(error),
+          errors,
+          delayMs: this.options.pollMs,
+        });
       }
     }
+    logEvent('info', 'media.finished', {
+      ...fields,
+      polls,
+      status: job.status === 'completed' ? 'completed' : 'failed',
+      durationMs: Math.round(performance.now() - started),
+    });
     return job;
   }
 }

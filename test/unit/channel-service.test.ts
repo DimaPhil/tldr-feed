@@ -162,7 +162,6 @@ describe('ChannelService', () => {
 
   it('flags a sync that hit the page limit before reaching stored posts', async () => {
     const { service, provider, channels } = setup();
-    vi.spyOn(console, 'warn').mockImplementation(() => {});
     let n = 10_000;
     provider.fetchPage.mockImplementation(async () => ({
       posts: page(String(n--), String(n--)),

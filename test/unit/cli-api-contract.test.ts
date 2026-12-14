@@ -60,8 +60,8 @@ const channel: Channel = {
   lastError: null,
   latestMarker: null,
   syncedAt: null,
-  avatarUpdatedAt: null,
-  options: {},
+  avatarUrl: null,
+  reposts: false,
   mediaProvider: null,
   createdAt: new Date('2026-01-01T00:00:00Z'),
 };

@@ -1,6 +1,7 @@
+import { sql, type UpdateObject } from 'kysely';
 import type { Channel, ChannelStats } from '../domain/models.js';
-import type { Image } from '../lib/http.js';
-import type { Sql } from './client.js';
+import { database, type Sql } from './client.js';
+import type { DB } from './generated.js';
 
 export interface NewChannel {
   provider: string;
@@ -32,37 +33,45 @@ export class ChannelsRepo {
   private readonly followedTtlMs: number;
   private readonly now: () => number;
 
-  constructor(
-    private readonly sql: Sql,
-    options: ChannelsRepoOptions = {},
-  ) {
+  private readonly db;
+
+  constructor(client: Sql, options: ChannelsRepoOptions = {}) {
+    this.db = database(client);
     this.followedTtlMs = options.followedTtlMs ?? FOLLOWED_TTL_MS;
     this.now = options.now ?? Date.now;
   }
 
   listWithStats(): Promise<ChannelWithStats[]> {
-    return this.sql<ChannelWithStats[]>`
-      select c.*, coalesce(s.posts, 0) as posts, coalesce(s.analyzed, 0) as analyzed,
-        coalesce(s.failed, 0) as failed
-      from channels c
-      left join (
-        select channel_id, count(*)::int as posts,
-          (count(*) filter (where status = 'done'))::int as analyzed,
-          (count(*) filter (where status = 'failed'))::int as failed
-        from posts group by channel_id
-      ) s on s.channel_id = c.id
-      order by c.title`;
+    return this.db
+      .selectFrom('channels')
+      .leftJoin('posts', 'posts.channelId', 'channels.id')
+      .selectAll('channels')
+      .select((eb) => {
+        const count = eb.fn.count('posts.id');
+        return [
+          eb.cast<number>(count, 'integer').as('posts'),
+          eb.cast<number>(count.filterWhere('posts.status', '=', 'done'), 'integer').as('analyzed'),
+          eb.cast<number>(count.filterWhere('posts.status', '=', 'failed'), 'integer').as('failed'),
+        ];
+      })
+      .groupBy('channels.id')
+      .orderBy('channels.title')
+      .execute();
   }
 
   list(): Promise<Channel[]> {
-    return this.sql<Channel[]>`select * from channels order by title, id`;
+    return this.db.selectFrom('channels').selectAll().orderBy('title').orderBy('id').execute();
   }
 
   async listFollowed(): Promise<Channel[]> {
     if (!this.followed || this.now() - this.followed.at >= this.followedTtlMs) {
       const writes = this.writes;
-      const channels = await this.sql<Channel[]>`
-        select * from channels where auto_follow order by id`;
+      const channels = await this.db
+        .selectFrom('channels')
+        .selectAll()
+        .where('autoFollow', '=', true)
+        .orderBy('id')
+        .execute();
       // A write during the query may be missing from its result: reload on the next call.
       this.followed = { at: writes === this.writes ? this.now() : -Infinity, channels };
     }
@@ -70,104 +79,111 @@ export class ChannelsRepo {
   }
 
   async get(id: number): Promise<Channel | null> {
-    const [row] = await this.sql<Channel[]>`select * from channels where id = ${id}`;
+    const row = await this.db
+      .selectFrom('channels')
+      .selectAll()
+      .where('id', '=', id)
+      .executeTakeFirst();
     return row ?? null;
   }
 
   async findByExternalId(provider: string, externalId: string): Promise<Channel | null> {
-    const [row] = await this.sql<Channel[]>`
-      select * from channels where provider = ${provider} and external_id = ${externalId}`;
+    const row = await this.db
+      .selectFrom('channels')
+      .selectAll()
+      .where('provider', '=', provider)
+      .where('externalId', '=', externalId)
+      .executeTakeFirst();
     return row ?? null;
   }
 
   /** History paging starts at the newest page until `setHistoryCursor` moves it on. */
   async create(channel: NewChannel): Promise<Channel> {
-    const [row] = await this.sql<Channel[]>`
-      insert into channels (provider, external_id, handle, title, url, section_id)
-      values (${channel.provider}, ${channel.externalId}, ${channel.handle}, ${channel.title},
-              ${channel.url}, ${channel.sectionId})
-      returning *`;
-    this.replaceFollowed(row!.id, row!);
-    return row!;
+    const row = await this.db
+      .insertInto('channels')
+      .values(channel)
+      .returningAll()
+      .executeTakeFirstOrThrow();
+    this.replaceFollowed(row.id, row);
+    return row;
+  }
+
+  private async update(id: number, values: UpdateObject<DB, 'channels'>): Promise<Channel | null> {
+    const row = await this.db
+      .updateTable('channels')
+      .set(values)
+      .where('id', '=', id)
+      .returningAll()
+      .executeTakeFirst();
+    this.replaceFollowed(id, row ?? null);
+    return row ?? null;
   }
 
   /** The source reports the channel under a new name (e.g. a renamed X account). */
-  async setIdentity(
+  setIdentity(
     id: number,
     identity: { handle: string; title: string; url: string },
   ): Promise<Channel | null> {
-    const [row] = await this.sql<Channel[]>`
-      update channels set handle = ${identity.handle}, title = ${identity.title},
-        url = ${identity.url}
-      where id = ${id} returning *`;
-    this.replaceFollowed(id, row ?? null);
-    return row ?? null;
+    const { handle, title, url } = identity;
+    return this.update(id, { handle, title, url });
   }
 
-  async setAutoFollow(id: number, enabled: boolean): Promise<Channel | null> {
-    const [row] = await this.sql<Channel[]>`
-      update channels set auto_follow = ${enabled},
-        auto_follow_since = case when ${enabled} then coalesce(auto_follow_since, now()) else null end
-      where id = ${id} returning *`;
-    this.replaceFollowed(id, row ?? null);
-    return row ?? null;
+  setAutoFollow(id: number, enabled: boolean): Promise<Channel | null> {
+    return this.update(id, {
+      autoFollow: enabled,
+      autoFollowSince: enabled ? (eb) => eb.fn.coalesce('autoFollowSince', sql<Date>`now()`) : null,
+    });
   }
 
-  async setSection(id: number, sectionId: number | null): Promise<Channel | null> {
-    const [row] = await this.sql<Channel[]>`
-      update channels set section_id = ${sectionId} where id = ${id} returning *`;
-    this.replaceFollowed(id, row ?? null);
-    return row ?? null;
+  setSection(id: number, sectionId: number | null): Promise<Channel | null> {
+    return this.update(id, { sectionId });
   }
 
-  /** Sets one option, keeping the others (including ones the code no longer declares). */
-  async setOption(id: number, key: string, value: boolean): Promise<Channel | null> {
-    const [row] = await this.sql<Channel[]>`
-      update channels set options = options || jsonb_build_object(${key}::text, ${value}::boolean)
-      where id = ${id} returning *`;
-    this.replaceFollowed(id, row ?? null);
-    return row ?? null;
+  setOption(id: number, key: 'reposts', value: boolean): Promise<Channel | null> {
+    return this.update(id, { [key]: value });
   }
 
   /** Null follows the global media provider. */
-  async setMediaProvider(id: number, provider: string | null): Promise<Channel | null> {
-    const [row] = await this.sql<Channel[]>`
-      update channels set media_provider = ${provider} where id = ${id} returning *`;
-    this.replaceFollowed(id, row ?? null);
-    return row ?? null;
+  setMediaProvider(id: number, provider: string | null): Promise<Channel | null> {
+    return this.update(id, { mediaProvider: provider });
   }
 
-  listWithoutAvatar(): Promise<Channel[]> {
-    return this.sql<Channel[]>`select * from channels where avatar_updated_at is null order by id`;
+  async listWithoutAvatar(providers: string[]): Promise<Channel[]> {
+    if (!providers.length) return [];
+    return this.db
+      .selectFrom('channels')
+      .selectAll()
+      .where('avatarUrl', 'is', null)
+      .where('provider', 'in', providers)
+      .orderBy('id')
+      .execute();
   }
 
-  async saveAvatar(id: number, avatar: Image): Promise<void> {
-    await this.sql.begin(async (tx) => {
-      await tx`
-        insert into channel_avatars (channel_id, content_type, data)
-        values (${id}, ${avatar.contentType}, ${Buffer.from(avatar.data)})
-        on conflict (channel_id) do update
-          set content_type = excluded.content_type, data = excluded.data`;
-      await tx`update channels set avatar_updated_at = now() where id = ${id}`;
-    });
-    this.patchFollowed([id], { avatarUpdatedAt: new Date(this.now()) });
-  }
-
-  async getAvatar(id: number): Promise<Image | null> {
-    const [row] = await this.sql<{ contentType: string; data: Buffer }[]>`
-      select content_type, data from channel_avatars where channel_id = ${id}`;
-    return row ? { contentType: row.contentType, data: new Uint8Array(row.data) } : null;
+  async saveAvatars(avatars: { id: number; url: string }[]): Promise<void> {
+    if (!avatars.length) return;
+    const urls = new Map(avatars.map(({ id, url }) => [id, url]));
+    const ids = [...urls.keys()];
+    const entries = ids.map((id) => sql`when ${id}::int then ${urls.get(id)}::text`);
+    await this.db
+      .updateTable('channels')
+      .set({ avatarUrl: sql<string>`case id ${sql.join(entries, sql` `)} end` })
+      .where('id', 'in', ids)
+      .execute();
+    this.patchFollowed(ids, (channel) => ({ avatarUrl: urls.get(channel.id)! }));
   }
 
   async setHistoryCursor(id: number, cursor: string | null): Promise<void> {
-    await this.sql`
-      update channels set history_cursor = ${cursor}, history_exhausted = ${cursor === null}
-      where id = ${id}`;
-    this.patchFollowed([id], { historyCursor: cursor, historyExhausted: cursor === null });
+    const values = { historyCursor: cursor, historyExhausted: cursor === null };
+    await this.db.updateTable('channels').set(values).where('id', '=', id).execute();
+    this.patchFollowed([id], values);
   }
 
   async markChecked(id: number, error: string | null): Promise<void> {
-    await this.sql`update channels set last_checked_at = now(), last_error = ${error} where id = ${id}`;
+    await this.db
+      .updateTable('channels')
+      .set({ lastCheckedAt: sql<Date>`now()`, lastError: error })
+      .where('id', '=', id)
+      .execute();
     this.patchFollowed([id], { lastCheckedAt: new Date(this.now()), lastError: error });
   }
 
@@ -180,10 +196,16 @@ export class ChannelsRepo {
     marker: string | null,
     warning: string | null = null,
   ): Promise<void> {
-    await this.sql`
-      update channels set last_checked_at = now(), last_error = ${warning}, synced_at = now(),
-        latest_marker = coalesce(${marker}, latest_marker)
-      where id = ${id}`;
+    await this.db
+      .updateTable('channels')
+      .set({
+        lastCheckedAt: sql<Date>`now()`,
+        lastError: warning,
+        syncedAt: sql<Date>`now()`,
+        latestMarker: marker ?? undefined,
+      })
+      .where('id', '=', id)
+      .execute();
     const now = new Date(this.now());
     this.patchFollowed([id], (channel) => ({
       lastCheckedAt: now,
@@ -199,12 +221,16 @@ export class ChannelsRepo {
    */
   async markCheckedMany(ids: number[]): Promise<void> {
     if (ids.length === 0) return;
-    await this.sql`update channels set last_checked_at = now() where id = any(${ids})`;
+    await this.db
+      .updateTable('channels')
+      .set({ lastCheckedAt: sql<Date>`now()` })
+      .where('id', 'in', ids)
+      .execute();
     this.patchFollowed(ids, { lastCheckedAt: new Date(this.now()) });
   }
 
   async delete(id: number): Promise<void> {
-    await this.sql`delete from channels where id = ${id}`;
+    await this.db.deleteFrom('channels').where('id', '=', id).execute();
     this.replaceFollowed(id, null);
   }
 

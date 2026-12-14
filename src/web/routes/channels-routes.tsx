@@ -1,6 +1,7 @@
 import { type Context, Hono } from 'hono';
 import type { Channel } from '../../domain/models.js';
 import { UserError, errorMessage } from '../../lib/errors.js';
+import { errorFields, logEvent } from '../../lib/log.js';
 import type { WebDeps } from '../deps.js';
 import { formFields, found, intParam, renderPage, toast } from '../http-helpers.js';
 import { llmOptions } from '../llm-options.js';
@@ -84,13 +85,6 @@ export function channelsRoutes(deps: WebDeps): Hono {
     );
   });
 
-  app.get('/channels/:id/avatar', async (c) => {
-    const avatar = found(await deps.channels.getAvatar(intParam(c, 'id')));
-    // The page links avatars with a version, so a stored one never changes under its URL.
-    c.header('Cache-Control', 'public, max-age=31536000, immutable');
-    return c.body(avatar.data, 200, { 'Content-Type': avatar.contentType });
-  });
-
   app.get('/channels/:id/posts', async (c) => {
     const channel = found(await deps.channels.get(intParam(c, 'id')));
     const { q = '', category = '', cursor = null } = c.req.query();
@@ -104,7 +98,7 @@ export function channelsRoutes(deps: WebDeps): Hono {
     void deps.monitor
       .followChanged(channel)
       .catch((error: unknown) =>
-        console.warn(`follow: ${channel.provider}/${channel.handle}: ${errorMessage(error)}`),
+        logEvent('warn', 'channel.follow_failed', { channelId: channel.id, ...errorFields(error) }),
       );
     return c.html(<FollowToggle channel={channel} />);
   });

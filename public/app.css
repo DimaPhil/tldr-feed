@@ -538,10 +538,19 @@ form.rename input {
   color: var(--muted);
 }
 .channel-avatar img {
+  position: absolute;
+  opacity: 0;
   width: 100%;
   height: 100%;
   border-radius: 50%;
   object-fit: cover;
+}
+.channel-avatar img.loaded {
+  opacity: 1;
+  background: var(--surface-2);
+}
+.channel-avatar:not(:has(img.loaded)) .source-badge {
+  display: none;
 }
 .source-badge {
   position: absolute;

@@ -78,6 +78,7 @@ export class OpenAiCompatibleProvider implements TextLlmProvider {
         : await this.settings.require(baseUrl.setting, this.label);
     const key = await this.settings.require(keySetting, `${this.label} API key`);
     return fetchJson(joinUrl(base, path), {
+      service: this.id,
       method: body ? 'POST' : 'GET',
       headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
       body: body ? JSON.stringify(body) : undefined,

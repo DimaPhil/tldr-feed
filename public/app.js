@@ -1,5 +1,18 @@
 // Small progressive enhancements on top of server-rendered HTML + htmx.
 
+document.addEventListener(
+  'load',
+  (event) => {
+    if (event.target instanceof HTMLImageElement && event.target.matches('.channel-avatar img')) {
+      event.target.classList.add('loaded');
+    }
+  },
+  true,
+);
+for (const image of document.querySelectorAll('.channel-avatar img')) {
+  if (image.naturalWidth) image.classList.add('loaded');
+}
+
 const relative = new Intl.RelativeTimeFormat(undefined, { numeric: 'auto', style: 'short' });
 const absolute = new Intl.DateTimeFormat(undefined, { dateStyle: 'medium', timeStyle: 'short' });
 const UNITS = [

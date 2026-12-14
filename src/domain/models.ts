@@ -19,9 +19,8 @@ export interface Channel {
   /** Source's newest-item marker at the last full sync (see `SourceProvider.latestMarkers`). */
   latestMarker: string | null;
   syncedAt: Date | null;
-  avatarUpdatedAt: Date | null;
-  /** Source-specific settings as stored (loose JSON); typed through the source's toggles. */
-  options: Record<string, unknown>;
+  avatarUrl: string | null;
+  reposts: boolean;
   /** Media Ingest provider for this channel's media; null follows the global setting. */
   mediaProvider: string | null;
   createdAt: Date;
@@ -81,7 +80,7 @@ export interface PostMedia extends FetchedMedia {
   error: string | null;
 }
 
-/** Mirrors the `posts.status` check constraint. */
+/** Mirrors the `post_status` enum. */
 export const POST_STATUSES = ['new', 'queued', 'running', 'done', 'failed'] as const;
 export type PostStatus = (typeof POST_STATUSES)[number];
 
@@ -117,6 +116,15 @@ export interface Post {
   transcript: TranscriptInfo | null;
   media: PostMedia[];
 }
+
+export type PostPreview = Omit<Post, 'article' | 'media'> & {
+  media: (PostMedia & { analyzed?: boolean })[];
+  article:
+    | (Pick<Article, 'title' | 'dek' | 'takeaways' | 'audience'> & {
+        sections: Pick<Article['sections'][number], 'figure'>[];
+      })
+    | null;
+};
 
 export interface Prompt {
   id: number;

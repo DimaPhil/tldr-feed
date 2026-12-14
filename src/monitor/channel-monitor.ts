@@ -2,7 +2,7 @@ import type { ChannelService } from '../channels/channel-service.js';
 import type { ChannelsRepo } from '../db/channels-repo.js';
 import type { Channel } from '../domain/models.js';
 import { type Clock, systemClock } from '../lib/clock.js';
-import { errorMessage } from '../lib/errors.js';
+import { errorFields, logEvent, withLogContext } from '../lib/log.js';
 import type { SourceProvider } from '../sources/source-provider.js';
 import type { SourceRegistry } from '../sources/source-registry.js';
 
@@ -106,7 +106,7 @@ export class ChannelMonitor {
     this.stopped = false;
     const run = () => {
       this.tick = this.runOnce()
-        .catch((error: unknown) => console.error(`monitor: tick failed: ${errorMessage(error)}`))
+        .catch((error: unknown) => logEvent('error', 'monitor.tick_failed', errorFields(error)))
         .finally(() => {
           if (!this.stopped) this.timer = this.clock.setTimeout(run, this.options.intervalMs);
         });
@@ -127,6 +127,7 @@ export class ChannelMonitor {
   }
 
   async runOnce(): Promise<void> {
+    const started = this.clock.now();
     const followed = await this.channels.listFollowed();
     const now = this.clock.now();
     this.tickCount++;
@@ -152,6 +153,11 @@ export class ChannelMonitor {
     }
     if (this.checkedWriteNeeded(unchanged, synced, now))
       await this.channels.markCheckedMany(unchanged.map((channel) => channel.id));
+    logEvent('debug', 'monitor.tick', {
+      followed: followed.length,
+      unchanged: unchanged.length,
+      durationMs: this.clock.now() - started,
+    });
   }
 
   /**
@@ -228,7 +234,11 @@ export class ChannelMonitor {
       await this.check(channel, marker).then(
         () => (synced = true),
         (error: unknown) =>
-          console.warn(`monitor: ${channel.provider}/${channel.handle}: ${errorMessage(error)}`),
+          logEvent('warn', 'monitor.sync_failed', {
+            provider: provider.id,
+            channelId: channel.id,
+            ...errorFields(error),
+          }),
       );
     }
     return { unchanged, synced };
@@ -239,7 +249,7 @@ export class ChannelMonitor {
     try {
       return await provider.latestMarkers(channels);
     } catch (error) {
-      console.warn(`monitor: ${provider.id} change check failed: ${errorMessage(error)}`);
+      logEvent('warn', 'monitor.markers_failed', { provider: provider.id, ...errorFields(error) });
       return new Map<string, string | null>();
     }
   }
@@ -260,9 +270,13 @@ export class ChannelMonitor {
         failures,
         retryAt: this.clock.now() + delay,
       });
-      console.warn(
-        `monitor: subscribe ${channel.provider}/${channel.handle}: ${errorMessage(error)}`,
-      );
+      logEvent('warn', 'monitor.subscribe_failed', {
+        provider: provider.id,
+        channelId: channel.id,
+        failures,
+        delayMs: delay,
+        ...errorFields(error),
+      });
     }
   }
 
@@ -271,8 +285,16 @@ export class ChannelMonitor {
    * this sync's: a crash or failed sync may have left some) and the ones whose content grew.
    */
   private async syncAndQueue(channel: Channel, marker: string | null): Promise<number> {
+    const started = this.clock.now();
     const { inserted } = await this.service.syncLatest(channel, marker);
-    if (channel.autoFollow) await this.queue.queueFollowed(channel.id);
+    const queued = channel.autoFollow ? await this.queue.queueFollowed(channel.id) : 0;
+    logEvent('info', 'monitor.sync', {
+      provider: channel.provider,
+      channelId: channel.id,
+      inserted: inserted.length,
+      queued,
+      durationMs: this.clock.now() - started,
+    });
     return inserted.length;
   }
 
@@ -282,7 +304,7 @@ export class ChannelMonitor {
       if (!channel || this.stopped) return;
       await this.check(channel, marker);
     } catch (error) {
-      console.warn(`monitor: recheck of channel ${id}: ${errorMessage(error)}`);
+      logEvent('warn', 'monitor.recheck_failed', { channelId: id, ...errorFields(error) });
     }
   }
 
@@ -300,7 +322,7 @@ export class ChannelMonitor {
     if (channels.length === 0) return;
     const abort = new AbortController();
     this.watches.set(provider.id, { key, abort });
-    void this.watchLoop(provider, channels, abort.signal);
+    void withLogContext({}, () => this.watchLoop(provider, channels, abort.signal));
   }
 
   private async watchLoop(
@@ -324,11 +346,18 @@ export class ChannelMonitor {
         );
       } catch (error) {
         if (signal.aborted) return;
-        console.warn(`monitor: ${provider.id} push stream: ${errorMessage(error)}`);
+        logEvent('warn', 'monitor.stream_failed', { provider: provider.id, ...errorFields(error) });
       }
+      if (signal.aborted) return;
       // A stream that stayed up a while was healthy: retry quickly.
       failures = this.clock.now() - opened > 60_000 ? 0 : failures + 1;
       const delay = WATCH_RETRY_MS[Math.min(failures, WATCH_RETRY_MS.length - 1)]!;
+      logEvent('info', 'monitor.reconnect', {
+        provider: provider.id,
+        failures,
+        delayMs: delay,
+        durationMs: this.clock.now() - opened,
+      });
       await new Promise<void>((resolve) => {
         const onAbort = () => (this.clock.clearTimeout(timeout), resolve());
         const timeout = this.clock.setTimeout(() => {

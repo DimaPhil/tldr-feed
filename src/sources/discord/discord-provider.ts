@@ -1,7 +1,7 @@
 import { CONTENT_TYPES } from '../../domain/content-type.js';
 import type { FetchedMedia, Post } from '../../domain/models.js';
 import { UserError } from '../../lib/errors.js';
-import { type Image, fetchImage, fetchJson } from '../../lib/http.js';
+import { fetchJson } from '../../lib/http.js';
 import type { SettingsReader } from '../../settings/settings-store.js';
 import type { ChannelRef, PostPage, ResolvedChannel, SourceProvider } from '../source-provider.js';
 import {
@@ -71,12 +71,12 @@ export class DiscordProvider implements SourceProvider {
   }
 
   /** Channels have no picture of their own; the server icon identifies them. */
-  async avatar(channel: ChannelRef): Promise<Image | null> {
+  async avatarUrl(channel: ChannelRef): Promise<string | null> {
     const guildId = guildOf(channel);
     if (!guildId) return null;
     const guild = await this.get<{ icon: string | null }>(`/guilds/${guildId}`);
     return guild.icon
-      ? fetchImage(`https://cdn.discordapp.com/icons/${guildId}/${guild.icon}.png?size=64`)
+      ? `https://cdn.discordapp.com/icons/${guildId}/${guild.icon}.png?size=64`
       : null;
   }
 
@@ -97,6 +97,9 @@ export class DiscordProvider implements SourceProvider {
 
   private async get<T>(path: string): Promise<T> {
     const token = await this.settings.require('discord_bot_token', 'Discord bot token');
-    return fetchJson(`${this.api}${path}`, { headers: { authorization: `Bot ${token}` } });
+    return fetchJson(`${this.api}${path}`, {
+      service: this.id,
+      headers: { authorization: `Bot ${token}` },
+    });
   }
 }

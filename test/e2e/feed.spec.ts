@@ -93,8 +93,8 @@ test('adding a channel previews its latest posts', async ({ page }) => {
   await expect(page).toHaveURL(/\/channels\/\d+$/);
   await expect(page.locator('h1')).toContainText('Demo Channel');
   await expect(page.locator('article.post')).toHaveCount(20);
-  const avatar = page.locator('h1 .channel-avatar img');
-  await expect(avatar).toHaveJSProperty('naturalWidth', 1);
+  await expect(page.locator('h1 .channel-avatar svg')).toBeVisible();
+  await expect(page.locator('h1 .channel-avatar img')).toHaveCount(0);
   // Adding reuses the preview's posts and the first page renders from storage.
   await page.reload();
   expect(await historyCalls()).toBe(beforeAdd);
@@ -428,6 +428,9 @@ test('a YouTube video analyzed by Codex becomes an article with a frame', async 
   await expect(page.locator('.htmx-request')).toHaveCount(0);
   await expect(page.locator('article.post')).toHaveCount(1);
 
+  expect((await page.request.post(`${FAKE}/control/media`, { data: { offline: true } })).ok()).toBe(
+    true,
+  );
   await brief.getByRole('link', { name: 'Read article' }).click();
   await expect(page).toHaveURL(/\/posts\/\d+\/article$/);
   const article = page.locator('article.article');
@@ -459,7 +462,7 @@ test('a YouTube video analyzed by Codex becomes an article with a frame', async 
   // How it was made, and the way to the full transcript.
   await expect(article.locator('.article-meta')).toContainText('1 min read');
   await expect(article.locator('.article-footer .made')).toContainText(
-    'Spoken language: English · Article by Codex (fake) · Transcript by local sherpa-onnx',
+    'Spoken language: English · Article by Codex (fake) · Transcript by YouTube manual captions',
   );
   const pageUrl = page.url();
   await article.getByRole('link', { name: 'Transcript', exact: true }).click();
@@ -517,6 +520,17 @@ test('a YouTube video analyzed by Codex becomes an article with a frame', async 
     article: { sections: { figure?: { frameUrl: string } }[] };
   };
   expect(detail.markdown).toBe(markdown);
+  const stored = await api(`/posts/${list.posts[0]!.id}/transcript`, 'agent-token');
+  expect(await stored.json()).toMatchObject({
+    engine: 'YouTube manual captions',
+    language: 'en',
+    writer: 'codex',
+    writerModel: 'fake',
+    segments: [
+      { startMs: 0, endMs: 5000 },
+      { startMs: 61000, endMs: 66000 },
+    ],
+  });
   const frameUrl = detail.article.sections[0]!.figure!.frameUrl;
   expect((await page.request.get(frameUrl)).headers()['content-type']).toBe('image/webp');
   await page.goto(pageUrl);
@@ -524,6 +538,10 @@ test('a YouTube video analyzed by Codex becomes an article with a frame', async 
   // Readable measure on a phone: no horizontal scrolling.
   await page.setViewportSize({ width: 375, height: 700 });
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+});
+
+test.afterEach(async ({ request }) => {
+  await request.post(`${FAKE}/control/media`, { data: { offline: false } });
 });
 
 test('cross-site writes are rejected', async ({ page }) => {

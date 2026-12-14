@@ -69,6 +69,7 @@ export class GeminiProvider implements TextLlmProvider {
   private async request<T>(path: string, body?: unknown, timeoutMs = 180_000): Promise<T> {
     const key = await this.settings.require('gemini_api_key', 'Gemini API key');
     return fetchJson(`${this.api}${path}`, {
+      service: this.id,
       method: body ? 'POST' : 'GET',
       headers: { 'x-goog-api-key': key, 'content-type': 'application/json' },
       body: body ? JSON.stringify(body) : undefined,

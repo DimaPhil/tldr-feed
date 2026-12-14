@@ -2,14 +2,9 @@ import type { Channel, Post } from '../domain/models.js';
 import { isHttpUrl } from '../lib/links.js';
 import { youtubeWatchUrl } from '../sources/youtube/timestamps.js';
 import { postTitle } from './article-markdown.js';
-import { type Article, formatTimestamp } from './article.js';
+import { type Article, type ArticleResult, formatTimestamp } from './article.js';
 
-export interface TranscriptSegment {
-  startMs: number;
-  endMs: number;
-  text: string;
-  speaker?: string | undefined;
-}
+export type TranscriptSegment = ArticleResult['segments'][number];
 
 /** What is known about a stored transcript without loading its segments. */
 export interface TranscriptInfo {

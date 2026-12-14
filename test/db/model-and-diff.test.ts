@@ -1,4 +1,5 @@
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import postgres from 'postgres';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, onTestFinished } from 'vitest';
 import { CategoriesRepo } from '../../src/db/categories-repo.js';
 import { ChannelsRepo } from '../../src/db/channels-repo.js';
 import { type Sql, createSql } from '../../src/db/client.js';
@@ -166,6 +167,45 @@ const stripTimes = (list: Channel[]) =>
   list.map(({ lastCheckedAt: _lc, syncedAt: _sa, autoFollowSince: _af, ...rest }) => rest);
 
 describe('model-based tests: stateful repo invariants against Postgres', () => {
+  it('ChannelsRepo batches public avatars and restricts reposts to X', async () => {
+    const repo = new ChannelsRepo(sql);
+    const create = (provider: string) =>
+      repo.create({
+        provider,
+        externalId: '1',
+        handle: provider,
+        title: provider,
+        url: '',
+        sectionId: null,
+      });
+    const account = await create('x');
+    const guild = await create('discord');
+    await create('telegram');
+    expect(await repo.listWithoutAvatar(['x', 'discord'])).toEqual([account, guild]);
+    expect(account.reposts).toBe(false);
+    await repo.setOption(account.id, 'reposts', true);
+    const photo = 'https://pbs.twimg.com/a.jpg';
+    const icon = 'https://cdn.discordapp.com/icons/1/i.png?size=64';
+    await repo.saveAvatars([
+      { id: account.id, url: photo },
+      { id: guild.id, url: icon },
+    ]);
+    expect(await repo.listWithoutAvatar(['x', 'discord'])).toEqual([]);
+    await sql`insert into posts (channel_id, external_id, published_at, url, status) values
+      (${account.id}, '1', now(), '', 'done'), (${account.id}, '2', now(), '', 'failed')`;
+    expect(await repo.listWithStats()).toMatchObject([
+      { avatarUrl: icon, posts: 0, analyzed: 0, failed: 0 },
+      { avatarUrl: null, posts: 0 },
+      { avatarUrl: photo, reposts: true, posts: 2, analyzed: 1, failed: 1 },
+    ]);
+    await expect(repo.setOption(guild.id, 'reposts', true)).rejects.toMatchObject({
+      code: '23514',
+    });
+    await expect(
+      repo.saveAvatars([{ id: guild.id, url: 'https://proxy.internal/photo' }]),
+    ).rejects.toMatchObject({ code: '23514' });
+  });
+
   it('ChannelsRepo in-memory followed cache always matches direct Postgres truth', async () => {
     const sections = new SectionsRepo(sql);
     await sections.create('S1');
@@ -176,6 +216,7 @@ describe('model-based tests: stateful repo invariants against Postgres', () => {
     const repo = new ChannelsRepo(sql, { followedTtlMs: 60 * 60_000 });
     const rng = new Rng(0xcac4e001);
     const ids: number[] = [];
+    const xChannels = new Set<number>();
     let seq = 0;
 
     // Warm the cache initially.
@@ -210,6 +251,7 @@ describe('model-based tests: stateful repo invariants against Postgres', () => {
           sectionId: rng.bool() ? rng.pick(secIds) : null,
         });
         ids.push(ch.id);
+        if (ch.provider === 'x') xChannels.add(ch.id);
       } else if (ids.length > 0) {
         const id = rng.pick(ids);
         switch (op) {
@@ -227,7 +269,7 @@ describe('model-based tests: stateful repo invariants against Postgres', () => {
             await repo.setSection(id, rng.bool() ? rng.pick(secIds) : null);
             break;
           case 'option':
-            await repo.setOption(id, 'reposts', rng.bool());
+            if (xChannels.has(id)) await repo.setOption(id, 'reposts', rng.bool());
             break;
           case 'mediaProvider':
             await repo.setMediaProvider(
@@ -369,7 +411,7 @@ describe('model-based tests: stateful repo invariants against Postgres', () => {
           model.claimToken++;
           model.contentChanged = false;
           seenTokens.push(model.claimToken);
-          expect(claim).toEqual({ id: postId, claimToken: model.claimToken });
+          expect(claim).toMatchObject({ id: postId, claimToken: model.claimToken });
         } else {
           expect(claim).toBeNull();
         }
@@ -546,12 +588,13 @@ describe('repository integration: Categories, Sections, Prompts, Settings, Migra
   it('SettingsStore encrypts at rest and coalesces concurrent cold loads into one SQL query', async () => {
     const box = new SecretBox('db-test-secret');
     let queryCount = 0;
-    const countedSql = new Proxy(sql, {
-      apply(target, thisArg, args) {
+    const countedSql = postgres(url, {
+      prepare: false,
+      debug() {
         queryCount++;
-        return Reflect.apply(target, thisArg, args);
       },
     });
+    onTestFinished(() => countedSql.end());
     const store = new SettingsStore(countedSql, box, { media_provider: 'codex' });
     await store.set('api_token', 'tok-123');
     await store.set('openai_base_url', 'https://llm.test');
@@ -563,7 +606,7 @@ describe('repository integration: Categories, Sections, Prompts, Settings, Migra
     expect(raw!.value).toMatch(/^v1\./);
     expect(raw!.value).not.toContain('tok-123');
 
-    // Cold cache: 13 concurrent reads must coalesce into a single DB round trip (Neon!).
+    // Cold cache: concurrent reads must coalesce into a single DB round trip (Neon!).
     const freshStore = new SettingsStore(countedSql, box, { media_provider: 'codex' });
     queryCount = 0;
     const values = await Promise.all([

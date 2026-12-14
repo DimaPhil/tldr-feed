@@ -42,12 +42,6 @@ for (let i = 1; i <= 25; i++) {
   addMessage(`Widget update ${i}\nDetails about widget ${i}`, i % 5 === 0, date);
 }
 
-// 1×1 PNG.
-const AVATAR_PNG = Buffer.from(
-  'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==',
-  'base64',
-);
-
 // 1×1 WebP: the one frame of every article; its id is its content hash, as in Media Ingest.
 const FRAME_WEBP = Buffer.from('UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==', 'base64');
 const FRAME_ID = createHash('sha256').update(FRAME_WEBP).digest('hex');
@@ -88,10 +82,10 @@ const articleResult = {
     { startMs: 0, endMs: 5000, text: 'Welcome to the widget talk.' },
     { startMs: 61_000, endMs: 66_000, text: 'First we call init.' },
   ],
-  detectedLanguage: 'en',
+  detectedLanguage: null,
   provider: 'codex',
   model: 'fake',
-  provenance: { transcription: { provider: 'local', engine: 'sherpa-onnx', model: 'parakeet' } },
+  provenance: { transcription: { provider: 'youtube', trackKind: 'manual', language: 'en' } },
 };
 
 function send(res: ServerResponse, status: number, body: unknown) {
@@ -171,10 +165,6 @@ function telegram(url: URL, req: IncomingMessage, res: ServerResponse) {
       meta: { next_before_id: more ? Number(page.at(-1)!.id) : null },
     });
   }
-  if (url.pathname === `/tg/chats/${CHAT_ID}/photo`) {
-    res.writeHead(200, { 'content-type': 'image/png' });
-    return res.end(AVATAR_PNG);
-  }
   send(res, 404, {});
 }
 
@@ -232,6 +222,7 @@ function llm(url: URL, req: IncomingMessage, body: unknown, res: ServerResponse)
   });
 }
 
+let mediaOffline = false;
 createServer(async (req, res) => {
   const url = new URL(req.url ?? '/', `http://localhost:${PORT}`);
   const body = req.method === 'POST' ? await readBody(req) : null;
@@ -244,6 +235,11 @@ createServer(async (req, res) => {
     return send(res, 200, message);
   }
   if (url.pathname === '/control/requests') return send(res, 200, requests);
+  if (url.pathname === '/control/media' && req.method === 'POST') {
+    mediaOffline = (body as { offline: boolean }).offline;
+    return send(res, 200, { offline: mediaOffline });
+  }
+  if (mediaOffline && url.pathname.startsWith('/mi/')) return send(res, 503, {});
   if (url.pathname.startsWith('/tg/')) return telegram(url, req, res);
   if (url.pathname.startsWith('/mi/')) return mediaIngest(url, req, body, res);
   if (url.pathname.startsWith('/llm/')) return llm(url, req, body, res);

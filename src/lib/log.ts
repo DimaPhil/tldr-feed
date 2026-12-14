@@ -1,29 +1,54 @@
-type LogLevel = 'info' | 'warn' | 'error';
+import { AsyncLocalStorage } from 'node:async_hooks';
+import { pino } from 'pino';
 
-/**
- * Lightweight structured logger. Emits compact `key=value` lines by default, or JSON lines when
- * `LOG_FORMAT=json` is set for production log aggregation.
- */
+type Fields = Record<string, string | number | boolean | null | undefined>;
+const context = new AsyncLocalStorage<Fields>();
+const logger = pino(
+  {
+    level: process.env.LOG_LEVEL || 'info',
+    formatters: { level: (level) => ({ level }) },
+    base: undefined,
+    redact: {
+      paths: [
+        'authorization',
+        'token',
+        'apiKey',
+        'password',
+        'body',
+        'prompt',
+        'url',
+        'headers',
+        'sql',
+        'params',
+        'query',
+        'text',
+        'message',
+        'stack',
+      ],
+      remove: true,
+    },
+  },
+  process.stdout,
+);
+
+export function withLogContext<T>(fields: Fields, run: () => T): T {
+  return context.run(fields, run);
+}
+
 export function logEvent(
-  level: LogLevel,
+  level: 'debug' | 'info' | 'warn' | 'error',
   event: string,
-  fields: Record<string, string | number | boolean | null | undefined> = {},
+  fields?: Fields,
 ): void {
-  const clean = Object.entries(fields).filter(([, value]) => value !== undefined);
-  if (process.env.LOG_FORMAT === 'json') {
-    const payload = JSON.stringify({
-      ts: new Date().toISOString(),
-      level,
-      event,
-      ...Object.fromEntries(clean),
-    });
-    console[level](payload);
-    return;
-  }
-  const suffix = clean
-    .map(
-      ([k, v]) => `${k}=${typeof v === 'string' && /\s/.test(v) ? JSON.stringify(v) : String(v)}`,
-    )
-    .join(' ');
-  console[level](suffix ? `${event} ${suffix}` : event);
+  logger[level]({ ...context.getStore(), ...fields, event });
+}
+
+export function errorFields(error: unknown): Fields {
+  if (!(error instanceof Error)) return { errorType: 'unknown' };
+  const status = 'status' in error && typeof error.status === 'number' ? error.status : undefined;
+  return {
+    errorType:
+      error.name === 'TimeoutError' ? 'TimeoutError' : (error.constructor?.name ?? 'Error'),
+    errorStatus: status,
+  };
 }

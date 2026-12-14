@@ -1,7 +1,7 @@
 import type { FetchedPost } from '../../domain/models.js';
 import { UserError } from '../../lib/errors.js';
-import { HttpError, type Image, fetchImage, fetchJson } from '../../lib/http.js';
-import { type ChannelToggle, readOptions } from '../channel-options.js';
+import { HttpError, fetchJson } from '../../lib/http.js';
+import type { ChannelToggle } from '../channel-options.js';
 import type { ChannelRef, PostPage, ResolvedChannel, SourceProvider } from '../source-provider.js';
 import { type FxTimelineEntry, type FxUser, xHandle, xPageMarker, xPosts } from './x-mapper.js';
 
@@ -25,7 +25,6 @@ const TOGGLES = [
     key: 'reposts',
     label: 'Include reposts',
     tip: 'Also keep posts this account reposts from others',
-    default: false,
   },
 ] as const satisfies readonly ChannelToggle[];
 
@@ -68,10 +67,11 @@ export class XProvider implements SourceProvider {
     if (cursor) params.set('cursor', cursor);
     const page = await fetchJson<TimelineResponse>(
       `${this.api}/profile/${encodeURIComponent(bareHandle(channel))}/statuses?${params}`,
+      { service: this.id },
     );
     const entries = page.results ?? [];
     const next = page.cursor?.bottom ?? null;
-    const { reposts } = readOptions(TOGGLES, channel.options);
+    const { reposts = false } = channel;
     const posts = xPosts(entries, channel.externalId, {
       reposts,
       newest: cursor ? null : new Date(this.now()),
@@ -93,15 +93,15 @@ export class XProvider implements SourceProvider {
     return markers;
   }
 
-  async avatar(channel: ChannelRef): Promise<Image | null> {
-    const url = (await this.profile(bareHandle(channel))).avatar_url;
-    return url ? fetchImage(url) : null;
+  async avatarUrl(channel: ChannelRef): Promise<string | null> {
+    return (await this.profile(bareHandle(channel))).avatar_url ?? null;
   }
 
   private async profile(handle: string): Promise<FxUser> {
     try {
       const { user } = await fetchJson<ProfileResponse>(
         `${this.api}/profile/${encodeURIComponent(handle)}`,
+        { service: this.id },
       );
       if (user) return user;
     } catch (error) {

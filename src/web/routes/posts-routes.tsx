@@ -17,7 +17,7 @@ export function postsRoutes(deps: WebDeps): Hono {
   const app = new Hono();
 
   app.get('/posts/:id', async (c) => {
-    const post = found(await deps.posts.get(intParam(c, 'id')));
+    const post = found(await deps.posts.preview(intParam(c, 'id')));
     return c.html(<PostCard post={post} />);
   });
 
@@ -78,7 +78,7 @@ export function postsRoutes(deps: WebDeps): Hono {
   app.post('/posts/:id/analyze', async (c) => {
     const id = intParam(c, 'id');
     await deps.queue.enqueue(id);
-    return c.html(<PostCard post={found(await deps.posts.get(id))} />);
+    return c.html(<PostCard post={found(await deps.posts.preview(id))} />);
   });
 
   return app;

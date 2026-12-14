@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { describe, expect, it } from 'vitest';
 import { knownCategories, splitCategories } from '../../src/analysis/categories.js';
 import {
   type Article,
@@ -341,16 +341,9 @@ describe('property-based & fuzz tests', () => {
     );
 
     // Fuzz xPosts with hostile / malformed timeline entries.
-    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {});
-    try {
-      const rng = new Rng(0xc0ffee);
-      const hostile = Array.from({ length: 100 }, () => rng.jsonValue() as FxTimelineEntry);
-      expect(() =>
-        xPosts(hostile, 'author-1', { reposts: true, newest: new Date() }),
-      ).not.toThrow();
-    } finally {
-      warn.mockRestore();
-    }
+    const rng = new Rng(0xc0ffee);
+    const hostile = Array.from({ length: 100 }, () => rng.jsonValue() as FxTimelineEntry);
+    expect(() => xPosts(hostile, 'author-1', { reposts: true, newest: new Date() })).not.toThrow();
 
     // Telegram album grouping preserves all non-empty captions.
     forAll(

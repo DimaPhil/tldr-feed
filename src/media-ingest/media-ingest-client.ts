@@ -45,6 +45,7 @@ export class MediaIngestClient {
     const base = await this.settings.require('media_ingest_url', 'Media Ingest URL');
     const token = await this.settings.require('media_ingest_token', 'Media Ingest token');
     return fetchImage(joinUrl(base, `/v1/frames/${encodeURIComponent(id)}`), {
+      service: 'media-ingest',
       headers: { authorization: `Bearer ${token}` },
     });
   }
@@ -53,6 +54,7 @@ export class MediaIngestClient {
     const base = await this.settings.require('media_ingest_url', 'Media Ingest URL');
     const token = await this.settings.require('media_ingest_token', 'Media Ingest token');
     return fetchJson(joinUrl(base, path), {
+      service: 'media-ingest',
       method,
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },
       body: body === undefined ? undefined : JSON.stringify(body),

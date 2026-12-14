@@ -1,3 +1,5 @@
+import { errorFields, logEvent } from './log.js';
+
 export class HttpError extends Error {
   constructor(
     readonly status: number,
@@ -22,14 +24,43 @@ function retryVerdict(body: string): boolean | undefined {
 
 export interface RequestOptions extends RequestInit {
   timeoutMs?: number;
+  service?: string;
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000;
 
+export async function fetchTimed<T>(
+  url: string | URL,
+  options: RequestOptions,
+  read: (response: Response) => Promise<T>,
+): Promise<T> {
+  const { timeoutMs = DEFAULT_TIMEOUT_MS, service, ...init } = options;
+  const started = performance.now();
+  let response: Response | undefined;
+  let failure;
+  try {
+    response = await fetch(url, { ...init, signal: init.signal ?? AbortSignal.timeout(timeoutMs) });
+    return await read(response);
+  } catch (error) {
+    failure = errorFields(error);
+    throw error;
+  } finally {
+    logEvent(failure || !response?.ok ? 'warn' : 'debug', 'external.request', {
+      service,
+      method: init.method ?? 'GET',
+      status: response?.status,
+      durationMs: Math.round(performance.now() - started),
+      ...failure,
+    });
+  }
+}
+
 /** Fetches JSON and turns non-2xx responses into concise `HttpError`s. */
 export async function fetchJson<T>(url: string | URL, options: RequestOptions = {}): Promise<T> {
-  const { timeoutMs = DEFAULT_TIMEOUT_MS, ...init } = options;
-  const response = await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+  return fetchTimed(url, options, readJson<T>);
+}
+
+async function readJson<T>(response: Response): Promise<T> {
   if (!response.ok) {
     const body = await response.text().catch(() => '');
     throw new HttpError(
@@ -53,8 +84,10 @@ export async function fetchImage(
   url: string | URL,
   options: RequestOptions = {},
 ): Promise<Image | null> {
-  const { timeoutMs = DEFAULT_TIMEOUT_MS, ...init } = options;
-  const response = await fetch(url, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+  return fetchTimed(url, options, readImage);
+}
+
+async function readImage(response: Response): Promise<Image | null> {
   if (response.status === 404) return null;
   if (!response.ok)
     throw new HttpError(response.status, `${response.status} ${response.statusText}`);

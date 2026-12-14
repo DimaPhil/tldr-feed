@@ -1,5 +1,5 @@
 import { UserError } from '../../lib/errors.js';
-import { type Image, fetchImage, fetchJson } from '../../lib/http.js';
+import { fetchJson, fetchTimed } from '../../lib/http.js';
 import type { SettingsReader } from '../../settings/settings-store.js';
 import type { ChannelRef, PostPage, ResolvedChannel, SourceProvider } from '../source-provider.js';
 import {
@@ -69,13 +69,12 @@ export class YouTubeProvider implements SourceProvider {
     return { posts: youtubePosts(response.items), nextCursor: response.nextPageToken ?? null };
   }
 
-  async avatar(channel: ChannelRef): Promise<Image | null> {
+  async avatarUrl(channel: ChannelRef): Promise<string | null> {
     const response = await this.get<ChannelsResponse>('/channels', {
       part: 'snippet',
       id: channel.externalId,
     });
-    const url = response.items?.[0]?.snippet.thumbnails?.default?.url;
-    return url ? fetchImage(url) : null;
+    return response.items?.[0]?.snippet.thumbnails?.default?.url ?? null;
   }
 
   /** Newest video per channel from the free RSS feeds; the Data API is only used on change. */
@@ -85,9 +84,11 @@ export class YouTubeProvider implements SourceProvider {
     const worker = async () => {
       for (let channel = queue.shift(); channel; channel = queue.shift()) {
         const url = `${this.feeds}?channel_id=${encodeURIComponent(channel.externalId)}`;
-        const marker = await fetch(url, { signal: AbortSignal.timeout(15_000) })
-          .then(async (response) => (response.ok ? youtubeFeedLatest(await response.text()) : null))
-          .catch(() => null);
+        const marker = await fetchTimed(
+          url,
+          { service: 'youtube-rss', timeoutMs: 15_000 },
+          async (response) => (response.ok ? youtubeFeedLatest(await response.text()) : null),
+        ).catch(() => null);
         markers.set(channel.externalId, marker);
       }
     };
@@ -97,6 +98,8 @@ export class YouTubeProvider implements SourceProvider {
 
   private async get<T>(path: string, params: Record<string, string>): Promise<T> {
     const key = await this.settings.require('youtube_api_key', 'YouTube API key');
-    return fetchJson(`${this.api}${path}?${new URLSearchParams({ ...params, key })}`);
+    return fetchJson(`${this.api}${path}?${new URLSearchParams({ ...params, key })}`, {
+      service: this.id,
+    });
   }
 }

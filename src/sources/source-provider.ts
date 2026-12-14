@@ -1,6 +1,5 @@
 import type { ContentType } from '../domain/content-type.js';
 import type { Channel, FetchedMedia, FetchedPost, Post } from '../domain/models.js';
-import type { Image } from '../lib/http.js';
 import type { ChannelToggle } from './channel-options.js';
 
 export interface ResolvedChannel {
@@ -25,9 +24,9 @@ export interface PostPage {
   nextCursor: string | null;
 }
 
-/** `options` is absent before the channel is stored (preview, add): toggles take their defaults. */
+/** Preview and add use the default of excluding reposts. */
 export type ChannelRef = Pick<Channel, 'externalId' | 'handle' | 'url'> &
-  Partial<Pick<Channel, 'options'>>;
+  Partial<Pick<Channel, 'reposts'>>;
 
 /** A place posts come from (Telegram, YouTube, ...). Adding a source = one implementation. */
 export interface SourceProvider {
@@ -37,7 +36,7 @@ export interface SourceProvider {
   readonly contentTypes: readonly ContentType[];
   /** Example of accepted channel input, shown as a placeholder. */
   readonly inputHint: string;
-  /** Per-channel settings this source honours; read them with `readOptions`. */
+  /** Per-channel settings this source honours. */
   readonly toggles?: readonly ChannelToggle[];
 
   resolve(input: string): Promise<ResolvedChannel>;
@@ -46,7 +45,7 @@ export interface SourceProvider {
   /** Fresh media sources right before analysis, for sources whose media links expire. */
   refreshMedia?(channel: ChannelRef, post: Post): Promise<FetchedMedia[]>;
   /** Small channel picture; `null` when the channel has none. */
-  avatar?(channel: ChannelRef): Promise<Image | null>;
+  avatarUrl?(channel: ChannelRef): Promise<string | null>;
   /**
    * Cheap, batched change detection: a marker of each channel's newest item, keyed by
    * `externalId`. Equal markers mean nothing new; a missing or `null` entry means "unknown":

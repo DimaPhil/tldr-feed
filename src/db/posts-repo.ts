@@ -1,36 +1,29 @@
-import type { Article, PostFrame } from '../article/article.js';
-import type { PostTranscript, TranscriptSegment } from '../article/transcript.js';
-import type { MediaContentType } from '../domain/content-type.js';
+import { sql, type InferResult } from 'kysely';
+import { jsonBuildObject } from 'kysely/helpers/postgres';
+import {
+  type Article,
+  type PostFrame,
+  parseFrameId,
+  storedArticle,
+  storedPreview,
+  storedSegments,
+} from '../article/article.js';
+import type { PostTranscript } from '../article/transcript.js';
 import {
   type FetchedPost,
-  type MediaSourceKind,
   type Post,
-  type PostMedia,
+  type PostPreview,
   type PostStatus,
   mediaKey,
 } from '../domain/models.js';
-import type { Sql } from './client.js';
-
-type PostRow = Omit<Post, 'media'>;
-
-interface MediaRow {
-  id: number;
-  postId: number;
-  position: number;
-  contentType: MediaContentType;
-  url: string;
-  thumbnailUrl: string | null;
-  sourceKind: MediaSourceKind;
-  sourceUri: string;
-  jobId: string | null;
-  analysis: string | null;
-  error: string | null;
-}
+import { logEvent } from '../lib/log.js';
+import { database, type Sql } from './client.js';
 
 /** Claimed post handle carrying the monotonic fencing token that authorizes its writes. */
 export interface PostClaim {
   id: number;
   claimToken: number;
+  waitMs?: number;
 }
 
 /** An article and the stored frames its figures show. */
@@ -66,20 +59,129 @@ export interface InsertResult {
   changed: number[];
 }
 
-const postColumns = `id, channel_id, external_id, published_at, text, url, links, status, summary,
-  categories, error, analysis_run, claim_token, attempts, force_fresh, analyzed_at, article,
-  (select coalesce(jsonb_agg(jsonb_build_object('frameId', f.frame_id, 'atMs', f.at_ms,
-      'width', f.width, 'height', f.height) order by f.position), '[]'::jsonb)
-    from post_frames f where f.post_id = posts.id) as frames,
-  (select jsonb_build_object('durationMs', t.duration_ms, 'language', t.language,
-      'writer', t.writer, 'writerModel', t.writer_model, 'engine', t.engine)
-    from post_transcripts t where t.post_id = posts.id) as transcript`;
+function documentValue<Document extends Article | PostTranscript['segments']>(value: Document) {
+  return sql<Document>`${JSON.stringify(value)}::text::jsonb`;
+}
+
+function selectPosts(db: ReturnType<typeof database>, preview: boolean) {
+  return db
+    .selectFrom('posts')
+    .select([
+      'id',
+      'channelId',
+      'externalId',
+      'publishedAt',
+      'text',
+      'url',
+      'links',
+      'status',
+      preview
+        ? sql<string | null>`case when article->>'dek' <> '' then null else summary end`.as(
+            'summary',
+          )
+        : 'summary',
+      'categories',
+      'error',
+      'analysisRun',
+      'claimToken',
+      'attempts',
+      'forceFresh',
+      'analyzedAt',
+    ])
+    .select(({ selectFrom }) => [
+      selectFrom('postFrames')
+        .whereRef('postFrames.postId', '=', 'posts.id')
+        .select(({ fn, ref }) =>
+          fn
+            .jsonAgg(
+              jsonBuildObject({
+                frameId: ref('frameId'),
+                atMs: ref('atMs'),
+                width: ref('width'),
+                height: ref('height'),
+              }),
+            )
+            .orderBy('position')
+            .as('frames'),
+        )
+        .as('frames'),
+      selectFrom('postTranscripts')
+        .whereRef('postTranscripts.postId', '=', 'posts.id')
+        .select(({ ref }) =>
+          jsonBuildObject({
+            durationMs: ref('durationMs'),
+            language: ref('language'),
+            writer: ref('writer'),
+            writerModel: ref('writerModel'),
+            engine: ref('engine'),
+          }).as('info'),
+        )
+        .as('transcript'),
+      selectFrom('postMedia')
+        .whereRef('postMedia.postId', '=', 'posts.id')
+        .select(({ fn, ref }) =>
+          fn
+            .jsonAgg(
+              jsonBuildObject({
+                id: ref('postMedia.id'),
+                postId: ref('postId'),
+                position: ref('position'),
+                contentType: ref('contentType'),
+                url: ref('postMedia.url'),
+                thumbnailUrl: ref('thumbnailUrl'),
+                jobId: ref('jobId'),
+                analysis: preview
+                  ? sql<string | null>`case when posts.article is null then post_media.analysis end`
+                  : ref('analysis'),
+                ...(preview
+                  ? { analyzed: sql<boolean>`coalesce(post_media.analysis <> '', false)` }
+                  : {}),
+                error: ref('postMedia.error'),
+                source: jsonBuildObject({ kind: ref('sourceKind'), uri: ref('sourceUri') }),
+              }),
+            )
+            .orderBy('position')
+            .as('media'),
+        )
+        .as('media'),
+    ])
+    .orderBy('publishedAt', 'desc')
+    .orderBy('id', 'desc');
+}
+
+function selectPreviews(db: ReturnType<typeof database>) {
+  return selectPosts(db, true).select(
+    sql<unknown>`case when article is not null then jsonb_build_object(
+    'title', article->'title', 'dek', article->'dek', 'audience', article->'audience',
+    'takeaways', article->'takeaways', 'sections', coalesce((
+      select jsonb_agg(jsonb_build_object('figure', part->'figure') order by ordinal)
+      from jsonb_array_elements(article->'sections') with ordinality as parts(part, ordinal)
+      where part ? 'figure'
+    ), '[]'::jsonb)
+  ) end`.as('article'),
+  );
+}
+
+function toPreview(row: InferResult<ReturnType<typeof selectPreviews>>[number]): PostPreview {
+  return {
+    ...toPost(row),
+    article: row.article === null ? null : storedPreview.parse(row.article),
+  };
+}
+
+function toPost(row: InferResult<ReturnType<typeof selectPosts>>[number]) {
+  return {
+    ...row,
+    frames: (row.frames ?? []).map((frame) => ({ ...frame, frameId: parseFrameId(frame.frameId) })),
+    media: row.media ?? [],
+  };
+}
 
 /**
  * The text a known post keeps when fetched again (`mergeText` in SQL): the fuller version wins;
  * album parts fetched separately (each with its own caption) are joined.
  */
-const MERGED_TEXT = `case
+const MERGED_TEXT = sql<string>`case
     when excluded.text = '' or strpos(posts.text, excluded.text) > 0 then posts.text
     when posts.text = '' or strpos(excluded.text, posts.text) > 0 then excluded.text
     when posts.external_id like 'album:%' then posts.text || E'\\n\\n' || excluded.text
@@ -87,12 +189,26 @@ const MERGED_TEXT = `case
     else posts.text end`;
 
 /** `mediaKey` in SQL: plain links compare without their (re-signed) query string. */
-const MEDIA_KEY = (alias: string) =>
-  `case when ${alias}.source_kind = 'http' then split_part(${alias}.source_uri, '?', 1)
-    else ${alias}.source_uri end`;
+const MEDIA_KEY = (alias: 'e' | 'm') =>
+  sql`case when ${sql.ref(`${alias}.sourceKind`)} = 'http' then split_part(${sql.ref(`${alias}.sourceUri`)}, '?', 1)
+    else ${sql.ref(`${alias}.sourceUri`)} end`;
+
+const now = sql<Date>`now()`;
+const queued = {
+  status: 'queued',
+  queuedAt: now,
+  error: null,
+  attempts: 0,
+  retryAt: null,
+  forceFresh: false,
+} as const;
 
 export class PostsRepo {
-  constructor(private readonly sql: Sql) {}
+  private readonly db;
+
+  constructor(client: Sql) {
+    this.db = database(client);
+  }
 
   /**
    * Stores posts. A post that already exists (an album split across pages, a self-thread that
@@ -106,7 +222,7 @@ export class PostsRepo {
     const batch = mergeDuplicates(posts.filter(hasValidDate)).toReversed();
     if (batch.length === 0) return { inserted: [], changed: [] };
     // A fixed number of statements per batch regardless of size: round trips dominate on Neon.
-    const { inserted, changed } = await this.sql.begin(async (tx) => {
+    const { inserted, changed } = await this.db.transaction().execute(async (tx) => {
       const rows = batch.map((post) => ({
         external_id: post.externalId,
         published_at: post.publishedAt.toISOString(),
@@ -114,23 +230,30 @@ export class PostsRepo {
         url: post.url,
         links: post.links,
       }));
-      const written = await tx<{ id: number; inserted: boolean }[]>`
+      const { rows: written } = await sql<{ id: number; inserted: boolean }>`
         insert into posts (channel_id, external_id, published_at, text, url, links)
         select ${channelId}, p.external_id, p.published_at, p.text, p.url, p.links
-        from jsonb_to_recordset(${tx.json(rows)}) as p(
+        from jsonb_to_recordset(${JSON.stringify(rows)}::text::jsonb) as p(
           external_id text, published_at timestamptz, text text, url text, links text[])
         on conflict (channel_id, external_id) do update set
-          text = ${tx.unsafe(MERGED_TEXT)},
+          text = ${MERGED_TEXT},
           links = posts.links || array(
             select link from unnest(excluded.links) as link where link <> all(posts.links)),
           content_changed = true
         -- Only new text is a change: links alone are not (signed CDN links in Discord messages
         -- change on every re-sign); new links arrive with the text that holds them.
-        where ${tx.unsafe(MERGED_TEXT)} <> posts.text
-        returning id, (xmax = 0) as inserted`;
-      const ids = await tx<{ id: number; externalId: string }[]>`
-        select id, external_id from posts
-        where channel_id = ${channelId} and external_id in ${tx(batch.map((p) => p.externalId))}`;
+        where ${MERGED_TEXT} <> posts.text
+        returning id, (xmax = 0) as inserted`.execute(tx);
+      const ids = await tx
+        .selectFrom('posts')
+        .select(['id', 'externalId'])
+        .where('channelId', '=', channelId)
+        .where(
+          'externalId',
+          'in',
+          batch.map((post) => post.externalId),
+        )
+        .execute();
       const postIds = new Map(ids.map((row) => [row.externalId, row.id]));
       const media = batch.flatMap((post) =>
         post.media.map((item, ord) => ({
@@ -147,21 +270,23 @@ export class PostsRepo {
         media.length === 0
           ? []
           : // New media is appended after a post's existing media; known sources are skipped.
-            await tx<{ postId: number }[]>`
+            (
+              await sql<{ postId: number }>`
               insert into post_media (
                 post_id, position, content_type, url, thumbnail_url, source_kind, source_uri)
               select m.post_id,
                 coalesce((select max(e.position) + 1 from post_media e where e.post_id = m.post_id), 0)
                   + row_number() over (partition by m.post_id order by m.ord) - 1,
                 m.content_type, m.url, m.thumbnail_url, m.source_kind, m.source_uri
-              from jsonb_to_recordset(${tx.json(media)}) as m(
-                post_id int, ord int, content_type text, url text, thumbnail_url text,
-                source_kind text, source_uri text)
+              from jsonb_to_recordset(${JSON.stringify(media)}::text::jsonb) as m(
+                post_id int, ord int, content_type media_content_type, url text, thumbnail_url text,
+                source_kind media_source_kind, source_uri text)
               where not exists (
                 select 1 from post_media e
                 where e.post_id = m.post_id
-                  and ${tx.unsafe(MEDIA_KEY('e'))} = ${tx.unsafe(MEDIA_KEY('m'))})
-              returning post_id`;
+                  and ${MEDIA_KEY('e')} = ${MEDIA_KEY('m')})
+              returning post_id`.execute(tx)
+            ).rows;
       const insertedIds = written.filter((row) => row.inserted).map((row) => row.id);
       const fresh = new Set(insertedIds);
       const changedIds = [
@@ -172,7 +297,11 @@ export class PostsRepo {
         ),
       ];
       if (changedIds.length > 0)
-        await tx`update posts set content_changed = true where id = any(${changedIds}::int[])`;
+        await tx
+          .updateTable('posts')
+          .set({ contentChanged: true })
+          .where('id', 'in', changedIds)
+          .execute();
       return { inserted: insertedIds, changed: changedIds };
     });
     return { inserted: await this.getMany(inserted), changed };
@@ -180,8 +309,12 @@ export class PostsRepo {
 
   /** Whether a post with this external id is stored for the channel. */
   async has(channelId: number, externalId: string): Promise<boolean> {
-    const [row] = await this.sql`
-      select 1 from posts where channel_id = ${channelId} and external_id = ${externalId}`;
+    const row = await this.db
+      .selectFrom('posts')
+      .select('id')
+      .where('channelId', '=', channelId)
+      .where('externalId', '=', externalId)
+      .executeTakeFirst();
     return row !== undefined;
   }
 
@@ -190,13 +323,18 @@ export class PostsRepo {
     return post ?? null;
   }
 
+  async preview(id: number): Promise<PostPreview | null> {
+    const row = await selectPreviews(this.db).where('id', '=', id).executeTakeFirst();
+    return row ? toPreview(row) : null;
+  }
+
   /** Newest-first page of a channel's stored posts, optionally filtered. */
   page(
     channelId: number,
     limit: number,
     before: PostPageCursor | null,
     filter: PostFilter = {},
-  ): Promise<Post[]> {
+  ): Promise<PostPreview[]> {
     return this.list(limit, before, { ...filter, channelId });
   }
 
@@ -205,20 +343,18 @@ export class PostsRepo {
     limit: number,
     before: PostPageCursor | null,
     filter: PostListFilter = {},
-  ): Promise<Post[]> {
-    const sql = this.sql;
-    const rows = await sql<PostRow[]>`
-      select ${sql.unsafe(postColumns)} from posts
-      where true
-        ${filter.channelId === undefined ? sql`` : sql`and channel_id = ${filter.channelId}`}
-        ${before ? sql`and (published_at, id) < (${before.publishedAt}, ${before.id})` : sql``}
-        ${filter.query ? sql`and search @@ websearch_to_tsquery('simple', ${filter.query})` : sql``}
-        ${filter.category ? sql`and categories @> array[${filter.category}]::text[]` : sql``}
-        ${filter.status ? sql`and status = ${filter.status}` : sql``}
-        ${filter.since ? sql`and published_at >= ${filter.since}` : sql``}
-      order by published_at desc, id desc
-      limit ${limit}`;
-    return this.withMedia(rows);
+  ): Promise<PostPreview[]> {
+    let query = selectPreviews(this.db);
+    if (filter.channelId !== undefined) query = query.where('channelId', '=', filter.channelId);
+    if (before)
+      query = query.where(sql<boolean>`(published_at,id) < (${before.publishedAt},${before.id})`);
+    if (filter.query)
+      query = query.where(sql<boolean>`search @@ websearch_to_tsquery('simple', ${filter.query})`);
+    if (filter.category)
+      query = query.where(sql<boolean>`categories @> array[${filter.category}]::text[]`);
+    if (filter.status) query = query.where('status', '=', filter.status);
+    if (filter.since) query = query.where('publishedAt', '>=', filter.since);
+    return (await query.limit(limit).execute()).map(toPreview);
   }
 
   /**
@@ -228,12 +364,21 @@ export class PostsRepo {
    * results for media that completed, except when a finished analysis is redone (`force_fresh`).
    */
   async enqueue(id: number): Promise<void> {
-    await this.sql`
-      update posts set status = 'queued', queued_at = now(), error = null, attempts = 0,
-        retry_at = null, force_fresh = (status = 'done'),
-        analysis_run = analysis_run + (status in ('done', 'failed'))::int
-      where id = ${id}
-        and (status not in ('queued', 'running') or (status = 'queued' and retry_at > now()))`;
+    await this.db
+      .updateTable('posts')
+      .set({
+        ...queued,
+        forceFresh: sql<boolean>`status = 'done'`,
+        analysisRun: sql<number>`analysis_run + (status in ('done','failed'))::int`,
+      })
+      .where('id', '=', id)
+      .where((eb) =>
+        eb.or([
+          eb('status', 'not in', ['queued', 'running']),
+          eb.and([eb('status', '=', 'queued'), eb('retryAt', '>', now)]),
+        ]),
+      )
+      .execute();
   }
 
   /**
@@ -242,16 +387,21 @@ export class PostsRepo {
    * its analysis. Returns how many.
    */
   async queueFollowed(channelId: number | null = null): Promise<number> {
-    const rows = await this.sql`
-      update posts p set status = 'queued', queued_at = now(), error = null, attempts = 0,
-        retry_at = null, force_fresh = false
-      from channels c
-      where c.id = p.channel_id and c.auto_follow and p.published_at >= c.auto_follow_since
-        ${channelId === null ? this.sql`` : this.sql`and p.channel_id = ${channelId}`}
-        and (p.status = 'new'
-          or (p.content_changed and p.status not in ('queued', 'running')))
-      returning p.id`;
-    return rows.length;
+    let query = this.db
+      .updateTable('posts')
+      .from('channels')
+      .set(queued)
+      .whereRef('channels.id', '=', 'posts.channelId')
+      .where('channels.autoFollow', '=', true)
+      .whereRef('posts.publishedAt', '>=', 'channels.autoFollowSince')
+      .where((eb) =>
+        eb.or([
+          eb('status', '=', 'new'),
+          eb.and([eb('contentChanged', '=', true), eb('status', 'not in', ['queued', 'running'])]),
+        ]),
+      );
+    if (channelId !== null) query = query.where('posts.channelId', '=', channelId);
+    return Number((await query.executeTakeFirstOrThrow()).numUpdatedRows);
   }
 
   /**
@@ -259,23 +409,37 @@ export class PostsRepo {
    * fencing token. The run reads the post afterwards, so earlier content changes are covered by it.
    */
   async claimNext(): Promise<PostClaim | null> {
-    const [row] = await this.sql<PostClaim[]>`
-      update posts set status = 'running', claimed_at = now(), attempts = attempts + 1,
-        claim_token = claim_token + 1, content_changed = false
-      where id = (
-        select id from posts
-        where status = 'queued' and (retry_at is null or retry_at <= now())
-        order by queued_at limit 1 for update skip locked
-      )
-      returning id, claim_token`;
+    const next = this.db
+      .selectFrom('posts')
+      .select('id')
+      .where('status', '=', 'queued')
+      .where((eb) => eb.or([eb('retryAt', 'is', null), eb('retryAt', '<=', now)]))
+      .orderBy('queuedAt')
+      .limit(1)
+      .forUpdate()
+      .skipLocked();
+    const row = await this.db
+      .updateTable('posts')
+      .set((eb) => ({
+        status: 'running',
+        claimedAt: now,
+        attempts: eb('attempts', '+', 1),
+        claimToken: eb('claimToken', '+', 1),
+        contentChanged: false,
+      }))
+      .where('id', '=', next)
+      .returning([
+        'id',
+        'claimToken',
+        sql<number>`greatest(0, extract(epoch from now() - queued_at) * 1000)::float8`.as('waitMs'),
+      ])
+      .executeTakeFirst();
     return row ?? null;
   }
 
   /** Renews the lease of a running analysis, fenced on its claim token. */
   async heartbeat(id: number, claimToken: number): Promise<void> {
-    await this.sql`
-      update posts set claimed_at = now()
-      where id = ${id} and status = 'running' and claim_token = ${claimToken}`;
+    await this.running(id, claimToken).set({ claimedAt: now }).execute();
   }
 
   /**
@@ -284,16 +448,23 @@ export class PostsRepo {
    * looping. Interruptions and transient retries share that budget.
    */
   async requeueStale(leaseMs: number, except: number[], maxAttempts: number): Promise<number> {
-    const rows = await this.sql`
-      update posts set
-        status = case when attempts >= ${maxAttempts} then 'failed' else 'queued' end,
-        error = case when attempts >= ${maxAttempts}
+    let query = this.db
+      .updateTable('posts')
+      .set({
+        status: sql<PostStatus>`(case when attempts >= ${maxAttempts} then 'failed' else 'queued' end)::post_status`,
+        error: sql<string | null>`case when attempts >= ${maxAttempts}
           then 'Analysis did not finish after ' || attempts || ' runs (last one interrupted)'
-          else error end
-      where status = 'running' and not (id = any(${except}::int[]))
-        and (claimed_at is null or claimed_at < now() - ${leaseMs} * interval '1 millisecond')
-      returning id`;
-    return rows.length;
+          else error end`,
+      })
+      .where('status', '=', 'running')
+      .where((eb) =>
+        eb.or([
+          eb('claimedAt', 'is', null),
+          eb('claimedAt', '<', sql<Date>`now() - ${leaseMs} * interval '1 millisecond'`),
+        ]),
+      );
+    if (except.length) query = query.where('id', 'not in', except);
+    return Number((await query.executeTakeFirstOrThrow()).numUpdatedRows);
   }
 
   /**
@@ -301,34 +472,49 @@ export class PostsRepo {
    * expires or a held-back retry is due; null if neither exists.
    */
   async msUntilNextWork(leaseMs: number, except: number[]): Promise<number | null> {
-    const [row] = await this.sql<{ ms: number | null }[]>`
-      select (extract(epoch from least(
-        (select min(claimed_at) from posts
-          where status = 'running' and not (id = any(${except}::int[])))
-          + ${leaseMs} * interval '1 millisecond',
-        (select min(retry_at) from posts where status = 'queued')
-      ) - now()) * 1000)::float8 as ms`;
-    return row?.ms ?? null;
+    let oldest = this.db
+      .selectFrom('posts')
+      .select(({ fn }) => fn.min('claimedAt').as('oldest'))
+      .where('status', '=', 'running');
+    if (except.length) oldest = oldest.where('id', 'not in', except);
+    const retry = this.db
+      .selectFrom('posts')
+      .select(({ fn }) => fn.min('retryAt').as('retry'))
+      .where('status', '=', 'queued');
+    const { ms } = await this.db
+      .selectNoFrom(
+        sql<number | null>`(extract(epoch from least(
+      ${oldest} + ${leaseMs} * interval '1 millisecond', ${retry}
+    ) - now()) * 1000)::float8`.as('ms'),
+      )
+      .executeTakeFirstOrThrow();
+    return ms;
   }
 
   /** Puts a running post back in the queue, held back for `delayMs`, keeping the error. */
   async retryLater(id: number, error: string, delayMs: number, claimToken: number): Promise<void> {
-    await this.sql`
-      update posts set status = 'queued', error = ${error},
-        retry_at = now() + ${delayMs} * interval '1 millisecond'
-      where id = ${id} and status = 'running' and claim_token = ${claimToken}`;
+    await this.running(id, claimToken)
+      .set({
+        status: 'queued',
+        error,
+        retryAt: sql<Date>`now() + ${delayMs} * interval '1 millisecond'`,
+      })
+      .execute();
   }
 
   async saveMediaResult(
     mediaId: number,
     result: { jobId?: string | null; analysis?: string | null; error?: string | null },
   ): Promise<void> {
-    await this.sql`
-      update post_media set
-        job_id = coalesce(${result.jobId ?? null}, job_id),
-        analysis = ${result.analysis ?? null},
-        error = ${result.error ?? null}
-      where id = ${mediaId}`;
+    await this.db
+      .updateTable('postMedia')
+      .set({
+        jobId: result.jobId ?? undefined,
+        analysis: result.analysis ?? null,
+        error: result.error ?? null,
+      })
+      .where('id', '=', mediaId)
+      .execute();
   }
 
   /**
@@ -346,76 +532,86 @@ export class PostsRepo {
     article: PostArticle | null = null,
     claimToken?: number,
   ): Promise<void> {
-    await this.sql.begin(async (tx) => {
-      const stored = await tx`
-        update posts set summary = ${summary}, categories = ${categories}, error = null,
-          article = ${article ? tx.json(article.article) : null},
-          retry_at = null, analyzed_at = now(),
-          status = case when content_changed then 'queued' else 'done' end,
-          queued_at = case when content_changed then now() else queued_at end,
-          attempts = case when content_changed then 0 else attempts end,
-          force_fresh = case when content_changed then false else force_fresh end
-        where id = ${id} and status = 'running'
-          ${claimToken === undefined ? tx`` : tx`and claim_token = ${claimToken}`}
-        returning id`;
-      if (stored.length === 0) return;
-      await tx`delete from post_frames where post_id = ${id}`;
-      const frames = (article?.frames ?? []).map((frame, position) => ({
-        post_id: id,
-        position,
-        frame_id: frame.frameId,
-        at_ms: frame.atMs,
-        width: frame.width,
-        height: frame.height,
-      }));
-      if (frames.length > 0) await tx`insert into post_frames ${tx(frames)}`;
-      await tx`delete from post_transcripts where post_id = ${id}`;
-      const transcript = article?.transcript;
-      if (transcript)
-        await tx`
-          insert into post_transcripts
-            (post_id, segments, duration_ms, language, writer, writer_model, engine)
-          values (${id}, ${tx.json(transcript.segments as never)}, ${transcript.durationMs},
-            ${transcript.language}, ${transcript.writer}, ${transcript.writerModel},
-            ${transcript.engine})`;
+    await this.db.transaction().execute(async (tx) => {
+      const stored = await this.running(id, claimToken, tx)
+        .set({
+          summary,
+          categories,
+          error: null,
+          article: article ? documentValue(storedArticle.parse(article.article)) : null,
+          retryAt: null,
+          analyzedAt: now,
+          status: sql<PostStatus>`(case when content_changed then 'queued' else 'done' end)::post_status`,
+          queuedAt: sql<Date | null>`case when content_changed then now() else queued_at end`,
+          attempts: sql<number>`case when content_changed then 0 else attempts end`,
+          forceFresh: sql<boolean>`case when content_changed then false else force_fresh end`,
+        })
+        .returning('id')
+        .executeTakeFirst();
+      if (!stored) return;
+      await tx.deleteFrom('postFrames').where('postId', '=', id).execute();
+      if (article?.frames.length)
+        await tx
+          .insertInto('postFrames')
+          .values(
+            article.frames.map(({ frameId, atMs, width, height }, position) => ({
+              postId: id,
+              position,
+              frameId,
+              atMs,
+              width,
+              height,
+            })),
+          )
+          .execute();
+      await tx.deleteFrom('postTranscripts').where('postId', '=', id).execute();
+      if (article?.transcript) {
+        const { segments, durationMs, language, writer, writerModel, engine } = article.transcript;
+        await tx
+          .insertInto('postTranscripts')
+          .values({
+            postId: id,
+            segments: documentValue(storedSegments.parse(segments)),
+            durationMs,
+            language,
+            writer,
+            writerModel,
+            engine,
+          })
+          .execute();
+      }
     });
   }
 
   /** The timed transcript of a post's video; null when none is stored. */
   async transcript(post: Pick<Post, 'id' | 'transcript'>): Promise<PostTranscript | null> {
     if (!post.transcript) return null;
-    const [row] = await this.sql<{ segments: TranscriptSegment[] }[]>`
-      select segments from post_transcripts where post_id = ${post.id}`;
-    return row ? { ...post.transcript, segments: row.segments } : null;
+    const row = await this.db
+      .selectFrom('postTranscripts')
+      .select('segments')
+      .where('postId', '=', post.id)
+      .executeTakeFirst();
+    return row ? { ...post.transcript, segments: storedSegments.parse(row.segments) } : null;
   }
 
   async fail(id: number, error: string, claimToken: number): Promise<void> {
-    await this.sql`
-      update posts set status = 'failed', error = ${error}, retry_at = null
-      where id = ${id} and status = 'running' and claim_token = ${claimToken}`;
+    await this.running(id, claimToken).set({ status: 'failed', error, retryAt: null }).execute();
+  }
+
+  private running(id: number, claimToken: number | undefined, db = this.db) {
+    const query = db.updateTable('posts').where('id', '=', id).where('status', '=', 'running');
+    return claimToken === undefined ? query : query.where('claimToken', '=', claimToken);
   }
 
   private async getMany(ids: number[]): Promise<Post[]> {
     if (ids.length === 0) return [];
-    const rows = await this.sql<PostRow[]>`
-      select ${this.sql.unsafe(postColumns)} from posts where id in ${this.sql(ids)}
-      order by published_at desc, id desc`;
-    return this.withMedia(rows);
+    return (
+      await selectPosts(this.db, false).select('article').where('id', 'in', ids).execute()
+    ).map((row) => ({
+      ...toPost(row),
+      article: row.article === null ? null : storedArticle.parse(row.article),
+    }));
   }
-
-  private async withMedia(rows: PostRow[]): Promise<Post[]> {
-    if (rows.length === 0) return [];
-    const media = await this.sql<MediaRow[]>`
-      select * from post_media where post_id in ${this.sql(rows.map((row) => row.id))}
-      order by post_id, position`;
-    const byPost = Map.groupBy(media.map(toPostMedia), (item) => item.postId);
-    return rows.map((row) => ({ ...row, media: byPost.get(row.id) ?? [] }));
-  }
-}
-
-function toPostMedia(row: MediaRow): PostMedia & { postId: number } {
-  const { sourceKind, sourceUri, ...rest } = row;
-  return { ...rest, source: { kind: sourceKind, uri: sourceUri } };
 }
 
 /**
@@ -432,7 +628,7 @@ export function mergeText(existing: string, incoming: string, album: boolean): s
 /** A source item with an unparsable date is skipped rather than failing the whole page. */
 function hasValidDate(post: FetchedPost): boolean {
   if (!Number.isNaN(post.publishedAt.getTime())) return true;
-  console.warn(`posts: skipped ${post.externalId}: invalid date`);
+  logEvent('warn', 'posts.invalidDate');
   return false;
 }
 

@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import type { FetchedMedia, FetchedPost } from '../../domain/models.js';
-import { UserError, errorMessage } from '../../lib/errors.js';
+import { UserError } from '../../lib/errors.js';
+import { errorFields, logEvent } from '../../lib/log.js';
 import { extractUrls, uniqueStrings } from '../../lib/links.js';
 
 /** The subset of the FxTwitter v2 API (`api.fxtwitter.com/2`) this source reads. */
@@ -86,7 +87,7 @@ export function xPosts(
       return first && isOwnPost(first, authorId) ? [toPost(statuses)] : [];
     } catch (error) {
       // One odd entry must not fail the whole page (and so every sync of the channel).
-      console.warn(`x: skipped timeline entry ${index}: ${errorMessage(error)}`);
+      logEvent('warn', 'x.skipped_entry', { index, ...errorFields(error) });
       return [];
     }
   });

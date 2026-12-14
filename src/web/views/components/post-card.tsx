@@ -1,4 +1,4 @@
-import type { Post, PostMedia } from '../../../domain/models.js';
+import type { PostPreview } from '../../../domain/models.js';
 import { isHttpUrl } from '../../../lib/links.js';
 import {
   timestampPattern,
@@ -15,7 +15,7 @@ const PENDING = new Set(['queued', 'running']);
 /** Source-provided links render only as http(s); anything else becomes inert. */
 const href = (url: string) => (isHttpUrl(url) ? url : undefined);
 
-export function PostCard({ post }: { post: Post }) {
+export function PostCard({ post }: { post: PostPreview }) {
   // A post held back for a retry (queued with an error) waits minutes: poll it slowly.
   const retrying = post.status === 'queued' && post.error !== null;
   const polling = PENDING.has(post.status)
@@ -60,7 +60,7 @@ export function PostCard({ post }: { post: Post }) {
   );
 }
 
-function AnalyzeButton({ post }: { post: Post }) {
+function AnalyzeButton({ post }: { post: PostPreview }) {
   const retrying = post.status === 'queued' && post.error !== null;
   const pending = PENDING.has(post.status) && !retrying;
   const again = post.status === 'done' || post.status === 'failed' || retrying;
@@ -82,7 +82,7 @@ function AnalyzeButton({ post }: { post: Post }) {
   );
 }
 
-function StatusBadge({ post }: { post: Post }) {
+function StatusBadge({ post }: { post: PostPreview }) {
   if (post.status === 'queued')
     return post.error ? (
       <span class="badge" data-tip={`Retrying after: ${post.error}`}>
@@ -106,13 +106,13 @@ function StatusBadge({ post }: { post: Post }) {
   return null;
 }
 
-function MediaChips({ media }: { media: PostMedia[] }) {
+function MediaChips({ media }: { media: PostPreview['media'] }) {
   if (media.length === 0) return null;
   return (
     <span class="chips">
       {media.map((item) => (
         <a
-          class={`chip${item.error ? ' danger' : item.analysis ? ' done' : ''}`}
+          class={`chip${item.error ? ' danger' : item.analyzed || item.analysis ? ' done' : ''}`}
           href={href(item.url)}
           target="_blank"
           rel="noopener"
@@ -125,10 +125,10 @@ function MediaChips({ media }: { media: PostMedia[] }) {
   );
 }
 
-function mediaTip(item: PostMedia): string {
+function mediaTip(item: PostPreview['media'][number]): string {
   const label = item.contentType[0]!.toUpperCase() + item.contentType.slice(1);
   if (item.error) return `${label} · failed: ${item.error}`;
-  return item.analysis ? `${label} · analyzed` : label;
+  return item.analyzed || item.analysis ? `${label} · analyzed` : label;
 }
 
 function Links({ links }: { links: string[] }) {
@@ -176,7 +176,7 @@ function withTimestamps(text: string, watchUrl: string) {
   });
 }
 
-function Result({ post }: { post: Post }) {
+function Result({ post }: { post: PostPreview }) {
   const watchUrl = youtubeWatchUrl(post);
   const analyzed = post.media.filter((item) => item.analysis);
   return (

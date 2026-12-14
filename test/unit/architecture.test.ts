@@ -79,8 +79,8 @@ const LAYER_DEPS: Record<string, readonly string[]> = {
   llm: ['lib'],
   sources: ['domain', 'lib'],
   article: ['lib', 'sources'],
-  db: ['domain'],
-  settings: ['lib', 'media-ingest'],
+  db: ['article', 'domain', 'lib'],
+  settings: ['db', 'lib', 'media-ingest'],
   channels: ['lib'],
   analysis: ['article', 'domain', 'lib', 'media-ingest', 'sources'],
   monitor: ['lib'],
@@ -92,11 +92,7 @@ const layerOf = (file: string): string => {
   return parts.length === 1 ? '(root)' : parts[0]!;
 };
 
-const SQL_UNSAFE_ALLOWLIST = new Set([
-  'src/db/migrate.ts',
-  'src/db/posts-repo.ts',
-  'src/db/prompts-repo.ts',
-]);
+const SQL_UNSAFE_ALLOWLIST = new Set(['src/db/migrate.ts']);
 
 const isLoop = (node: ts.Node) =>
   ts.isForStatement(node) ||

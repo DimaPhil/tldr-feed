@@ -15,13 +15,14 @@ function setup(followed: Channel[]) {
   let returned: Channel | null = null;
   let gate: Promise<void> = Promise.resolve();
   const queries: string[] = [];
-  const sql = vi.fn(async (strings: TemplateStringsArray) => {
-    const text = strings.join('?').replace(/\s+/g, ' ').trim();
+  const unsafe = vi.fn(async (query: string) => {
+    const text = query.replaceAll('"', '');
     queries.push(text);
     if (text.includes('where auto_follow')) return gate.then(() => followed);
     if (text.includes('returning *')) return returned ? [returned] : [];
     return [];
   });
+  const sql = Object.assign(vi.fn(), { reserve: async () => ({ unsafe, release: vi.fn() }) });
   const repo = new ChannelsRepo(sql as unknown as Sql, {
     followedTtlMs: 30 * MINUTE,
     now: () => now,
@@ -81,13 +82,23 @@ describe('ChannelsRepo followed cache', () => {
     await repo.setAutoFollow(1, false);
     expect(ids(await repo.listFollowed())).toEqual([2, 3]);
 
-    returns(row(3, { options: { reposts: true } }));
+    returns(row(3, { reposts: true }));
     await repo.setOption(3, 'reposts', true);
-    expect((await repo.listFollowed()).find((c) => c.id === 3)?.options).toEqual({ reposts: true });
+    expect((await repo.listFollowed()).find((c) => c.id === 3)?.reposts).toBe(true);
 
     await repo.delete(2);
     expect(ids(await repo.listFollowed())).toEqual([3]);
     expect(queries.filter((q) => q.includes('where auto_follow'))).toHaveLength(1);
+  });
+
+  it('writes avatar URLs in one batch and updates the cache', async () => {
+    const { repo, queries } = setup([row(1), row(2)]);
+    await repo.listFollowed();
+    const urls = ['https://pbs.twimg.com/a.jpg', 'https://yt3.ggpht.com/b.jpg'];
+    await repo.saveAvatars([]);
+    await repo.saveAvatars(urls.map((url, index) => ({ id: index + 1, url })));
+    expect((await repo.listFollowed()).map((channel) => channel.avatarUrl)).toEqual(urls);
+    expect(queries).toHaveLength(2);
   });
 
   it('mirrors sync results so the next tick compares against the new marker', async () => {
