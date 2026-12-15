@@ -46,12 +46,12 @@ export interface MediaSource {
 }
 
 /**
- * Identity of a media item across fetches: signed CDN links (Discord) change their query string
- * every time they are re-signed, so plain links are compared without it. `PostsRepo.insertMany`
- * applies the same rule in SQL.
+ * Identity of a media item across fetches: its source kind and URI, where signed CDN links
+ * (Discord) change their query string every time they are re-signed, so plain links are compared
+ * without it. `PostsRepo.insertMany` and `post_media_identity_key` apply the same rule in SQL.
  */
 export function mediaKey(source: MediaSource): string {
-  return source.kind === 'http' ? source.uri.split('?')[0]! : source.uri;
+  return `${source.kind}:${source.kind === 'http' ? source.uri.split('?')[0]! : source.uri}`;
 }
 
 export interface FetchedMedia {

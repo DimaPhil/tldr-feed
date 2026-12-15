@@ -6,7 +6,7 @@ import { parseFrameId, storedArticle, storedSegments } from '../../src/article/a
 import { type Sql, createSql } from '../../src/db/client.js';
 import { ChannelsRepo } from '../../src/db/channels-repo.js';
 import { MIGRATIONS_DIR, migrate } from '../../src/db/migrate.js';
-import { PostsRepo } from '../../src/db/posts-repo.js';
+import { type PostArticle, PostsRepo } from '../../src/db/posts-repo.js';
 import type { FetchedMedia, FetchedPost } from '../../src/domain/models.js';
 
 const url =
@@ -29,7 +29,7 @@ beforeAll(async () => {
 });
 afterAll(() => sql.end());
 beforeEach(async () => {
-  await sql`truncate channels, posts, post_media restart identity cascade`;
+  await sql`truncate categories, channels, posts, post_media restart identity cascade`;
   posts = new PostsRepo(sql);
   channels = new ChannelsRepo(sql);
 });
@@ -89,8 +89,11 @@ describe('PostsRepo.insertMany', () => {
       post('1', { publishedAt: minutesAgo(2) }),
     ]);
     const mediaId = inserted[0]!.media[0]!.id;
-    await posts.saveMediaResult(mediaId, { jobId: 'job', error: 'retry' });
-    await posts.saveMediaResult(mediaId, { analysis: 'done' });
+    await posts.enqueue(inserted[0]!.id);
+    const claim = (await posts.claimNext())!;
+    await posts.saveMediaResult(claim, mediaId, { jobId: 'job' });
+    await posts.saveMediaResult(claim, mediaId, { error: 'retry' });
+    await posts.saveMediaResult(claim, mediaId, { analysis: 'done' });
     let calls = 0;
     const counted = postgres(url, { max: 1, prepare: false, debug: () => calls++ });
     onTestFinished(() => counted.end());
@@ -231,7 +234,7 @@ describe('PostsRepo queue', () => {
     expect((await status(a!.id)).status).toBe('running');
     expect((await status(b!.id)).status).toBe('queued');
 
-    await sql`update posts set attempts = 4, status = 'running' where id = ${b!.id}`;
+    await sql`update posts set attempts = 4, status = 'running', claimed_at = now() where id = ${b!.id}`;
     await sql`update posts set claimed_at = now() - interval '1 hour'`;
     await posts.requeueStale(LEASE, [a!.id], 4);
     expect(await status(b!.id)).toMatchObject({
@@ -285,6 +288,12 @@ describe('PostsRepo queue', () => {
 
 describe('migrations', () => {
   it('readdresses Telegram media stored under bare chat ids (009)', async () => {
+    // Replays 009 against the schema it ran on: before media identity was unique (019).
+    await sql`drop index post_media_identity_key`;
+    onTestFinished(async () => {
+      await sql`create unique index post_media_identity_key on post_media (post_id, source_kind,
+          md5(case when source_kind = 'http' then split_part(source_uri, '?', 1) else source_uri end))`;
+    });
     const [created] = await sql<{ id: number }[]>`
       insert into channels (provider, external_id, handle, title, url)
       values ('telegram', '-1001234', '@t', 'T', 'https://t.me/t') returning id`;
@@ -399,9 +408,20 @@ const article = (title: string, frameId?: string) => ({
     },
   ],
   audience: 'Everyone',
-  categories: ['AI'],
+  categories: [] as string[],
   language: 'en',
 });
+
+/** Completes the post's current run. */
+async function finish(
+  id: number,
+  summary: string,
+  result: PostArticle | null = null,
+  categoryIds: number[] = [],
+) {
+  const [row] = await sql<{ claimToken: number }[]>`select claim_token from posts where id = ${id}`;
+  await posts.complete(id, summary, categoryIds, result, row!.claimToken);
+}
 
 async function running() {
   const [p] = (await posts.insertMany(await channel(), [post('1')])).inserted;
@@ -431,14 +451,14 @@ describe('PostsRepo articles', () => {
       expect(storedArticle.safeParse(doc).success).toBe(false);
     }
     for (const title of ['  ', '\u00a0\ufeff'])
-      await expect(sql`insert into post_articles(post_id,title,dek,audience,language,categories)
-        values (${id},${title},'','','','{}')`).rejects.toMatchObject({ code: '23514' });
-    await expect(sql`insert into post_articles(post_id,title,dek,audience,language,categories)
-      values (${id},'Title','','','','{}')`).rejects.toMatchObject({
+      await expect(sql`insert into post_articles(post_id,title,dek,audience,language)
+        values (${id},${title},'','','')`).rejects.toMatchObject({ code: '23514' });
+    await expect(sql`insert into post_articles(post_id,title,dek,audience,language)
+      values (${id},'Title','','','')`).rejects.toMatchObject({
       code: '23503',
       constraint_name: 'article_requires_section',
     });
-    await posts.complete(id, 'original', [], { article: valid, frames: [frame('a', 1)] });
+    await finish(id, 'original', { article: valid, frames: [frame('a', 1)] });
     await expect(sql`update post_article_sections set caption=null`).rejects.toMatchObject({
       code: '23514',
     });
@@ -453,15 +473,15 @@ describe('PostsRepo articles', () => {
   it('rolls back replacement when a figure belongs to another post', async () => {
     const id = await running();
     const original = { article: article('Original', 'a'.repeat(64)), frames: [frame('a', 1)] };
-    await posts.complete(id, 'original', [], original);
+    await finish(id, 'original', original);
     const other = await running();
     const replacement = { article: article('Other', 'b'.repeat(64)), frames: [frame('b', 1)] };
-    await posts.complete(other, 'other', [], replacement);
+    await finish(other, 'other', replacement);
     await posts.enqueue(id);
     await posts.claimNext();
-    await expect(
-      posts.complete(id, 'new', [], { ...replacement, frames: [] }),
-    ).rejects.toMatchObject({ code: '23503' });
+    await expect(finish(id, 'new', { ...replacement, frames: [] })).rejects.toMatchObject({
+      code: '23503',
+    });
     expect(await posts.get(id)).toMatchObject({
       ...original,
       status: 'running',
@@ -472,9 +492,17 @@ describe('PostsRepo articles', () => {
   it('rejects malformed segments, out-of-range durations and invalid frame dimensions', async () => {
     const id = await running();
     const segment = { startMs: 0, endMs: 1, text: 'Hi' };
-    await sql`insert into post_transcripts (post_id,duration_ms,writer,writer_model,engine)
-      values (${id}, 0, '', '', '')`;
-    expect((await posts.transcript((await posts.get(id))!))?.segments).toEqual([]);
+    // A transcript holds speech: one without segments is refused at commit.
+    await expect(sql`insert into post_transcripts (post_id,duration_ms,writer,writer_model,engine)
+      values (${id}, 0, '', '', '')`).rejects.toMatchObject({
+      constraint_name: 'transcript_requires_segment',
+    });
+    await sql.begin(async (tx) => {
+      await tx`insert into post_transcripts (post_id,duration_ms,writer,writer_model,engine)
+        values (${id}, 0, '', '', '')`;
+      await tx`insert into post_transcript_segments (post_id,position,start_ms,end_ms,text)
+        values (${id}, 0, 0, 1, 'Hi')`;
+    });
     for (const segments of [
       {},
       [null],
@@ -493,7 +521,7 @@ describe('PostsRepo articles', () => {
       [0, 2_000_000_001],
     ] as const)
       await expect(sql`insert into post_transcript_segments(post_id,position,start_ms,end_ms,text)
-        values (${id},0,${start},${end},'Hi')`).rejects.toMatchObject({ code: '23514' });
+        values (${id},1,${start},${end},'Hi')`).rejects.toMatchObject({ code: '23514' });
     await expect(sql`update post_transcripts set duration_ms = -1`).rejects.toMatchObject({
       code: '23514',
     });
@@ -505,14 +533,25 @@ describe('PostsRepo articles', () => {
     const [video] = (await posts.insertMany(await channel(), [signed('first')])).inserted;
     const id = video!.id;
     await posts.enqueue(id);
-    await posts.claimNext();
-    await posts.saveMediaResult(video!.media[0]!.id, { analysis: 'full analysis' });
+    const claim = (await posts.claimNext())!;
+    await posts.saveMediaResult(claim, video!.media[0]!.id, { analysis: 'full analysis' });
     const stored = {
       article: article('First', 'b'.repeat(64)),
       frames: [frame('b', 2000), frame('a', 9000)],
     };
     stored.article.sections.push({ heading: 'End', atMs: 9000, paragraphs: ['Full text'] });
-    await posts.complete(id, 'Dek about widgets', ['AI'], stored);
+    const [ai] = await sql<
+      { id: number }[]
+    >`insert into categories (name) values ('AI') returning id`;
+    // The article shows the post's categories, not the ones the result named.
+    await posts.complete(
+      id,
+      'Dek about widgets',
+      [ai!.id],
+      { ...stored, article: { ...stored.article, categories: ['Stale'] } },
+      claim.claimToken,
+    );
+    stored.article.categories = ['AI'];
     const read = (await posts.get(id))!;
     expect(read.status).toBe('done');
     expect(read.article).toEqual(stored.article);
@@ -536,7 +575,7 @@ describe('PostsRepo articles', () => {
     }
     await posts.enqueue(id);
     await posts.claimNext();
-    await posts.complete(id, 'Fallback', [], {
+    await finish(id, 'Fallback', {
       article: { ...article('Next'), dek: '' },
       frames: [],
     });
@@ -551,7 +590,7 @@ describe('PostsRepo articles', () => {
 
   it('replaces the article and frame rows on re-analysis, and removes them without one', async () => {
     const id = await running();
-    await posts.complete(id, 's', [], {
+    await finish(id, 's', {
       article: article('First', 'a'.repeat(64)),
       frames: [frame('a', 1), frame('b', 2)],
     });
@@ -561,10 +600,10 @@ describe('PostsRepo articles', () => {
     };
     await again();
     const second = { article: article('Second', 'c'.repeat(64)), frames: [frame('c', 3)] };
-    await posts.complete(id, 's', [], second);
+    await finish(id, 's', second);
     expect(await posts.get(id)).toMatchObject(second);
     await again();
-    await posts.complete(id, 'plain', []);
+    await finish(id, 'plain');
     expect(await posts.get(id)).toMatchObject({ summary: 'plain', article: null, frames: [] });
   });
 
@@ -582,7 +621,7 @@ describe('PostsRepo articles', () => {
       engine: 'local sherpa-onnx',
     };
     const { segments, ...info } = transcript;
-    await posts.complete(id, 's', [], { article: article('First'), frames: [], transcript });
+    await finish(id, 's', { article: article('First'), frames: [], transcript });
     const read = (await posts.get(id))!;
     // Lists carry how it was made, never the segments.
     expect(read.transcript).toEqual(info);
@@ -594,7 +633,7 @@ describe('PostsRepo articles', () => {
       await posts.claimNext();
     };
     await again();
-    await posts.complete(id, 's', [], {
+    await finish(id, 's', {
       article: article('Second'),
       frames: [],
       transcript: { ...transcript, language: null, segments: [segments[0]!] },
@@ -603,7 +642,7 @@ describe('PostsRepo articles', () => {
     expect(second.transcript).toMatchObject({ language: null });
     expect((await posts.transcript(second))?.segments).toEqual([segments[0]]);
     await again();
-    await posts.complete(id, 's', [], { article: article('Third'), frames: [] });
+    await finish(id, 's', { article: article('Third'), frames: [] });
     const third = (await posts.get(id))!;
     expect(third.transcript).toBeNull();
     expect(await posts.transcript(third)).toBeNull();
@@ -612,14 +651,14 @@ describe('PostsRepo articles', () => {
   it('leaves a post that is no longer running untouched', async () => {
     const id = await running();
     const first = { article: article('First', 'a'.repeat(64)), frames: [frame('a', 1)] };
-    await posts.complete(id, 's', [], first);
-    await posts.complete(id, 'late', [], { article: article('Late'), frames: [] });
+    await finish(id, 's', first);
+    await finish(id, 'late', { article: article('Late'), frames: [] });
     expect(await posts.get(id)).toMatchObject({ summary: 's', ...first });
   });
 
   it('deletes frame rows with the post', async () => {
     const id = await running();
-    await posts.complete(id, 's', [], {
+    await finish(id, 's', {
       article: article('First', 'a'.repeat(64)),
       frames: [frame('a', 1)],
     });

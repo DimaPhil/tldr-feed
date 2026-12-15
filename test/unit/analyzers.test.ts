@@ -290,8 +290,10 @@ describe('PostAnalyzer', () => {
       }),
     );
     expect(text.analyze).not.toHaveBeenCalled();
-    expect(posts.saveMediaResult).toHaveBeenCalledWith(9, { analysis: 'Video findings' });
-    expect(posts.complete).toHaveBeenCalledWith(5, 'Video findings', ['AI'], null, 7);
+    expect(posts.saveMediaResult).toHaveBeenCalledWith({ id: 5, claimToken: 7 }, 9, {
+      analysis: 'Video findings',
+    });
+    expect(posts.complete).toHaveBeenCalledWith(5, 'Video findings', [1], null, 7);
   });
 
   it.each([
@@ -318,7 +320,7 @@ describe('PostAnalyzer', () => {
       expect.stringContaining('Categories:'),
       expect.stringMatching(/Post:\nHello[\s\S]*Video findings/),
     );
-    expect(posts.complete).toHaveBeenCalledWith(5, 'Post summary', ['Finance'], null, 7);
+    expect(posts.complete).toHaveBeenCalledWith(5, 'Post summary', [2], null, 7);
   });
 
   it.each([
@@ -475,12 +477,14 @@ describe('PostAnalyzer', () => {
     expect(sent.prompt).not.toContain('End your answer');
     expect(frames.write).toHaveBeenCalledWith(FRAME, expect.any(Uint8Array));
     const summary = 'A dek.\n\n- Point: It works [0:05]\n\nIntro [0:00]\n\nFirst.\n\nFor builders.';
-    expect(posts.saveMediaResult).toHaveBeenCalledWith(9, { analysis: summary });
+    expect(posts.saveMediaResult).toHaveBeenCalledWith({ id: 5, claimToken: 7 }, 9, {
+      analysis: summary,
+    });
     // "Unknown" is not a configured category; the stored article names the post's categories.
     expect(posts.complete).toHaveBeenCalledWith(
       5,
       summary,
-      ['AI'],
+      [1],
       {
         article: { ...articleResult.article, categories: ['AI'] },
         frames: [{ frameId: FRAME, atMs: 1000, width: 640, height: 360 }],
@@ -539,7 +543,7 @@ describe('PostAnalyzer', () => {
     const { analyzer, posts, media } = setup(prompts, own);
     await analyzer.analyze(post);
     expect(media.analyzeArticle).not.toHaveBeenCalled();
-    expect(posts.complete).toHaveBeenCalledWith(5, 'Video findings', ['AI'], null, 7);
+    expect(posts.complete).toHaveBeenCalledWith(5, 'Video findings', [1], null, 7);
     const key = (kind: 'article' | 'understanding') =>
       mediaJobKey(channel, post, post.media[0]!.source, 'codex', 'p', false, kind);
     expect(key('article')).not.toBe(key('understanding'));
@@ -581,7 +585,7 @@ describe('PostAnalyzer', () => {
     expect(posts.complete).toHaveBeenCalledWith(
       5,
       expect.any(String),
-      ['AI'],
+      [1],
       expect.objectContaining({ frames: [expect.objectContaining({ frameId: FRAME })] }),
       7,
     );

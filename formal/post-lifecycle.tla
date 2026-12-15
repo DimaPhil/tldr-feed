@@ -72,7 +72,8 @@ ManualEnqueue ==
   /\ status' = "queued"
   /\ attempts' = 0
   /\ retryPending' = FALSE
-  /\ forceFresh' = (status = "done")
+  \* Hurrying a held-back retry continues its run, so a redo stays forced.
+  /\ forceFresh' = (status = "done" \/ (status = "queued" /\ forceFresh))
   /\ leaseExpired' = FALSE
   /\ UNCHANGED <<claimToken, contentVersion, analyzedVersion, contentChanged, workers>>
 

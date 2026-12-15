@@ -71,14 +71,21 @@ export function transcriptParagraphs(
   return paragraphs;
 }
 
-/** The transcript split at the article's sections, so it reads under the same headings. */
+/**
+ * The transcript split at the article's sections, so it reads under the same headings, in the
+ * article's order. Speech keeps its order: a section starting before an earlier one (a recap
+ * pointing back) owns no stretch of the video and gets no chapter.
+ */
 export function transcriptChapters(
   segments: readonly TranscriptSegment[],
   article: Pick<Article, 'sections'> | null,
 ): TranscriptChapter[] {
-  const starts = (article?.sections ?? [])
-    .map(({ heading, atMs }) => ({ heading, atMs }))
-    .toSorted((a, b) => a.atMs - b.atMs);
+  let latest = 0;
+  const starts = (article?.sections ?? []).flatMap(({ heading, atMs }) => {
+    if (atMs < latest) return [];
+    latest = atMs;
+    return [{ heading, atMs }];
+  });
   const groups: { heading: string | null; atMs: number; segments: TranscriptSegment[] }[] = [
     { heading: null, atMs: 0, segments: [] },
     ...starts.map((start) => ({ ...start, segments: [] })),

@@ -51,7 +51,6 @@ export interface Channels {
 
 export interface PostArticles {
   audience: string;
-  categories: string[];
   dek: string;
   firstPosition: Generated<number>;
   language: string;
@@ -130,6 +129,7 @@ export interface Posts {
 export interface PostTranscripts {
   durationMs: number;
   engine: string;
+  firstPosition: Generated<number>;
   language: string | null;
   postId: number;
   writer: string;

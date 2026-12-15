@@ -361,6 +361,18 @@ describe('article views', () => {
         ],
       },
     ]);
+    // A recap pointing back keeps the article's order and owns no stretch of the speech.
+    const recap = { heading: 'Recap', atMs: 0, paragraphs: [] };
+    expect(
+      transcriptChapters(segments, { sections: [...article.sections, recap] }).map(
+        (chapter) => chapter.heading,
+      ),
+    ).toEqual(['Why', 'How']);
+    expect(
+      transcriptChapters(segments, { sections: article.sections.toReversed() }).map(
+        (chapter) => chapter.heading,
+      ),
+    ).toEqual([null, 'How']);
     // Speech before the first section stands without a heading; long talk is split at sentences.
     const [intro] = transcriptChapters(segments, { sections: [article.sections[1]!] });
     expect(intro).toMatchObject({ heading: null, atMs: 0 });

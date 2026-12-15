@@ -97,7 +97,7 @@ function nextTransitions(s: State, cfg: ModelConfig): Transition[] {
         status: 'queued',
         attempts: 0,
         retryPending: false,
-        forceFresh: s.status === 'done',
+        forceFresh: s.status === 'done' || (s.status === 'queued' && s.forceFresh),
         leaseExpired: false,
       },
     });

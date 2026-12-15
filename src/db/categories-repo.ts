@@ -1,8 +1,12 @@
 import { sql } from 'kysely';
 import type { Category } from '../domain/models.js';
+import { UserError } from '../lib/errors.js';
 import { database, type Sql } from './client.js';
 
-/** Categories; posts store category names, so renames and deletes are applied to them too. */
+/**
+ * Categories; posts store category names, so renames and deletes are applied to them too. Names
+ * are unique ignoring case, as analysis matches them (`categories_name_lower_key`).
+ */
 export class CategoriesRepo {
   private readonly db;
 
@@ -19,7 +23,7 @@ export class CategoriesRepo {
   }
 
   async create(name: string, description: string): Promise<void> {
-    await this.db.insertInto('categories').values({ name, description }).execute();
+    await unique(this.db.insertInto('categories').values({ name, description }).execute());
   }
 
   async update(id: number, name: string, description: string): Promise<void> {
@@ -31,7 +35,9 @@ export class CategoriesRepo {
         .forUpdate()
         .executeTakeFirst();
       if (!old) return;
-      await tx.updateTable('categories').set({ name, description }).where('id', '=', id).execute();
+      await unique(
+        tx.updateTable('categories').set({ name, description }).where('id', '=', id).execute(),
+      );
       if (old.name !== name) {
         await tx
           .updateTable('posts')
@@ -61,5 +67,15 @@ export class CategoriesRepo {
           .execute();
       }
     });
+  }
+}
+
+async function unique<T>(write: Promise<T>): Promise<T> {
+  try {
+    return await write;
+  } catch (error) {
+    if ((error as { code?: string }).code === '23505')
+      throw new UserError('A category with this name exists');
+    throw error;
   }
 }

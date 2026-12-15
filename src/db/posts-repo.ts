@@ -26,6 +26,9 @@ export interface PostClaim {
   waitMs?: number;
 }
 
+/** What a run learned about one media item: its Media Ingest job, its analysis or its error. */
+export type MediaResult = { jobId: string } | { analysis: string } | { error: string };
+
 /** An article and the stored frames its figures show. */
 export interface PostArticle {
   article: Article;
@@ -97,7 +100,7 @@ function selectPosts(db: ReturnType<typeof database>, preview: boolean) {
           ? {}
           : {
               language: articleRef('article.language'),
-              categories: articleRef('article.categories'),
+              categories: articleRef('posts.categories'),
             }),
       }).as('header'),
       selectFrom('postArticleTakeaways as takeaway')
@@ -236,10 +239,13 @@ const MERGED_TEXT = sql<string>`case
     when length(excluded.text) > length(posts.text) then excluded.text
     else posts.text end`;
 
-/** `mediaKey` in SQL: plain links compare without their (re-signed) query string. */
+/**
+ * `mediaKey` in SQL: the source kind, and plain links without their (re-signed) query string.
+ * `post_media_identity_key` enforces the same identity.
+ */
 const MEDIA_KEY = (alias: 'e' | 'm') =>
-  sql`case when ${sql.ref(`${alias}.sourceKind`)} = 'http' then split_part(${sql.ref(`${alias}.sourceUri`)}, '?', 1)
-    else ${sql.ref(`${alias}.sourceUri`)} end`;
+  sql`${sql.ref(`${alias}.sourceKind`)}::text || ':' || case when ${sql.ref(`${alias}.sourceKind`)} = 'http'
+    then split_part(${sql.ref(`${alias}.sourceUri`)}, '?', 1) else ${sql.ref(`${alias}.sourceUri`)} end`;
 
 const now = sql<Date>`now()`;
 const queued = {
@@ -266,8 +272,11 @@ export class PostsRepo {
    */
   async insertMany(channelId: number, posts: FetchedPost[]): Promise<InsertResult> {
     // Sources list newest first; inserting oldest first makes ids follow publication order, which
-    // breaks ties between posts sharing a timestamp (Telegram dates have 1 s precision).
-    const batch = mergeDuplicates(posts.filter(hasValidDate)).toReversed();
+    // breaks ties between posts sharing a timestamp (Telegram dates have 1 s precision). The
+    // (stable) sort also makes concurrent syncs of one channel lock its posts in the same order.
+    const batch = mergeDuplicates(posts.filter(hasValidDate))
+      .toReversed()
+      .toSorted((a, b) => a.publishedAt.getTime() - b.publishedAt.getTime());
     if (batch.length === 0) return { inserted: [], changed: [] };
     // A fixed number of statements per batch regardless of size: round trips dominate on Neon.
     const { inserted, changed } = await this.db.transaction().execute(async (tx) => {
@@ -289,7 +298,8 @@ export class PostsRepo {
             select link from unnest(excluded.links) as link where link <> all(posts.links)),
           content_changed = true
         -- Only new text is a change: links alone are not (signed CDN links in Discord messages
-        -- change on every re-sign); new links arrive with the text that holds them.
+        -- change on every re-sign); new links arrive with the text that holds them. A known post
+        -- is locked even when unchanged, so one sync at a time appends to its media below.
         where ${MERGED_TEXT} <> posts.text
         returning id, (xmax = 0) as inserted`.execute(tx);
       const ids = await tx
@@ -410,13 +420,14 @@ export class PostsRepo {
    * a finished or failed post again starts a new run: new Media Ingest jobs, so a job that can't
    * be retried as it is (changed source) is not replayed. Media Ingest still reuses its retained
    * results for media that completed, except when a finished analysis is redone (`force_fresh`).
+   * Hurrying a held-back retry continues its run, `force_fresh` and idempotency keys included.
    */
   async enqueue(id: number): Promise<void> {
     await this.db
       .updateTable('posts')
       .set({
         ...queued,
-        forceFresh: sql<boolean>`status = 'done'`,
+        forceFresh: sql<boolean>`status = 'done' or (status = 'queued' and force_fresh)`,
         analysisRun: sql<number>`analysis_run + (status in ('done','failed'))::int`,
       })
       .where('id', '=', id)
@@ -471,6 +482,7 @@ export class PostsRepo {
       .set((eb) => ({
         status: 'running',
         claimedAt: now,
+        retryAt: null,
         attempts: eb('attempts', '+', 1),
         claimToken: eb('claimToken', '+', 1),
         contentChanged: false,
@@ -500,6 +512,7 @@ export class PostsRepo {
       .updateTable('posts')
       .set({
         status: sql<PostStatus>`(case when attempts >= ${maxAttempts} then 'failed' else 'queued' end)::post_status`,
+        claimedAt: null,
         error: sql<string | null>`case when attempts >= ${maxAttempts}
           then 'Analysis did not finish after ' || attempts || ' runs (last one interrupted)'
           else error end`,
@@ -545,23 +558,39 @@ export class PostsRepo {
       .set({
         status: 'queued',
         error,
+        claimedAt: null,
         retryAt: sql<Date>`now() + ${delayMs} * interval '1 millisecond'`,
       })
       .execute();
   }
 
-  async saveMediaResult(
-    mediaId: number,
-    result: { jobId?: string | null; analysis?: string | null; error?: string | null },
-  ): Promise<void> {
+  /**
+   * Records a media item's job, analysis or error for the run holding `claim`; a stalled run's
+   * late write changes nothing. One statement locks the post while it still runs under that claim
+   * and updates only that post's item. A job id alone keeps the stored analysis; an analysis
+   * clears the error and an error the analysis.
+   */
+  async saveMediaResult(claim: PostClaim, mediaId: number, result: MediaResult): Promise<void> {
     await this.db
+      .with('owner', (db) =>
+        db
+          .selectFrom('posts')
+          .select('id')
+          .where('id', '=', claim.id)
+          .where('status', '=', 'running')
+          .where('claimToken', '=', claim.claimToken)
+          .forShare(),
+      )
       .updateTable('postMedia')
-      .set({
-        jobId: result.jobId ?? undefined,
-        analysis: result.analysis ?? null,
-        error: result.error ?? null,
-      })
+      .set(
+        'jobId' in result
+          ? { jobId: result.jobId }
+          : 'analysis' in result
+            ? { analysis: result.analysis, error: null }
+            : { analysis: null, error: result.error },
+      )
       .where('id', '=', mediaId)
+      .where('postId', 'in', (eb) => eb.selectFrom('owner').select('id'))
       .execute();
   }
 
@@ -571,21 +600,36 @@ export class PostsRepo {
    * content changed during the run (a sync added text or media), the result is kept and the post
    * is queued again with a fresh retry budget, so the newer content is analyzed too. The article
    * and its frame rows and transcript are replaced with the result's (none: removed); frame files
-   * are not deleted.
+   * are not deleted. Categories are given by id and stored under their current names, in the given
+   * order; ones deleted during the run are left out. Locking them before the post (as renames and
+   * deletes do) keeps a concurrent rename or delete from missing this post.
    */
   async complete(
     id: number,
     summary: string,
-    categories: string[],
-    article: PostArticle | null = null,
-    claimToken?: number,
+    categoryIds: number[],
+    article: PostArticle | null,
+    claimToken: number,
   ): Promise<void> {
     await this.db.transaction().execute(async (tx) => {
+      const ids = [...new Set(categoryIds)];
+      const current =
+        ids.length === 0
+          ? []
+          : await tx
+              .selectFrom('categories')
+              .select(['id', 'name'])
+              .where('id', 'in', ids)
+              .orderBy('id')
+              .forShare()
+              .execute();
+      const names = new Map(current.map((category) => [category.id, category.name]));
       const stored = await this.running(id, claimToken, tx)
         .set({
           summary,
-          categories,
+          categories: ids.flatMap((categoryId) => names.get(categoryId) ?? []),
           error: null,
+          claimedAt: null,
           retryAt: null,
           analyzedAt: now,
           status: sql<PostStatus>`(case when content_changed then 'queued' else 'done' end)::post_status`,
@@ -596,10 +640,19 @@ export class PostsRepo {
         .returning('id')
         .executeTakeFirst();
       if (!stored) return;
-      await tx.deleteFrom('postArticles').where('postId', '=', id).execute();
-      await tx.deleteFrom('postFrames').where('postId', '=', id).execute();
+      // Frames, sections and takeaways go with the article; segments with the transcript.
+      await tx
+        .with('article', (db) => db.deleteFrom('postArticles').where('postId', '=', id))
+        .deleteFrom('postTranscripts')
+        .where('postId', '=', id)
+        .execute();
       if (article) {
-        const { sections, takeaways, ...header } = storedArticle.parse(article.article);
+        const {
+          sections,
+          takeaways,
+          categories: _categories,
+          ...header
+        } = storedArticle.parse(article.article);
         await tx
           .insertInto('postArticles')
           .values({ postId: id, ...header })
@@ -632,7 +685,6 @@ export class PostsRepo {
         ))
           await tx.insertInto('postArticleTakeaways').values(rows).execute();
       }
-      await tx.deleteFrom('postTranscripts').where('postId', '=', id).execute();
       if (article?.transcript) {
         const { segments, durationMs, language, writer, writerModel, engine } = article.transcript;
         await tx
@@ -698,12 +750,17 @@ export class PostsRepo {
   }
 
   async fail(id: number, error: string, claimToken: number): Promise<void> {
-    await this.running(id, claimToken).set({ status: 'failed', error, retryAt: null }).execute();
+    await this.running(id, claimToken)
+      .set({ status: 'failed', error, claimedAt: null, retryAt: null })
+      .execute();
   }
 
-  private running(id: number, claimToken: number | undefined, db = this.db) {
-    const query = db.updateTable('posts').where('id', '=', id).where('status', '=', 'running');
-    return claimToken === undefined ? query : query.where('claimToken', '=', claimToken);
+  private running(id: number, claimToken: number, db = this.db) {
+    return db
+      .updateTable('posts')
+      .where('id', '=', id)
+      .where('status', '=', 'running')
+      .where('claimToken', '=', claimToken);
   }
 
   private async getMany(ids: number[]): Promise<Post[]> {
@@ -722,8 +779,11 @@ export function mergeText(existing: string, incoming: string, album: boolean): s
   if (!incoming || existing.includes(incoming)) return existing;
   if (!existing || incoming.includes(existing)) return incoming;
   if (album) return `${existing}\n\n${incoming}`;
-  return incoming.length > existing.length ? incoming : existing;
+  // PostgreSQL's `length` counts code points, not UTF-16 units: an emoji is one character.
+  return codePoints(incoming) > codePoints(existing) ? incoming : existing;
 }
+
+const codePoints = (text: string) => [...text].length;
 
 /** A source item with an unparsable date is skipped rather than failing the whole page. */
 function hasValidDate(post: FetchedPost): boolean {
@@ -738,7 +798,7 @@ function mergeDuplicates(posts: FetchedPost[]): FetchedPost[] {
   for (const post of posts) {
     const existing = merged.get(post.externalId);
     if (!existing) {
-      merged.set(post.externalId, { ...post, media: [...post.media] });
+      merged.set(post.externalId, { ...post, media: distinctMedia(post.media) });
       continue;
     }
     // Sources list newest first: a later part of the same album is the older one.
@@ -747,8 +807,18 @@ function mergeDuplicates(posts: FetchedPost[]): FetchedPost[] {
       ? mergeText(post.text, existing.text, true)
       : mergeText(existing.text, post.text, false);
     existing.links = [...new Set([...existing.links, ...post.links])];
-    const known = new Set(existing.media.map((media) => mediaKey(media.source)));
-    existing.media.push(...post.media.filter((media) => !known.has(mediaKey(media.source))));
+    existing.media = distinctMedia([...existing.media, ...post.media]);
   }
   return [...merged.values()];
+}
+
+/** The first item of every media identity, in order (`post_media_identity_key`). */
+function distinctMedia(media: FetchedPost['media']): FetchedPost['media'] {
+  const seen = new Set<string>();
+  return media.filter((item) => {
+    const key = mediaKey(item.source);
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
 }

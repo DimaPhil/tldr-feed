@@ -2,12 +2,14 @@ import { copyFile, mkdtemp, readdir, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
-import { createSql } from '../../src/db/client.js';
+import { createSql, type Sql } from '../../src/db/client.js';
 import { migrate, MIGRATIONS_DIR } from '../../src/db/migrate.js';
 
-it('upgrades populated 014 and 017 databases without losing queued work or documents', async () => {
-  const url =
-    process.env.TEST_DATABASE_URL ?? 'postgres://postgres:test-only@127.0.0.1:54331/tldr_test';
+const url =
+  process.env.TEST_DATABASE_URL ?? 'postgres://postgres:test-only@127.0.0.1:54331/tldr_test';
+
+/** A fresh schema migrated up to (not including) `until`, and a directory to add later files to. */
+async function upgradeFixture(until: string, run: (sql: Sql, dir: string) => Promise<void>) {
   const target = new URL(url);
   if (
     !['localhost', '127.0.0.1'].includes(target.hostname) ||
@@ -15,6 +17,29 @@ it('upgrades populated 014 and 017 databases without losing queued work or docum
     target.search
   )
     throw new Error('Expected a local test database');
+  const sql = createSql(url, { max: 1 });
+  const dir = await mkdtemp(join(tmpdir(), 'tldr-upgrade-'));
+  try {
+    await addMigrations(dir, '', until);
+    await sql`drop schema public cascade`;
+    await sql`create schema public`;
+    await migrate(sql, dir);
+    await run(sql, dir);
+  } finally {
+    await sql.end();
+    await rm(dir, { recursive: true });
+  }
+}
+
+/** Copies the migrations named in [from, until) into `dir`. */
+async function addMigrations(dir: string, from: string, until: string) {
+  for (const file of await readdir(MIGRATIONS_DIR)) {
+    if (file.endsWith('.sql') && file >= from && file < until)
+      await copyFile(join(MIGRATIONS_DIR, file), join(dir, file));
+  }
+}
+
+it('upgrades populated 014 and 017 databases without losing queued work or documents', async () => {
   const sql = createSql(url, { max: 1 });
   const dir = await mkdtemp(join(tmpdir(), 'tldr-014-'));
   try {
@@ -71,8 +96,9 @@ it('upgrades populated 014 and 017 databases without losing queued work or docum
       values (2,0,${figure.frameId},1250,640,360)`;
     await sql`insert into post_transcripts(post_id,segments,duration_ms,language,writer,writer_model,engine)
       values (2,${JSON.stringify(segments)}::text::jsonb,2000,'en','writer','model','engine')`;
-    expect(await migrate(sql)).toContainEqual(expect.stringMatching(/^018/));
-    expect(await migrate(sql)).toEqual([]);
+    await addMigrations(dir, '018', '019');
+    expect(await migrate(sql, dir)).toEqual(['018_relational_articles.sql']);
+    expect(await migrate(sql, dir)).toEqual([]);
     expect(
       await sql`select post_id,title,dek,audience,language,categories from post_articles`,
     ).toEqual([{ postId: 2, ...metadata }]);
@@ -137,4 +163,160 @@ it('upgrades populated 014 and 017 databases without losing queued work or docum
     await sql.end();
     await rm(dir, { recursive: true });
   }
+});
+
+it('aborts 018 on duplicate frame ids or figures without a frame, leaving the documents', async () => {
+  await upgradeFixture('018', async (sql, dir) => {
+    await addMigrations(dir, '018', '019');
+    await sql`insert into channels(provider,external_id,handle,title,url) values ('youtube','1','h','T','u')`;
+    const figure = { frameId: 'a'.repeat(64), atMs: 1, caption: 'C', alt: 'A' };
+    const article = {
+      title: 'T',
+      dek: '',
+      audience: '',
+      language: 'en',
+      categories: [],
+      takeaways: [],
+      sections: [{ heading: 'H', atMs: 0, paragraphs: [], figure }],
+    };
+    await sql`insert into posts(channel_id,external_id,published_at,url,status,article)
+      values (1,'v',now(),'u','done',${JSON.stringify(article)}::text::jsonb)`;
+    // The figure's frame is missing.
+    await expect(migrate(sql, dir)).rejects.toMatchObject({ code: '23503' });
+    await sql`insert into post_frames(post_id,position,frame_id,at_ms,width,height)
+      values (1,0,${figure.frameId},1,640,360), (1,1,${figure.frameId},2,640,360)`;
+    await expect(migrate(sql, dir)).rejects.toMatchObject({ code: '23505' });
+    expect(await sql`select count(*)::int as n from posts where article is not null`).toEqual([
+      { n: 1 },
+    ]);
+    await sql`delete from post_frames where position = 1`;
+    expect(await migrate(sql, dir)).toEqual(['018_relational_articles.sql']);
+  });
+});
+
+it('upgrades a populated 018 database to 019: refuses ambiguous data, normalizes stale fields', async () => {
+  await upgradeFixture('019', async (sql) => {
+    await sql`insert into categories(name) values ('AI'), ('ai'), (' Padded'), ('A,B')`;
+    await sql`insert into channels(provider,external_id,handle,title,url,auto_follow,auto_follow_since,history_exhausted,history_cursor)
+      values ('x','1','h','T','u',true,null,false,null),
+             ('mastodon',' ','h','T','u',false,now(),true,'cursor')`;
+    await sql`insert into prompts(content_type,prompt,provider,model)
+      values ('text',' ','all',null), ('video','Describe','codex','gpt'), ('image','Look','all','')`;
+    await sql`insert into posts(channel_id,external_id,published_at,url,status,error,claimed_at,retry_at,categories)
+      values (1,'done',now(),'u','done','stale',now(),now(),'{AI}')`;
+    await sql`insert into posts(channel_id,external_id,published_at,url,status,claimed_at,claim_token,attempts)
+      values (1,'lost',now(),'u','running',null,0,0)`;
+    await sql`insert into posts(channel_id,external_id,published_at,url,status,queued_at)
+      values (1,'queued',now(),'u','queued',null)`;
+    await sql`insert into post_media(post_id,position,content_type,url,source_kind,source_uri,analysis,error)
+      values (1,0,'image','u','http','https://cdn.test/a.png?sig=1',null,null),
+             (1,1,'image','u','http','https://cdn.test/a.png?sig=2','kept',null),
+             (1,2,'video','u','youtube','https://cdn.test/a.png',null,null),
+             (1,3,'image','u','http','https://cdn.test/b.png','both','error')`;
+    await sql`insert into post_frames(post_id,position,frame_id,at_ms,width,height)
+      values (2,0,${'b'.repeat(64)},0,1,1)`;
+    await sql`insert into post_transcripts(post_id,duration_ms,writer,writer_model,engine)
+      values (2,0,'w','m','e')`;
+
+    const failure = migrate(sql);
+    await expect(failure).rejects.toThrow(/^Migration 019 preflight failed: /);
+    const message = await failure.catch((error: Error) => error.message);
+    for (const problem of [
+      '2 blank, padded or comma category names',
+      '1 case-insensitive duplicate category names',
+      '1 media items with both analysis and error',
+      '1 frames without an article',
+      '1 transcripts without segment 0',
+      '1 followed channels without a start time',
+      '1 exhausted channels with a history cursor',
+      '1 channels with a blank external id',
+      '1 channels of an unsupported provider',
+      '1 blank prompts',
+      '1 text prompts without a provider or with a blank model',
+    ])
+      expect(message).toContain(problem);
+    expect(
+      await sql`select count(*)::int as n from schema_migrations where name like '019%'`,
+    ).toEqual([{ n: 0 }]);
+
+    await sql`delete from categories where name <> 'AI'`;
+    await sql`update channels set auto_follow_since = now() where provider = 'x'`;
+    await sql`update channels set provider = 'discord', external_id = '2', history_cursor = null where id = 2`;
+    await sql`update prompts set prompt = 'Summarize', provider = 'openai' where content_type = 'text'`;
+    await sql`update post_media set error = null where position = 3`;
+    await sql`delete from post_frames`;
+    await sql`delete from post_transcripts`;
+    expect(await migrate(sql)).toEqual(['019_integrity.sql']);
+
+    expect(
+      await sql`select external_id, status, error, claimed_at, retry_at, categories, queued_at is not null as queued
+        from posts order by id`,
+    ).toEqual([
+      {
+        externalId: 'done',
+        status: 'done',
+        error: null,
+        claimedAt: null,
+        retryAt: null,
+        categories: ['AI'],
+        queued: false,
+      },
+      {
+        externalId: 'lost',
+        status: 'queued',
+        error: null,
+        claimedAt: null,
+        retryAt: null,
+        categories: [],
+        queued: true,
+      },
+      {
+        externalId: 'queued',
+        status: 'queued',
+        error: null,
+        claimedAt: null,
+        retryAt: null,
+        categories: [],
+        queued: true,
+      },
+    ]);
+    // Duplicates of a media item keep the analyzed row; another source kind is another item.
+    expect(
+      await sql`select position, source_kind, analysis from post_media order by position`,
+    ).toEqual([
+      { position: 1, sourceKind: 'http', analysis: 'kept' },
+      { position: 2, sourceKind: 'youtube', analysis: null },
+      { position: 3, sourceKind: 'http', analysis: 'both' },
+    ]);
+    expect(await sql`select provider, model from prompts order by id`).toEqual([
+      { provider: 'openai', model: null },
+      { provider: 'all', model: null },
+      { provider: 'all', model: null },
+    ]);
+    expect(await sql`select auto_follow_since from channels where id = 2`).toEqual([
+      { autoFollowSince: null },
+    ]);
+
+    for (const statement of [
+      sql`update posts set retry_at = now() where external_id = 'done'`,
+      sql`update posts set error = 'x' where external_id = 'done'`,
+      sql`update posts set status = 'running' where external_id = 'queued'`,
+      sql`update posts set claimed_at = now() where external_id = 'queued'`,
+      sql`update posts set queued_at = null where external_id = 'queued'`,
+      sql`update post_media set error = 'x' where position = 1`,
+      sql`insert into categories(name) values ('Comma,name')`,
+      sql`update channels set auto_follow = false where id = 1`,
+      sql`update channels set history_cursor = 'c', history_exhausted = true where id = 1`,
+      sql`update channels set provider = 'mastodon' where id = 1`,
+      sql`update prompts set provider = 'codex' where content_type = 'video'`,
+      sql`update prompts set provider = 'all' where content_type = 'text'`,
+    ])
+      await expect(statement).rejects.toMatchObject({ code: '23514' });
+    for (const statement of [
+      sql`insert into categories(name) values ('ai')`,
+      sql`insert into post_media(post_id,position,content_type,url,source_kind,source_uri)
+        values (1,9,'image','u','http','https://cdn.test/a.png?sig=3')`,
+    ])
+      await expect(statement).rejects.toMatchObject({ code: '23505' });
+  });
 });

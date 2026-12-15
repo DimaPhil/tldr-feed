@@ -28,32 +28,51 @@ export class SectionsRepo {
     return row ?? null;
   }
 
+  /** Appends a section; positions are assigned one writer at a time (see `move`). */
   async create(name: string): Promise<void> {
-    const position = this.db
-      .selectFrom('sections')
-      .select(({ fn }) => sql<number>`coalesce(${fn.max('position')}, 0) + 1`.as('nextPosition'));
-    await this.db.insertInto('sections').values({ name, position }).execute();
+    await this.db.transaction().execute(async (tx) => {
+      await sql`lock table sections in share row exclusive mode`.execute(tx);
+      const position = tx
+        .selectFrom('sections')
+        .select(({ fn }) => sql<number>`coalesce(${fn.max('position')}, 0) + 1`.as('nextPosition'));
+      await tx.insertInto('sections').values({ name, position }).execute();
+    });
   }
 
   async rename(id: number, name: string): Promise<void> {
     await this.db.updateTable('sections').set({ name }).where('id', '=', id).execute();
   }
 
-  /** Moves a section before another one, or to the end when `beforeId` is null. */
+  /**
+   * Moves a section before another one, or to the end when `beforeId` is null or unknown, and
+   * numbers all sections 1…n. The table lock makes concurrent moves and creates take turns, so
+   * none works from an order another one has changed meanwhile.
+   */
   async move(id: number, beforeId: number | null): Promise<void> {
-    const ids = (await this.list()).map((section) => section.id).filter((other) => other !== id);
-    const index = beforeId === null ? -1 : ids.indexOf(beforeId);
-    ids.splice(index === -1 ? ids.length : index, 0, id);
-    const ordered = sql<{
-      id: number;
-      position: number;
-    }>`unnest(${ids}::int[]) with ordinality`.as<'ordered'>(sql`ordered(id, position)`);
-    await this.db
-      .updateTable('sections')
-      .from(ordered)
-      .set((expr) => ({ position: expr.ref('ordered.position') }))
-      .whereRef('sections.id', '=', 'ordered.id')
-      .execute();
+    if (id === beforeId) return;
+    await this.db.transaction().execute(async (tx) => {
+      await sql`lock table sections in share row exclusive mode`.execute(tx);
+      const current = await tx
+        .selectFrom('sections')
+        .select('id')
+        .orderBy('position')
+        .orderBy('id')
+        .execute();
+      if (!current.some((section) => section.id === id)) return;
+      const ids = current.map((section) => section.id).filter((other) => other !== id);
+      const index = beforeId === null ? -1 : ids.indexOf(beforeId);
+      ids.splice(index === -1 ? ids.length : index, 0, id);
+      const ordered = sql<{
+        id: number;
+        position: number;
+      }>`unnest(${ids}::int[]) with ordinality`.as<'ordered'>(sql`ordered(id, position)`);
+      await tx
+        .updateTable('sections')
+        .from(ordered)
+        .set((expr) => ({ position: expr.ref('ordered.position') }))
+        .whereRef('sections.id', '=', 'ordered.id')
+        .execute();
+    });
   }
 
   async delete(id: number): Promise<void> {

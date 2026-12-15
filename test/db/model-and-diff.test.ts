@@ -70,7 +70,13 @@ describe('differential tests: JS vs Postgres SQL', () => {
       '🚀 emoji café',
       'café',
     ];
-    const pairs: [string, string, boolean][] = [];
+    // JS strings count UTF-16 units, PostgreSQL code points: an emoji is two units, one character.
+    const pairs: [string, string, boolean][] = [
+      ['ab', '🚀', false],
+      ['🚀', 'ab', false],
+      ['a🚀', 'abc', false],
+      ['abc', '🚀🚀', false],
+    ];
     for (let i = 0; i < 60; i++) {
       const a = rng.bool(0.7) ? rng.pick(corpus) : rng.string('abcde \n', 0, 12);
       const b = rng.bool(0.7) ? rng.pick(corpus) : rng.string('abcde \n', 0, 12);
@@ -130,6 +136,10 @@ describe('differential tests: JS vs Postgres SQL', () => {
       [
         { kind: 'youtube', uri: 'https://www.youtube.com/watch?v=abc' },
         { kind: 'youtube', uri: 'https://www.youtube.com/watch?v=def' },
+      ],
+      [
+        { kind: 'http', uri: 'https://cdn.test/v.mp4' },
+        { kind: 'youtube', uri: 'https://cdn.test/v.mp4' },
       ],
     ];
     for (let i = 0; i < 25; i++) {
@@ -398,7 +408,9 @@ describe('model-based tests: stateful repo invariants against Postgres', () => {
           (model.status !== 'queued' && model.status !== 'running') ||
           (model.status === 'queued' && model.retryPending);
         if (canEnqueue) {
-          model.forceFresh = model.status === 'done';
+          // Hurrying a held-back retry keeps its run forced.
+          model.forceFresh =
+            model.status === 'done' || (model.status === 'queued' && model.forceFresh);
           model.status = 'queued';
           model.attempts = 0;
           model.retryPending = false;
@@ -504,16 +516,18 @@ describe('repository integration: Categories, Sections, Prompts, Settings, Migra
         { externalId: '1', publishedAt: new Date(), text: 'hi', url: 'u', links: [], media: [] },
       ])
     ).inserted;
+    await categories.create('Other', '');
+    const other = (await categories.list()).find((c) => c.name === 'Other')!;
     await posts.enqueue(p!.id);
     const claim = (await posts.claimNext())!;
-    await posts.complete(p!.id, 's', ['OldName', 'Other'], null, claim.claimToken);
+    await posts.complete(p!.id, 's', [cat!.id, other.id], null, claim.claimToken);
 
     await categories.update(cat!.id, 'NewName', 'updated');
     expect((await posts.get(p!.id))?.categories).toEqual(['NewName', 'Other']);
 
     await categories.delete(cat!.id);
     expect((await posts.get(p!.id))?.categories).toEqual(['Other']);
-    expect(await categories.list()).toEqual([]);
+    expect((await categories.list()).map((c) => c.name)).toEqual(['Other']);
   });
 
   it('SectionsRepo reorders via move() and delete unsections channels', async () => {

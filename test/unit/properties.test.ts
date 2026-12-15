@@ -257,17 +257,16 @@ describe('property-based & fuzz tests', () => {
           0,
           30,
         );
-        const sections = rng
-          .array(
-            (r) => ({
-              heading: r.string('Sec ', 2, 10),
-              atMs: r.int(0, Math.max(1, t)),
-              paragraphs: [],
-            }),
-            0,
-            5,
-          )
-          .toSorted((a, b) => a.atMs - b.atMs);
+        // Article order, not necessarily by time: a recap may point back.
+        const sections = rng.array(
+          (r) => ({
+            heading: `${r.string('Sec ', 2, 10)}#${r.int(0, 1e9)}`,
+            atMs: r.int(0, Math.max(1, t)),
+            paragraphs: [],
+          }),
+          0,
+          5,
+        );
         return { segments, sections };
       },
       ({ segments, sections }) => {
@@ -285,6 +284,12 @@ describe('property-based & fuzz tests', () => {
         const chapters = transcriptChapters(segments, { sections });
         const chapterWords = chapters.flatMap((c) => c.paragraphs.map((p) => p.text)).join(' ');
         expect(chapterWords).toBe(expectedWords);
+        // Headings keep the article's order.
+        const headings = sections.map((s) => s.heading);
+        const shown = chapters.flatMap((c) => (c.heading === null ? [] : [c.heading]));
+        expect(shown.map((h) => headings.indexOf(h))).toEqual(
+          shown.map((h) => headings.indexOf(h)).toSorted((a, b) => a - b),
+        );
       },
       { runs: 150 },
     );
@@ -298,9 +303,14 @@ describe('property-based & fuzz tests', () => {
       }),
       (source) => {
         const key = mediaKey(source);
-        expect(mediaKey({ kind: source.kind, uri: key })).toBe(key);
-        if (source.kind === 'http') expect(key).not.toContain('?');
-        else expect(key).toBe(source.uri);
+        const uri = key.slice(source.kind.length + 1);
+        expect(key.startsWith(`${source.kind}:`)).toBe(true);
+        expect(mediaKey({ kind: source.kind, uri })).toBe(key);
+        if (source.kind === 'http') expect(uri).not.toContain('?');
+        else expect(uri).toBe(source.uri);
+        // The same link under another source kind is another item.
+        const other = source.kind === 'http' ? 'youtube' : 'http';
+        expect(mediaKey({ kind: other, uri: source.uri })).not.toBe(key);
       },
     );
   });

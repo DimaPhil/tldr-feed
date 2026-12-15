@@ -121,7 +121,7 @@ export class PostAnalyzer {
       return this.deps.posts.complete(
         post.id,
         result.text,
-        result.categories,
+        categoryIds(result.categories, plan.categories),
         null,
         post.claimToken,
       );
@@ -130,7 +130,10 @@ export class PostAnalyzer {
     await this.deps.posts.complete(
       post.id,
       media.map((outcome) => outcome.text).join('\n\n'),
-      [...new Set(media.flatMap((outcome) => outcome.categories))],
+      categoryIds(
+        media.flatMap((outcome) => outcome.categories),
+        plan.categories,
+      ),
       (media.length === 1 && media[0]!.article) || null,
       post.claimToken,
     );
@@ -168,6 +171,8 @@ export class PostAnalyzer {
     ];
     if (targets.length === 0) return [];
     const fresh = await this.freshSources(post, plan.channel);
+    // Every write is fenced by this run's claim: a stalled run's late callbacks change nothing.
+    const claim = { id: post.id, claimToken: post.claimToken };
     const outcomes: MediaOutcome[] = [];
     const failures: string[] = [];
     let transient = true;
@@ -197,17 +202,17 @@ export class PostAnalyzer {
             force,
             kind,
           ),
-          onJob: (jobId) => this.deps.posts.saveMediaResult(media.id, { jobId }),
+          onJob: (jobId) => this.deps.posts.saveMediaResult(claim, media.id, { jobId }),
         };
         const result =
           kind === 'article'
             ? await this.article(request, plan.categories)
             : await this.understanding(request, categorize ? plan.categories : null);
-        await this.deps.posts.saveMediaResult(media.id, { analysis: result.text });
+        await this.deps.posts.saveMediaResult(claim, media.id, { analysis: result.text });
         outcomes.push({ media, ...result });
       } catch (error) {
         transient &&= isTransient(error);
-        await this.deps.posts.saveMediaResult(media.id, { error: errorMessage(error) });
+        await this.deps.posts.saveMediaResult(claim, media.id, { error: errorMessage(error) });
         failures.push(`${media.contentType} #${media.position + 1}: ${errorMessage(error)}`);
       }
     }
@@ -248,7 +253,7 @@ export class PostAnalyzer {
         );
       }
     }
-    // The stored article names the same categories as the post.
+    // Only known categories count; a stored article shows the post's current ones.
     const known = knownCategories(kept.article.categories, categories);
     const article = { ...kept.article, categories: known };
     return {
@@ -325,6 +330,15 @@ export function mediaJobKey(
     .digest('base64url')
     .slice(0, 32);
   return `tldr-feed:${request}:${post.analysisRun}`;
+}
+
+/**
+ * Ids of the named categories (stored spellings from `categories`), first mention first: the
+ * completion stores them under their names at that time, so a rename during the run is kept.
+ */
+function categoryIds(names: string[], categories: Category[]): number[] {
+  const ids = new Map(categories.map((category) => [category.name, category.id]));
+  return [...new Set(names.flatMap((name) => ids.get(name) ?? []))];
 }
 
 function textInput(post: Post, media: MediaOutcome[], context: string): string {
