@@ -429,17 +429,52 @@ describe('PostsRepo articles', () => {
       { ...valid, sections: [{ ...section, figure: { ...section.figure, frameId: 'bad' } }] },
     ]) {
       expect(storedArticle.safeParse(doc).success).toBe(false);
-      await expect(
-        sql`update posts set article = ${JSON.stringify(doc)}::text::jsonb where id = ${id}`,
-      ).rejects.toMatchObject({ code: '23514', constraint_name: 'posts_article_shape' });
     }
+    for (const title of ['  ', '\u00a0\ufeff'])
+      await expect(sql`insert into post_articles(post_id,title,dek,audience,language,categories)
+        values (${id},${title},'','','','{}')`).rejects.toMatchObject({ code: '23514' });
+    await expect(sql`insert into post_articles(post_id,title,dek,audience,language,categories)
+      values (${id},'Title','','','','{}')`).rejects.toMatchObject({
+      code: '23503',
+      constraint_name: 'article_requires_section',
+    });
+    await posts.complete(id, 'original', [], { article: valid, frames: [frame('a', 1)] });
+    await expect(sql`update post_article_sections set caption=null`).rejects.toMatchObject({
+      code: '23514',
+    });
+    await expect(
+      sql`update post_article_sections set paragraphs=array[null]::text[]`,
+    ).rejects.toMatchObject({ code: '23514' });
+    await expect(sql`update post_article_takeaways set at_ms=-1`).rejects.toMatchObject({
+      code: '23514',
+    });
+  });
+
+  it('rolls back replacement when a figure belongs to another post', async () => {
+    const id = await running();
+    const original = { article: article('Original', 'a'.repeat(64)), frames: [frame('a', 1)] };
+    await posts.complete(id, 'original', [], original);
+    const other = await running();
+    const replacement = { article: article('Other', 'b'.repeat(64)), frames: [frame('b', 1)] };
+    await posts.complete(other, 'other', [], replacement);
+    await posts.enqueue(id);
+    await posts.claimNext();
+    await expect(
+      posts.complete(id, 'new', [], { ...replacement, frames: [] }),
+    ).rejects.toMatchObject({ code: '23503' });
+    expect(await posts.get(id)).toMatchObject({
+      ...original,
+      status: 'running',
+      summary: 'original',
+    });
   });
 
   it('rejects malformed segments, out-of-range durations and invalid frame dimensions', async () => {
     const id = await running();
     const segment = { startMs: 0, endMs: 1, text: 'Hi' };
-    await sql`insert into post_transcripts (post_id,segments,duration_ms,writer,writer_model,engine)
-      values (${id}, '[]', 0, '', '', '')`;
+    await sql`insert into post_transcripts (post_id,duration_ms,writer,writer_model,engine)
+      values (${id}, 0, '', '', '')`;
+    expect((await posts.transcript((await posts.get(id))!))?.segments).toEqual([]);
     for (const segments of [
       {},
       [null],
@@ -451,13 +486,14 @@ describe('PostsRepo articles', () => {
       [{ ...segment, extra: true }],
     ]) {
       expect(storedSegments.safeParse(segments).success).toBe(false);
-      await expect(
-        sql`update post_transcripts set segments = ${JSON.stringify(segments)}::text::jsonb`,
-      ).rejects.toMatchObject({
-        code: '23514',
-        constraint_name: 'post_transcripts_segments_shape',
-      });
     }
+    for (const [start, end] of [
+      [-1, 1],
+      [2, 1],
+      [0, 2_000_000_001],
+    ] as const)
+      await expect(sql`insert into post_transcript_segments(post_id,position,start_ms,end_ms,text)
+        values (${id},0,${start},${end},'Hi')`).rejects.toMatchObject({ code: '23514' });
     await expect(sql`update post_transcripts set duration_ms = -1`).rejects.toMatchObject({
       code: '23514',
     });
@@ -589,5 +625,7 @@ describe('PostsRepo articles', () => {
     });
     await sql`delete from channels`;
     expect(await sql`select 1 from post_frames`).toHaveLength(0);
+    expect(await sql`select 1 from post_article_sections`).toHaveLength(0);
+    expect(await sql`select 1 from post_article_takeaways`).toHaveLength(0);
   });
 });

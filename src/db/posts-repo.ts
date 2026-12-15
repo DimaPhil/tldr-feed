@@ -59,13 +59,15 @@ export interface InsertResult {
   changed: number[];
 }
 
-function documentValue<Document extends Article | PostTranscript['segments']>(value: Document) {
-  return sql<Document>`${JSON.stringify(value)}::text::jsonb`;
+function* batches<Row>(rows: Row[]) {
+  for (let offset = 0; offset < rows.length; offset += 5000)
+    yield rows.slice(offset, offset + 5000);
 }
 
 function selectPosts(db: ReturnType<typeof database>, preview: boolean) {
   return db
     .selectFrom('posts')
+    .leftJoin('postArticles as article', 'article.postId', 'posts.id')
     .select([
       'id',
       'channelId',
@@ -76,11 +78,9 @@ function selectPosts(db: ReturnType<typeof database>, preview: boolean) {
       'links',
       'status',
       preview
-        ? sql<string | null>`case when article->>'dek' <> '' then null else summary end`.as(
-            'summary',
-          )
+        ? sql<string | null>`case when article.dek <> '' then null else summary end`.as('summary')
         : 'summary',
-      'categories',
+      'posts.categories',
       'error',
       'analysisRun',
       'claimToken',
@@ -88,7 +88,57 @@ function selectPosts(db: ReturnType<typeof database>, preview: boolean) {
       'forceFresh',
       'analyzedAt',
     ])
-    .select(({ selectFrom }) => [
+    .select(({ selectFrom, ref: articleRef }) => [
+      jsonBuildObject({
+        title: articleRef('article.title'),
+        dek: articleRef('article.dek'),
+        audience: articleRef('article.audience'),
+        ...(preview
+          ? {}
+          : {
+              language: articleRef('article.language'),
+              categories: articleRef('article.categories'),
+            }),
+      }).as('header'),
+      selectFrom('postArticleTakeaways as takeaway')
+        .whereRef('takeaway.postId', '=', 'article.postId')
+        .select(({ fn, ref }) =>
+          fn
+            .jsonAgg(
+              jsonBuildObject({
+                label: ref('takeaway.label'),
+                text: ref('takeaway.text'),
+                atMs: ref('takeaway.atMs'),
+              }),
+            )
+            .orderBy('takeaway.position')
+            .as('items'),
+        )
+        .as('takeaways'),
+      selectFrom('postArticleSections as section')
+        .whereRef('section.postId', '=', 'article.postId')
+        .$if(preview, (query) => query.where('section.frameId', 'is not', null))
+        .select(({ fn, ref }) =>
+          fn
+            .jsonAgg(
+              jsonBuildObject({
+                ...(preview
+                  ? {}
+                  : {
+                      heading: ref('section.heading'),
+                      atMs: ref('section.atMs'),
+                      paragraphs: ref('section.paragraphs'),
+                    }),
+                frameId: ref('section.frameId'),
+                figureAtMs: ref('section.figureAtMs'),
+                caption: ref('section.caption'),
+                alt: ref('section.alt'),
+              }),
+            )
+            .orderBy('section.position')
+            .as('items'),
+        )
+        .as('sections'),
       selectFrom('postFrames')
         .whereRef('postFrames.postId', '=', 'posts.id')
         .select(({ fn, ref }) =>
@@ -110,7 +160,7 @@ function selectPosts(db: ReturnType<typeof database>, preview: boolean) {
         .select(({ ref }) =>
           jsonBuildObject({
             durationMs: ref('durationMs'),
-            language: ref('language'),
+            language: ref('postTranscripts.language'),
             writer: ref('writer'),
             writerModel: ref('writerModel'),
             engine: ref('engine'),
@@ -124,14 +174,16 @@ function selectPosts(db: ReturnType<typeof database>, preview: boolean) {
             .jsonAgg(
               jsonBuildObject({
                 id: ref('postMedia.id'),
-                postId: ref('postId'),
+                postId: ref('postMedia.postId'),
                 position: ref('position'),
                 contentType: ref('contentType'),
                 url: ref('postMedia.url'),
                 thumbnailUrl: ref('thumbnailUrl'),
                 jobId: ref('jobId'),
                 analysis: preview
-                  ? sql<string | null>`case when posts.article is null then post_media.analysis end`
+                  ? sql<
+                      string | null
+                    >`case when article.post_id is null then post_media.analysis end`
                   : ref('analysis'),
                 ...(preview
                   ? { analyzed: sql<boolean>`coalesce(post_media.analysis <> '', false)` }
@@ -149,29 +201,25 @@ function selectPosts(db: ReturnType<typeof database>, preview: boolean) {
     .orderBy('id', 'desc');
 }
 
-function selectPreviews(db: ReturnType<typeof database>) {
-  return selectPosts(db, true).select(
-    sql<unknown>`case when article is not null then jsonb_build_object(
-    'title', article->'title', 'dek', article->'dek', 'audience', article->'audience',
-    'takeaways', article->'takeaways', 'sections', coalesce((
-      select jsonb_agg(jsonb_build_object('figure', part->'figure') order by ordinal)
-      from jsonb_array_elements(article->'sections') with ordinality as parts(part, ordinal)
-      where part ? 'figure'
-    ), '[]'::jsonb)
-  ) end`.as('article'),
-  );
-}
-
-function toPreview(row: InferResult<ReturnType<typeof selectPreviews>>[number]): PostPreview {
+function toPost<Document>(
+  row: InferResult<ReturnType<typeof selectPosts>>[number],
+  schema: { parse(value: unknown): Document },
+) {
+  const { header, takeaways, sections, ...post } = row;
   return {
-    ...toPost(row),
-    article: row.article === null ? null : storedPreview.parse(row.article),
-  };
-}
-
-function toPost(row: InferResult<ReturnType<typeof selectPosts>>[number]) {
-  return {
-    ...row,
+    ...post,
+    article:
+      header.title === null
+        ? null
+        : schema.parse({
+            ...header,
+            takeaways: takeaways ?? [],
+            sections: (sections ?? []).map(({ frameId, figureAtMs, caption, alt, ...section }) =>
+              frameId === null
+                ? section
+                : { ...section, figure: { frameId, atMs: figureAtMs, caption, alt } },
+            ),
+          }),
     frames: (row.frames ?? []).map((frame) => ({ ...frame, frameId: parseFrameId(frame.frameId) })),
     media: row.media ?? [],
   };
@@ -324,8 +372,8 @@ export class PostsRepo {
   }
 
   async preview(id: number): Promise<PostPreview | null> {
-    const row = await selectPreviews(this.db).where('id', '=', id).executeTakeFirst();
-    return row ? toPreview(row) : null;
+    const row = await selectPosts(this.db, true).where('id', '=', id).executeTakeFirst();
+    return row ? toPost(row, storedPreview) : null;
   }
 
   /** Newest-first page of a channel's stored posts, optionally filtered. */
@@ -344,17 +392,17 @@ export class PostsRepo {
     before: PostPageCursor | null,
     filter: PostListFilter = {},
   ): Promise<PostPreview[]> {
-    let query = selectPreviews(this.db);
+    let query = selectPosts(this.db, true);
     if (filter.channelId !== undefined) query = query.where('channelId', '=', filter.channelId);
     if (before)
       query = query.where(sql<boolean>`(published_at,id) < (${before.publishedAt},${before.id})`);
     if (filter.query)
       query = query.where(sql<boolean>`search @@ websearch_to_tsquery('simple', ${filter.query})`);
     if (filter.category)
-      query = query.where(sql<boolean>`categories @> array[${filter.category}]::text[]`);
+      query = query.where(sql<boolean>`posts.categories @> array[${filter.category}]::text[]`);
     if (filter.status) query = query.where('status', '=', filter.status);
     if (filter.since) query = query.where('publishedAt', '>=', filter.since);
-    return (await query.limit(limit).execute()).map(toPreview);
+    return (await query.limit(limit).execute()).map((row) => toPost(row, storedPreview));
   }
 
   /**
@@ -538,7 +586,6 @@ export class PostsRepo {
           summary,
           categories,
           error: null,
-          article: article ? documentValue(storedArticle.parse(article.article)) : null,
           retryAt: null,
           analyzedAt: now,
           status: sql<PostStatus>`(case when content_changed then 'queued' else 'done' end)::post_status`,
@@ -549,21 +596,42 @@ export class PostsRepo {
         .returning('id')
         .executeTakeFirst();
       if (!stored) return;
+      await tx.deleteFrom('postArticles').where('postId', '=', id).execute();
       await tx.deleteFrom('postFrames').where('postId', '=', id).execute();
-      if (article?.frames.length)
+      if (article) {
+        const { sections, takeaways, ...header } = storedArticle.parse(article.article);
         await tx
-          .insertInto('postFrames')
-          .values(
-            article.frames.map(({ frameId, atMs, width, height }, position) => ({
-              postId: id,
-              position,
-              frameId,
-              atMs,
-              width,
-              height,
-            })),
-          )
+          .insertInto('postArticles')
+          .values({ postId: id, ...header })
           .execute();
+        for (const rows of batches(
+          article.frames.map(({ frameId, atMs, width, height }, position) => ({
+            postId: id,
+            position,
+            frameId,
+            atMs,
+            width,
+            height,
+          })),
+        ))
+          await tx.insertInto('postFrames').values(rows).execute();
+        for (const rows of batches(
+          sections.map(({ figure, ...section }, position) => ({
+            postId: id,
+            position,
+            ...section,
+            frameId: figure?.frameId ?? null,
+            figureAtMs: figure?.atMs ?? null,
+            caption: figure?.caption ?? null,
+            alt: figure?.alt ?? null,
+          })),
+        ))
+          await tx.insertInto('postArticleSections').values(rows).execute();
+        for (const rows of batches(
+          takeaways.map((item, position) => ({ postId: id, position, ...item })),
+        ))
+          await tx.insertInto('postArticleTakeaways').values(rows).execute();
+      }
       await tx.deleteFrom('postTranscripts').where('postId', '=', id).execute();
       if (article?.transcript) {
         const { segments, durationMs, language, writer, writerModel, engine } = article.transcript;
@@ -571,7 +639,6 @@ export class PostsRepo {
           .insertInto('postTranscripts')
           .values({
             postId: id,
-            segments: documentValue(storedSegments.parse(segments)),
             durationMs,
             language,
             writer,
@@ -579,6 +646,15 @@ export class PostsRepo {
             engine,
           })
           .execute();
+        for (const rows of batches(
+          storedSegments.parse(segments).map((segment, position) => ({
+            postId: id,
+            position,
+            ...segment,
+            speaker: segment.speaker ?? null,
+          })),
+        ))
+          await tx.insertInto('postTranscriptSegments').values(rows).execute();
       }
     });
   }
@@ -588,10 +664,37 @@ export class PostsRepo {
     if (!post.transcript) return null;
     const row = await this.db
       .selectFrom('postTranscripts')
-      .select('segments')
+      .select(['durationMs', 'language', 'writer', 'writerModel', 'engine'])
+      .select(({ selectFrom }) =>
+        selectFrom('postTranscriptSegments as segment')
+          .whereRef('segment.postId', '=', 'postTranscripts.postId')
+          .select(({ fn, ref }) =>
+            fn
+              .jsonAgg(
+                jsonBuildObject({
+                  startMs: ref('startMs'),
+                  endMs: ref('endMs'),
+                  text: ref('text'),
+                  speaker: ref('speaker'),
+                }),
+              )
+              .orderBy('position')
+              .as('items'),
+          )
+          .as('segments'),
+      )
       .where('postId', '=', post.id)
       .executeTakeFirst();
-    return row ? { ...post.transcript, segments: storedSegments.parse(row.segments) } : null;
+    if (!row) return null;
+    const { segments, ...info } = row;
+    return {
+      ...info,
+      segments: storedSegments.parse(
+        (segments ?? []).map(({ speaker, ...segment }) =>
+          speaker === null ? segment : { ...segment, speaker },
+        ),
+      ),
+    };
   }
 
   async fail(id: number, error: string, claimToken: number): Promise<void> {
@@ -605,12 +708,9 @@ export class PostsRepo {
 
   private async getMany(ids: number[]): Promise<Post[]> {
     if (ids.length === 0) return [];
-    return (
-      await selectPosts(this.db, false).select('article').where('id', 'in', ids).execute()
-    ).map((row) => ({
-      ...toPost(row),
-      article: row.article === null ? null : storedArticle.parse(row.article),
-    }));
+    return (await selectPosts(this.db, false).where('id', 'in', ids).execute()).map((row) =>
+      toPost(row, storedArticle),
+    );
   }
 }
 

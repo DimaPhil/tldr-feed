@@ -3,8 +3,6 @@
  * Please do not edit it manually.
  */
 
-import type { Article } from '../article/article.js';
-import type { TranscriptSegment } from '../article/transcript.js';
 import type { ColumnType } from 'kysely';
 
 export type Generated<T> =
@@ -51,6 +49,36 @@ export interface Channels {
   url: string;
 }
 
+export interface PostArticles {
+  audience: string;
+  categories: string[];
+  dek: string;
+  firstPosition: Generated<number>;
+  language: string;
+  postId: number;
+  title: string;
+}
+
+export interface PostArticleSections {
+  alt: string | null;
+  atMs: number;
+  caption: string | null;
+  figureAtMs: number | null;
+  frameId: string | null;
+  heading: string;
+  paragraphs: string[];
+  position: number;
+  postId: number;
+}
+
+export interface PostArticleTakeaways {
+  atMs: number;
+  label: string;
+  position: number;
+  postId: number;
+  text: string;
+}
+
 export interface PostFrames {
   atMs: number;
   frameId: string;
@@ -77,7 +105,6 @@ export interface PostMedia {
 export interface Posts {
   analysisRun: Generated<number>;
   analyzedAt: Timestamp | null;
-  article: Article | null;
   attempts: Generated<number>;
   categories: Generated<string[]>;
   channelId: number;
@@ -105,9 +132,17 @@ export interface PostTranscripts {
   engine: string;
   language: string | null;
   postId: number;
-  segments: TranscriptSegment[];
   writer: string;
   writerModel: string;
+}
+
+export interface PostTranscriptSegments {
+  endMs: number;
+  position: number;
+  postId: number;
+  speaker: string | null;
+  startMs: number;
+  text: string;
 }
 
 export interface Prompts {
@@ -141,10 +176,14 @@ export interface Settings {
 export interface DB {
   categories: Categories;
   channels: Channels;
+  postArticles: PostArticles;
+  postArticleSections: PostArticleSections;
+  postArticleTakeaways: PostArticleTakeaways;
   postFrames: PostFrames;
   postMedia: PostMedia;
   posts: Posts;
   postTranscripts: PostTranscripts;
+  postTranscriptSegments: PostTranscriptSegments;
   prompts: Prompts;
   schemaMigrations: SchemaMigrations;
   sections: Sections;

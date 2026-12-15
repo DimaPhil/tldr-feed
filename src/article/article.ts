@@ -27,7 +27,6 @@ const frameId = z
   .regex(FRAME_ID)
   .transform((value) => value as FrameId);
 
-/** The `article` object of a Media Ingest `article` job, as stored in `posts.article`. */
 function articleDocument(object: typeof z.object | typeof z.strictObject, atMs: z.ZodType<number>) {
   return object({
     title: z.string().trim().min(1),

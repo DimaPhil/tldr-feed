@@ -33,15 +33,9 @@ try {
     outFile,
     camelCase: true,
     typeOnlyImports: true,
-    customImports: {
-      Article: '../article/article.js',
-      TranscriptSegment: '../article/transcript.js',
-    },
     overrides: {
       columns: {
-        'posts.article': 'Article | null',
         'posts.search': 'ColumnType<string, never, never>',
-        'post_transcripts.segments': 'TranscriptSegment[]',
       },
     },
   });
