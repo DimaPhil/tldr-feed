@@ -5,7 +5,7 @@ import { assertNever, invariant } from '../../src/lib/invariant.js';
 /**
  * Exhaustive BFS state-space model checker mirroring `formal/post-lifecycle.tla`.
  * Explores EVERY reachable interleaving of sync content growth, auto-follow sweeps, manual
- * enqueue, claims, transient retries, lease expirations, stale recovery, and zombie workers.
+ * enqueue and stop, claims, transient retries, lease expirations, stale recovery, and zombie workers.
  */
 
 interface Worker {
@@ -99,6 +99,19 @@ function nextTransitions(s: State, cfg: ModelConfig): Transition[] {
         retryPending: false,
         forceFresh: s.status === 'done' || (s.status === 'queued' && s.forceFresh),
         leaseExpired: false,
+      },
+    });
+  }
+
+  if (s.status === 'queued' || s.status === 'running') {
+    out.push({
+      action: 'Stop',
+      next: {
+        ...s,
+        status: 'failed',
+        retryPending: false,
+        leaseExpired: false,
+        workers: s.workers.map((w) => ({ ...w, live: false })),
       },
     });
   }

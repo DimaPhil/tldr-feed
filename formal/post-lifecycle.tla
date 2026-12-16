@@ -5,7 +5,7 @@
  *
  * Verifies safety invariants across all interleavings of:
  *   - concurrent content growth (self-threads, multi-page albums)
- *   - manual re-enqueue and auto-follow sweeps
+ *   - manual re-enqueue, manual stop and auto-follow sweeps
  *   - transient retries with backoff
  *   - worker crashes, lease expiry, stale recovery, and zombie late writes
  *
@@ -76,6 +76,16 @@ ManualEnqueue ==
   /\ forceFresh' = (status = "done" \/ (status = "queued" /\ forceFresh))
   /\ leaseExpired' = FALSE
   /\ UNCHANGED <<claimToken, contentVersion, analyzedVersion, contentChanged, workers>>
+
+(* User stops a queued, held-back or running analysis (PostsRepo.stop): it fails, and the
+   running worker loses its claim (its writes are fenced by the status). *)
+Stop ==
+  /\ status \in {"queued", "running"}
+  /\ status' = "failed"
+  /\ retryPending' = FALSE
+  /\ leaseExpired' = FALSE
+  /\ workers' = {[w EXCEPT !.live = FALSE] : w \in workers}
+  /\ UNCHANGED <<attempts, claimToken, contentVersion, analyzedVersion, contentChanged, forceFresh>>
 
 (* Worker atomically claims a due queued post (PostsRepo.claimNext). *)
 ClaimNext ==
@@ -160,6 +170,7 @@ Next ==
   \/ SyncContentGrows
   \/ QueueFollowed
   \/ ManualEnqueue
+  \/ Stop
   \/ ClaimNext
   \/ RetryDue
   \/ LeaseExpires

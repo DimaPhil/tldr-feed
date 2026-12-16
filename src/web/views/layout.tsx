@@ -1,7 +1,7 @@
 import type { Child } from 'hono/jsx';
 import { assetUrl } from '../assets.js';
 
-export type Section = 'channels' | 'admin';
+export type Section = 'channels' | 'jobs' | 'admin';
 
 interface LayoutProps {
   title: string;
@@ -34,6 +34,9 @@ export function Layout({ title, section, head, children }: LayoutProps) {
           <nav>
             <a href="/" aria-current={section === 'channels' ? 'page' : undefined}>
               Channels
+            </a>
+            <a href="/jobs" aria-current={section === 'jobs' ? 'page' : undefined}>
+              Jobs
             </a>
             <a href="/admin" aria-current={section === 'admin' ? 'page' : undefined}>
               Admin

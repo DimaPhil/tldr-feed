@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { AnalysisQueue, RETRY_DELAYS_MS } from '../../src/analysis/analysis-queue.js';
+import { AnalysisQueue } from '../../src/analysis/analysis-queue.js';
 import type { PostsRepo } from '../../src/db/posts-repo.js';
-import type { Post } from '../../src/domain/models.js';
+import { type Post, RETRY_DELAYS_MS } from '../../src/domain/models.js';
 import { HttpError } from '../../src/lib/http.js';
 
 const MINUTE = 60_000;
@@ -31,8 +31,10 @@ function fakePosts() {
       async (id: number) =>
         ({ id, attempts: attempts.get(id) ?? 1, claimToken: tokens.get(id) ?? 1 }) as Post,
     ),
-    heartbeat: vi.fn(async () => {}),
+    heartbeat: vi.fn(async (_id: number, _token: number) => true),
     fail: vi.fn(async () => {}),
+    stop: vi.fn(async (_scope: object) => ({ ids: [] as number[], jobIds: [] as string[] })),
+    retryFailed: vi.fn(async (_scope: object, _since: Date) => 0),
     retryLater: vi.fn(async () => {}),
   };
 }
@@ -48,6 +50,15 @@ function createQueue(
     { concurrency: 2, ...(idleMs ? { idleMs } : {}), errorRetryMs: 30_000 },
   );
 }
+
+/** A run that waits until its signal aborts, then rejects like the analyzer does. */
+const untilAborted = (signals: AbortSignal[]) => ({
+  analyze: (_post: Post, signal?: AbortSignal) =>
+    new Promise<void>((_, reject) => {
+      signals.push(signal!);
+      signal!.addEventListener('abort', () => reject(signal!.reason));
+    }),
+});
 
 describe('AnalysisQueue', () => {
   afterEach(() => vi.useRealTimers());
@@ -219,5 +230,57 @@ describe('AnalysisQueue', () => {
     expect(posts.requeueStale).toHaveBeenLastCalledWith(expect.any(Number), [6], 4);
     release!();
     await first;
+  });
+
+  it('stops a running post: aborts its run without failing it, and cancels its jobs', async () => {
+    const posts = fakePosts();
+    posts.queued.push(6);
+    posts.stop.mockResolvedValueOnce({ ids: [6], jobIds: ['job-1', 'job-2'] });
+    const cancelJob = vi.fn(async (jobId: string) => {
+      if (jobId === 'job-2') throw new Error('Media Ingest down');
+    });
+    const signals: AbortSignal[] = [];
+    const queue = new AnalysisQueue(posts as unknown as PostsRepo, untilAborted(signals), {
+      concurrency: 1,
+      cancelJob,
+    });
+    const run = queue.runOnce();
+    await vi.waitFor(() => expect(signals).toHaveLength(1));
+    expect(await queue.stopAnalysis({ postId: 6 })).toBe(1);
+    expect(posts.stop).toHaveBeenCalledWith({ postId: 6 });
+    expect(cancelJob.mock.calls).toEqual([['job-1'], ['job-2']]);
+    await run;
+    expect(signals[0]!.aborted).toBe(true);
+    expect(posts.fail).not.toHaveBeenCalled();
+    expect(posts.retryLater).not.toHaveBeenCalled();
+    expect(queue.stats()).toMatchObject({ active: 0, failed: 0, retried: 0 });
+  });
+
+  it('aborts a run whose heartbeat finds the claim lost (stopped by another process)', async () => {
+    vi.useFakeTimers();
+    const posts = fakePosts();
+    posts.queued.push(6);
+    posts.heartbeat.mockResolvedValue(false);
+    const signals: AbortSignal[] = [];
+    const queue = new AnalysisQueue(posts as unknown as PostsRepo, untilAborted(signals), {
+      concurrency: 1,
+      leaseMs: 3 * MINUTE,
+    });
+    const run = queue.runOnce();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(signals[0]!.aborted).toBe(false);
+    await vi.advanceTimersByTimeAsync(MINUTE);
+    await run;
+    expect(signals[0]!.aborted).toBe(true);
+    expect(posts.fail).not.toHaveBeenCalled();
+  });
+
+  it('retries failed posts in a scope and wakes workers', async () => {
+    const posts = fakePosts();
+    posts.retryFailed.mockResolvedValueOnce(2);
+    const queue = createQueue(posts);
+    const since = new Date(0);
+    expect(await queue.retryFailed({ channelId: 3 }, since)).toBe(2);
+    expect(posts.retryFailed).toHaveBeenCalledWith({ channelId: 3 }, since);
   });
 });

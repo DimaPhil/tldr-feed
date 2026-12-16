@@ -17,10 +17,21 @@ export interface MediaJobRequest {
 export interface MediaJob {
   id: string;
   status: 'queued' | 'running' | 'completed' | 'failed';
+  /** What it is doing (resolving, downloading, transcribing, framing, writing, …). */
+  stage?: string;
   /** Shaped by the job kind; an `article` result is validated by `parseArticleResult`. */
   result: { text?: string; translatedText?: string } | null;
-  /** `retryable`: Media Ingest's verdict whether the same request may succeed later. */
-  error: { code: string; message: string; retryable?: boolean } | null;
+  /**
+   * `retryable`: Media Ingest's verdict whether the same request may succeed later. `details`:
+   * flat diagnostics such as the `stage` it failed in and, for an unclassified failure, the
+   * `errorName` behind its generic message.
+   */
+  error: {
+    code: string;
+    message: string;
+    retryable?: boolean;
+    details?: Record<string, string | number | boolean | null>;
+  } | null;
 }
 
 /** Minimal client for the Media Ingest REST API (`/v1/jobs`). */
@@ -38,6 +49,11 @@ export class MediaIngestClient {
 
   retry(id: string): Promise<MediaJob> {
     return this.call('POST', `/v1/jobs/${encodeURIComponent(id)}/retry`, {});
+  }
+
+  /** Ends a queued or running job (failed, code `canceled`); a finished job stays as it is. */
+  cancel(id: string): Promise<MediaJob> {
+    return this.call('POST', `/v1/jobs/${encodeURIComponent(id)}/cancel`, {});
   }
 
   /** A frame of an `article` result (WebP); null when Media Ingest no longer has it. */

@@ -1,4 +1,4 @@
-import type { PostPreview } from '../../../domain/models.js';
+import { MAX_ATTEMPTS, type PostPreview, STOPPED_ERROR } from '../../../domain/models.js';
 import { isHttpUrl } from '../../../lib/links.js';
 import {
   timestampPattern,
@@ -42,6 +42,7 @@ export function PostCard({ post }: { post: PostPreview }) {
         >
           <Icon name="external" />
         </a>
+        {PENDING.has(post.status) ? <StopButton post={post} /> : null}
         <AnalyzeButton post={post} />
       </header>
       <div class={thumbnail ? 'post-body with-thumb' : 'post-body'}>
@@ -69,7 +70,15 @@ function AnalyzeButton({ post }: { post: PostPreview }) {
       type="button"
       class="icon-btn accent"
       data-tip={
-        pending ? 'Analysis in progress' : retrying ? 'Retry now' : again ? 'Re-analyze' : 'Analyze'
+        pending
+          ? 'Analysis in progress'
+          : retrying
+            ? 'Retry now'
+            : post.error === STOPPED_ERROR
+              ? 'Retry'
+              : again
+                ? 'Re-analyze'
+                : 'Analyze'
       }
       aria-label={again ? 'Re-analyze' : 'Analyze'}
       disabled={pending}
@@ -82,11 +91,27 @@ function AnalyzeButton({ post }: { post: PostPreview }) {
   );
 }
 
+function StopButton({ post }: { post: PostPreview }) {
+  return (
+    <button
+      type="button"
+      class="icon-btn danger"
+      data-tip="Stop analysis"
+      aria-label="Stop analysis"
+      hx-post={`/posts/${post.id}/stop`}
+      hx-target={`#post-${post.id}`}
+      hx-swap="outerHTML"
+    >
+      <Icon name="stop" />
+    </button>
+  );
+}
+
 function StatusBadge({ post }: { post: PostPreview }) {
   if (post.status === 'queued')
     return post.error ? (
-      <span class="badge" data-tip={`Retrying after: ${post.error}`}>
-        Retrying
+      <span class="badge" data-tip={retryTip(post)}>
+        Retry {post.attempts + 1}/{MAX_ATTEMPTS}
       </span>
     ) : (
       <span class="badge">Queued</span>
@@ -97,6 +122,8 @@ function StatusBadge({ post }: { post: PostPreview }) {
         <span class="spinner"></span>Analyzing
       </span>
     );
+  if (post.status === 'failed' && post.error === STOPPED_ERROR)
+    return <span class="badge">Stopped</span>;
   if (post.status === 'failed')
     return (
       <span class="badge danger" data-tip={post.error ?? 'Failed'}>
@@ -104,6 +131,18 @@ function StatusBadge({ post }: { post: PostPreview }) {
       </span>
     );
   return null;
+}
+
+/** Why a post is retried, which run comes next and when; the card re-renders every 30 s. */
+export function retryTip(post: Pick<PostPreview, 'attempts' | 'retryAt' | 'error'>): string {
+  const minutes = post.retryAt ? Math.ceil((post.retryAt.getTime() - Date.now()) / 60_000) : 0;
+  const next = post.attempts + 1;
+  return [
+    `Run ${post.attempts} of ${MAX_ATTEMPTS} failed with an error marked temporary.`,
+    `Run ${next} starts ${minutes > 0 ? `in ${minutes} min` : 'shortly'}${next >= MAX_ATTEMPTS ? '; if it fails too, the post fails' : ''}.`,
+    '',
+    post.error,
+  ].join('\n');
 }
 
 function MediaChips({ media }: { media: PostPreview['media'] }) {

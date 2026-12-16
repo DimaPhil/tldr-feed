@@ -80,6 +80,14 @@ export interface PostMedia extends FetchedMedia {
   error: string | null;
 }
 
+/** Delays before automatic retries of a transient failure; one more run than delays at most. */
+export const RETRY_DELAYS_MS = [60_000, 5 * 60_000, 30 * 60_000];
+/** Runs of one post before a temporary failure becomes final. */
+export const MAX_ATTEMPTS = RETRY_DELAYS_MS.length + 1;
+
+/** The error of a post whose analysis was stopped by hand: it then counts as failed. */
+export const STOPPED_ERROR = 'Stopped by you';
+
 /** Mirrors the `post_status` enum. */
 export const POST_STATUSES = ['new', 'queued', 'running', 'done', 'failed'] as const;
 export type PostStatus = (typeof POST_STATUSES)[number];
@@ -105,6 +113,8 @@ export interface Post {
   claimToken: number;
   /** Analysis runs since the last manual enqueue; bounds automatic retries. */
   attempts: number;
+  /** When a post held back after a temporary failure runs again; null otherwise. */
+  retryAt: Date | null;
   /** A finished analysis is being redone: media must not reuse Media Ingest's retained results. */
   forceFresh: boolean;
   analyzedAt: Date | null;

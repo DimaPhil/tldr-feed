@@ -214,6 +214,7 @@ const post: Post = {
   analysisRun: 1,
   claimToken: 1,
   attempts: 1,
+  retryAt: null,
   forceFresh: false,
   analyzedAt: null,
   article,

@@ -9,6 +9,7 @@ import type { PostsRepo } from '../db/posts-repo.js';
 import type { PromptsRepo } from '../db/prompts-repo.js';
 import type { SectionsRepo } from '../db/sections-repo.js';
 import type { LlmRegistry } from '../llm/llm-registry.js';
+import type { MediaIngestClient } from '../media-ingest/media-ingest-client.js';
 import type { ChannelMonitor } from '../monitor/channel-monitor.js';
 import type { SettingsStore } from '../settings/settings-store.js';
 import type { SourceRegistry } from '../sources/source-registry.js';
@@ -28,6 +29,9 @@ export interface WebDeps {
   channelService: ChannelService;
   promptService: PromptService;
   feed: PostFeed;
-  queue: Pick<AnalysisQueue, 'enqueue'> & Partial<Pick<AnalysisQueue, 'stats'>>;
+  queue: Pick<AnalysisQueue, 'enqueue' | 'stopAnalysis' | 'retryFailed'> &
+    Partial<Pick<AnalysisQueue, 'stats'>>;
+  /** Live stage of running Media Ingest jobs for the jobs dashboard. */
+  mediaJobs?: Pick<MediaIngestClient, 'get'>;
   monitor: Pick<ChannelMonitor, 'check' | 'followChanged'> & Partial<Pick<ChannelMonitor, 'stats'>>;
 }

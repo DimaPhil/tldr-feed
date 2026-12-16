@@ -118,6 +118,36 @@ describe('MediaAnalyzer', () => {
     }
   });
 
+  it('names where and how a job failed when Media Ingest gives only a generic message', async () => {
+    const failed: MediaJob = {
+      ...job('failed'),
+      error: {
+        code: 'processing_failed',
+        message: 'Media processing failed; check server logs',
+        retryable: true,
+        details: { stage: 'framing', errorName: 'CommandError', attempt: 1 },
+      },
+    };
+    const analyzer = new MediaAnalyzer(
+      fakeClient(job('running'), failed) as unknown as MediaIngestClient,
+      options,
+      async () => {},
+    );
+    await expect(analyzer.analyze(request)).rejects.toThrow(
+      /failed at framing \(processing_failed, CommandError\): Media processing failed/,
+    );
+  });
+
+  it('stops polling a job once the analysis is stopped', async () => {
+    const abort = new AbortController();
+    const client = fakeClient(job('running'), job('running'), job('running'));
+    const analyzer = new MediaAnalyzer(client as unknown as MediaIngestClient, options, async () =>
+      abort.abort(new Error('stopped')),
+    );
+    await expect(analyzer.analyze({ ...request, signal: abort.signal })).rejects.toThrow('stopped');
+    expect(client.get).not.toHaveBeenCalled();
+  });
+
   it('follows the server’s retry verdict over the HTTP status', () => {
     expect(isTransient(new HttpError(503, 'source_not_configured', false))).toBe(false);
     expect(isTransient(new HttpError(409, 'busy', true))).toBe(true);
@@ -219,6 +249,7 @@ describe('PostAnalyzer', () => {
     analysisRun: 2,
     claimToken: 7,
     attempts: 1,
+    retryAt: null,
     forceFresh: false,
     analyzedAt: null,
     article: null,

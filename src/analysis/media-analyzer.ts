@@ -18,6 +18,8 @@ export interface MediaAnalysisRequest {
   force?: boolean;
   idempotencyKey: string;
   onJob?: (jobId: string) => Promise<void>;
+  /** Aborted when the analysis is stopped: polling ends at its next turn. */
+  signal?: AbortSignal;
 }
 
 export interface MediaAnalyzerOptions {
@@ -59,7 +61,7 @@ export class MediaAnalyzer {
   }
 
   private async run(kind: MediaJobKind, request: MediaAnalysisRequest): Promise<MediaJob> {
-    const { onJob, ...submission } = request;
+    const { onJob, signal, ...submission } = request;
     const started = performance.now();
     let job = await this.client.submit({ kind, ...submission });
     const fields = {
@@ -81,6 +83,7 @@ export class MediaAnalyzer {
       // Still running upstream: a later attempt with the same key picks the same job up again.
       if (Date.now() > deadline) throw new TransientError(`Media Ingest job ${job.id} timed out`);
       await this.sleep(this.options.pollMs);
+      signal?.throwIfAborted();
       polls++;
       try {
         job = await this.client.get(job.id);
@@ -107,12 +110,21 @@ export class MediaAnalyzer {
 
 function completed(job: MediaJob): MediaJob & { result: NonNullable<MediaJob['result']> } {
   if (job.status === 'failed' || !job.result) {
-    const message = `Media Ingest job ${job.id} failed: ${job.error?.message ?? 'no result'}`;
+    const message = `Media Ingest job ${job.id} failed${failureContext(job.error)}: ${job.error?.message ?? 'no result'}`;
     // A retryable failure (source or provider briefly unavailable) is retried later with the
     // same key, which replays and retries this job; anything else fails the post.
     throw job.error?.retryable ? new TransientError(message) : new Error(message);
   }
   return job as MediaJob & { result: NonNullable<MediaJob['result']> };
+}
+
+/** ` at framing (processing_failed, CommandError)`: where and how, beyond a generic message. */
+function failureContext(error: MediaJob['error']): string {
+  if (!error) return '';
+  const { stage, errorName } = error.details ?? {};
+  const kind = [error.code, errorName].filter((part) => typeof part === 'string' && part);
+  const where = typeof stage === 'string' && stage ? ` at ${stage}` : '';
+  return kind.length ? `${where} (${kind.join(', ')})` : where;
 }
 
 function resultText(job: MediaJob): string {

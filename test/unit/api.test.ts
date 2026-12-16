@@ -48,6 +48,7 @@ const video: Post = {
   analysisRun: 1,
   claimToken: 1,
   attempts: 1,
+  retryAt: null,
   forceFresh: false,
   analyzedAt: new Date('2026-01-02T03:04:05Z'),
   article,

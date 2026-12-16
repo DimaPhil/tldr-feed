@@ -113,6 +113,7 @@ export interface Posts {
   createdAt: Generated<Timestamp>;
   error: string | null;
   externalId: string;
+  finishedAt: Timestamp | null;
   forceFresh: Generated<boolean>;
   id: Generated<number>;
   links: Generated<string[]>;

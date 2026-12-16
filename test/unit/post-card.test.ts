@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { PostCard } from '../../src/web/views/components/post-card.js';
-import type { Post } from '../../src/domain/models.js';
+import { type Post, STOPPED_ERROR } from '../../src/domain/models.js';
 import { youtubePosts } from '../../src/sources/youtube/youtube-mapper.js';
 
 const [source] = youtubePosts([
@@ -28,6 +28,7 @@ const post: Post = {
   analysisRun: 1,
   claimToken: 1,
   attempts: 1,
+  retryAt: null,
   forceFresh: false,
   analyzedAt: null,
   article: null,
@@ -81,5 +82,36 @@ describe('YouTube summary timestamps', () => {
       expect(html).toContain('<div class="summary">**Heading**\n[02:03]</div>');
       expect(html).not.toContain('class="timestamp"');
     }
+  });
+});
+
+describe('Retry badge', () => {
+  it('shows the next run, when it starts and why', () => {
+    const html = render({
+      status: 'queued',
+      attempts: 2,
+      retryAt: new Date(Date.now() + 29.5 * 60_000),
+      error: 'Media analysis failed — video #1: boom',
+    });
+    expect(html).toContain('>Retry 3/4</span>');
+    expect(html).toContain(
+      'Run 2 of 4 failed with an error marked temporary.\nRun 3 starts in 30 min.',
+    );
+    expect(html).toContain('video #1: boom');
+  });
+
+  it('says when the next run is the last one', () => {
+    const html = render({ status: 'queued', attempts: 3, retryAt: null, error: 'boom' });
+    expect(html).toContain('>Retry 4/4</span>');
+    expect(html).toContain('Run 4 starts shortly; if it fails too, the post fails.');
+  });
+
+  it('offers a stop for queued and running posts, and a retry once stopped', () => {
+    for (const status of ['queued', 'running'] as const)
+      expect(render({ status })).toContain(`hx-post="/posts/1/stop"`);
+    const stopped = render({ status: 'failed', error: STOPPED_ERROR });
+    expect(stopped).not.toContain('/stop"');
+    expect(stopped).toContain('>Stopped</span>');
+    expect(stopped).toContain('data-tip="Retry"');
   });
 });

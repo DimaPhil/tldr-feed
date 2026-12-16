@@ -1,9 +1,14 @@
 import { describe, expect, it } from 'vitest';
-import { AnalysisQueue, RETRY_DELAYS_MS } from '../../src/analysis/analysis-queue.js';
+import { AnalysisQueue } from '../../src/analysis/analysis-queue.js';
 import type { ChannelService } from '../../src/channels/channel-service.js';
 import type { ChannelsRepo } from '../../src/db/channels-repo.js';
 import type { PostClaim, PostsRepo } from '../../src/db/posts-repo.js';
-import type { Channel, Post, PostStatus } from '../../src/domain/models.js';
+import {
+  type Channel,
+  type Post,
+  type PostStatus,
+  RETRY_DELAYS_MS,
+} from '../../src/domain/models.js';
 import type { Clock } from '../../src/lib/clock.js';
 import { TransientError } from '../../src/lib/errors.js';
 import { ChannelMonitor } from '../../src/monitor/channel-monitor.js';

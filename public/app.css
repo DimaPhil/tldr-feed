@@ -225,6 +225,10 @@ main {
   background: var(--accent-soft);
   color: var(--accent);
 }
+.icon-btn.danger:hover:not(:disabled) {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
 .icon-btn:disabled {
   opacity: 0.4;
   cursor: default;
@@ -347,7 +351,7 @@ a:focus-visible {
   line-height: 1.4;
   text-transform: none;
   letter-spacing: normal;
-  white-space: normal;
+  white-space: pre-line;
   overflow-wrap: anywhere;
   pointer-events: none;
 }
@@ -1367,4 +1371,33 @@ details.menu {
 }
 .prompt-row[open] summary::after {
   transform: rotate(45deg);
+}
+
+/* Jobs dashboard */
+.jobs-group-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+.jobs-channel {
+  font-weight: 600;
+  color: inherit;
+}
+.job-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 30px;
+}
+.job-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: inherit;
+}
+.job-when {
+  font-size: 12px;
+  white-space: nowrap;
 }

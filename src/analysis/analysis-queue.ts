@@ -1,12 +1,13 @@
-import type { PostsRepo } from '../db/posts-repo.js';
-import type { Post } from '../domain/models.js';
+import type { PostScope, PostsRepo } from '../db/posts-repo.js';
+import { MAX_ATTEMPTS, type Post, RETRY_DELAYS_MS } from '../domain/models.js';
 import { type Clock, systemClock } from '../lib/clock.js';
 import { errorMessage, isTransient } from '../lib/errors.js';
 import { errorFields, logEvent, withLogContext } from '../lib/log.js';
 import { type Sleep, sleep as defaultSleep } from '../lib/sleep.js';
 
 export interface Analyzer {
-  analyze(post: Post): Promise<void>;
+  /** `signal`: aborted when the analysis is stopped or its claim lost. */
+  analyze(post: Post, signal?: AbortSignal): Promise<void>;
 }
 
 export interface QueueStats {
@@ -29,6 +30,8 @@ export interface QueueOptions {
   idleMs?: number;
   /** Wait before retrying after a database error. */
   errorRetryMs?: number;
+  /** Ends a Media Ingest job of a stopped post; best effort. */
+  cancelJob?: (jobId: string) => Promise<unknown>;
   sleep?: Sleep;
   clock?: Clock;
 }
@@ -36,9 +39,6 @@ export interface QueueOptions {
 const STOP_WAIT_MS = 5000;
 /** Margin past a lease's expiry, so the recheck finds it stale. */
 const LEASE_MARGIN_MS = 1000;
-/** Delays before automatic retries of a transient failure; one more run than delays at most. */
-export const RETRY_DELAYS_MS = [60_000, 5 * 60_000, 30 * 60_000];
-const MAX_ATTEMPTS = RETRY_DELAYS_MS.length + 1;
 
 /**
  * Database-backed work queue: workers claim queued posts and renew a lease while analyzing, so
@@ -54,8 +54,8 @@ export class AnalysisQueue {
   /** One timer for all idle workers, so they poll together instead of each on its own clock. */
   private timer: NodeJS.Timeout | null = null;
   private timerAt = Infinity;
-  /** Posts this process is analyzing; their leases are renewed, not waited on. */
-  private readonly active = new Set<number>();
+  /** Posts this process is analyzing, with the abort of each run; their leases are renewed. */
+  private readonly active = new Map<number, AbortController>();
   private completedCount = 0;
   private retriedCount = 0;
   private failedCount = 0;
@@ -118,6 +118,38 @@ export class AnalysisQueue {
     this.wake();
   }
 
+  /**
+   * Stops the analysis of one post, a channel's or all (see `PostsRepo.stop`): runs in this
+   * process are aborted (others notice at their next heartbeat) and their Media Ingest jobs
+   * canceled. Returns how many posts were stopped.
+   */
+  async stopAnalysis(scope: PostScope): Promise<number> {
+    const { ids, jobIds } = await this.posts.stop(scope);
+    for (const id of ids) this.active.get(id)?.abort();
+    const { cancelJob } = this.options;
+    const canceled = cancelJob
+      ? await Promise.allSettled(jobIds.map((jobId) => cancelJob(jobId)))
+      : [];
+    const failed = canceled.filter((outcome) => outcome.status === 'rejected');
+    logEvent(failed.length ? 'warn' : 'info', 'analysis.stopped', {
+      posts: ids.length,
+      jobs: jobIds.length,
+      cancelFailures: failed.length,
+      ...(failed[0] ? errorFields((failed[0] as PromiseRejectedResult).reason) : {}),
+    });
+    return ids.length;
+  }
+
+  /** Queues failed posts that finished since `since` again (see `PostsRepo.retryFailed`). */
+  async retryFailed(scope: PostScope, since: Date): Promise<number> {
+    const queued = await this.posts.retryFailed(scope, since);
+    if (queued > 0) {
+      logEvent('info', 'analysis.retried', { queued });
+      this.wake();
+    }
+    return queued;
+  }
+
   /** Queues a followed channel's waiting and changed posts (see `PostsRepo.queueFollowed`). */
   async queueFollowed(channelId: number): Promise<number> {
     const queued = await this.posts.queueFollowed(channelId);
@@ -127,7 +159,11 @@ export class AnalysisQueue {
 
   /** Processes one queued post; returns false when the queue is empty. */
   async runOnce(): Promise<boolean> {
-    const recovered = await this.posts.requeueStale(this.leaseMs, [...this.active], MAX_ATTEMPTS);
+    const recovered = await this.posts.requeueStale(
+      this.leaseMs,
+      [...this.active.keys()],
+      MAX_ATTEMPTS,
+    );
     if (recovered > 0) {
       this.recoveredCount += recovered;
       logEvent('info', 'analysis.recovered', { count: recovered });
@@ -136,28 +172,35 @@ export class AnalysisQueue {
     if (claim === null) return false;
     const { id, claimToken } = claim;
     // Before any other await: another worker's lease check must already see it as ours.
-    this.active.add(id);
+    const abort = new AbortController();
+    this.active.set(id, abort);
     await withLogContext({ jobId: `${id}:${claimToken}`, postId: id }, () =>
-      this.runClaim(id, claimToken, claim.waitMs),
+      this.runClaim(id, claimToken, abort, claim.waitMs),
     );
     return true;
   }
 
-  private async runClaim(id: number, claimToken: number, waitMs?: number): Promise<void> {
+  private async runClaim(
+    id: number,
+    claimToken: number,
+    abort: AbortController,
+    waitMs?: number,
+  ): Promise<void> {
     const started = this.clock.now();
     logEvent('info', 'analysis.started', { waitMs });
     const heartbeat = this.clock.setInterval(
       () =>
-        void this.posts
-          .heartbeat(id, claimToken)
-          .catch((error: unknown) =>
-            logEvent('warn', 'analysis.heartbeat_failed', errorFields(error)),
-          ),
+        void this.posts.heartbeat(id, claimToken).then(
+          // Stopped (possibly by another process) or taken over: this run's writes are fenced off.
+          (owned) => owned || abort.abort(),
+          (error: unknown) => logEvent('warn', 'analysis.heartbeat_failed', errorFields(error)),
+        ),
       this.leaseMs / 3,
     );
     try {
       const post = await this.posts.get(id);
-      if (post && post.claimToken === claimToken) await this.analyze(post, claimToken, started);
+      if (post && post.claimToken === claimToken)
+        await this.analyze(post, claimToken, started, abort.signal);
       else logEvent('warn', 'analysis.claim_lost', { durationMs: this.clock.now() - started });
     } catch (error) {
       logEvent('error', 'analysis.claim_error', {
@@ -171,15 +214,24 @@ export class AnalysisQueue {
     }
   }
 
-  private async analyze(post: Post, claimToken: number, started: number): Promise<void> {
+  private async analyze(
+    post: Post,
+    claimToken: number,
+    started: number,
+    signal: AbortSignal,
+  ): Promise<void> {
     try {
-      await this.analyzer.analyze(post);
+      await this.analyzer.analyze(post, signal);
       this.completedCount++;
       logEvent('info', 'analysis.completed', {
         attempts: post.attempts,
         durationMs: this.clock.now() - started,
       });
     } catch (error) {
+      if (signal.aborted) {
+        logEvent('info', 'analysis.aborted', { durationMs: this.clock.now() - started });
+        return;
+      }
       const message = errorMessage(error);
       const delay = isTransient(error) ? RETRY_DELAYS_MS[post.attempts - 1] : undefined;
       if (delay === undefined) {
@@ -226,7 +278,7 @@ export class AnalysisQueue {
    * expires, and held-back retries once they are due.
    */
   private async untilLeaseExpiry(): Promise<number> {
-    const ms = await this.posts.msUntilNextWork(this.leaseMs, [...this.active]);
+    const ms = await this.posts.msUntilNextWork(this.leaseMs, [...this.active.keys()]);
     if (ms === null) return this.idleMs;
     return Math.min(this.idleMs, Math.max(0, ms) + LEASE_MARGIN_MS);
   }

@@ -97,10 +97,12 @@ export function mediaJobKind(
 export class PostAnalyzer {
   constructor(private readonly deps: PostAnalyzerDeps) {}
 
-  async analyze(post: Post): Promise<void> {
+  /** `signal`: aborted when the analysis is stopped; the run then ends without writing. */
+  async analyze(post: Post, signal?: AbortSignal): Promise<void> {
     const plan = await this.plan(post);
     const textPrompt = post.text.trim() ? plan.prompts.get('text') : undefined;
-    const media = await this.analyzeMedia(post, plan, !textPrompt);
+    const media = await this.analyzeMedia(post, plan, !textPrompt, signal);
+    signal?.throwIfAborted();
     if (textPrompt) {
       const output = await this.deps.text.analyze(
         textPrompt,
@@ -160,7 +162,12 @@ export class PostAnalyzer {
     return { channel, prompts, categories, context };
   }
 
-  private async analyzeMedia(post: Post, plan: Plan, categorize: boolean): Promise<MediaOutcome[]> {
+  private async analyzeMedia(
+    post: Post,
+    plan: Plan,
+    categorize: boolean,
+    signal?: AbortSignal,
+  ): Promise<MediaOutcome[]> {
     // One job per distinct media item, also when an item was stored twice under another link.
     const targets = [
       ...new Map(
@@ -177,6 +184,7 @@ export class PostAnalyzer {
     const failures: string[] = [];
     let transient = true;
     for (const media of targets) {
+      signal?.throwIfAborted();
       const prompt = plan.prompts.get(media.contentType)!;
       // An article is the post's result as it is; findings for a text prompt stay free text.
       const kind = categorize ? mediaJobKind(media, prompt) : 'understanding';
@@ -203,6 +211,7 @@ export class PostAnalyzer {
             kind,
           ),
           onJob: (jobId) => this.deps.posts.saveMediaResult(claim, media.id, { jobId }),
+          ...(signal ? { signal } : {}),
         };
         const result =
           kind === 'article'
@@ -211,6 +220,8 @@ export class PostAnalyzer {
         await this.deps.posts.saveMediaResult(claim, media.id, { analysis: result.text });
         outcomes.push({ media, ...result });
       } catch (error) {
+        // A stopped run is not a media failure: nothing is recorded.
+        if (signal?.aborted) throw error;
         transient &&= isTransient(error);
         await this.deps.posts.saveMediaResult(claim, media.id, { error: errorMessage(error) });
         failures.push(`${media.contentType} #${media.position + 1}: ${errorMessage(error)}`);

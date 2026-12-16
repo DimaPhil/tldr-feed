@@ -65,6 +65,7 @@ const articlePost: Post = {
   analysisRun: 1,
   claimToken: 1,
   attempts: 1,
+  retryAt: null,
   forceFresh: false,
   analyzedAt: new Date('2026-03-01T13:00:00Z'),
   article,

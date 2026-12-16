@@ -1,0 +1,113 @@
+import { type Context, Hono } from 'hono';
+import { HTTPException } from 'hono/http-exception';
+import type { PostScope } from '../../db/posts-repo.js';
+import { logEvent } from '../../lib/log.js';
+import type { WebDeps } from '../deps.js';
+import { formFields, renderPage } from '../http-helpers.js';
+import {
+  type JobGroup,
+  JobsBoard,
+  type JobsBoardProps,
+  JobsPage,
+} from '../views/pages/jobs-page.js';
+
+/** Failed (and stopped) posts stay on the board this long. */
+const RECENT_HOURS = 24;
+/** A slow Media Ingest leaves a running post without its stage rather than delaying the board. */
+const STAGE_TIMEOUT_MS = 2000;
+
+const since = () => new Date(Date.now() - RECENT_HOURS * 3_600_000);
+
+/** Channels with running work first, then those with queued work. */
+const rank = (group: JobGroup) =>
+  group.posts.some((post) => post.status === 'running')
+    ? 0
+    : group.posts.some((post) => post.status === 'queued')
+      ? 1
+      : 2;
+
+/** `postId` or `channelId` from the form; neither: every post. */
+const scopeOf = async (c: Context): Promise<PostScope> => {
+  const fields = await formFields(c);
+  for (const key of ['postId', 'channelId'] as const) {
+    if (fields[key] === undefined) continue;
+    const id = Number(fields[key]);
+    if (!Number.isSafeInteger(id) || id <= 0) throw new HTTPException(400);
+    return key === 'postId' ? { postId: id } : { channelId: id };
+  }
+  return {};
+};
+
+/** The jobs dashboard: what is analyzed, waiting or recently failed, by channel, with actions. */
+export function jobsRoutes(deps: WebDeps): Hono {
+  const app = new Hono();
+
+  const board = async (): Promise<JobsBoardProps> => {
+    const [posts, channels] = await Promise.all([
+      deps.posts.activity(since()),
+      deps.channels.list(),
+    ]);
+    const byId = new Map(channels.map((channel) => [channel.id, channel]));
+    const groups: JobGroup[] = [...Map.groupBy(posts, (post) => post.channelId)].flatMap(
+      ([channelId, channelPosts]) => {
+        const channel = byId.get(channelId);
+        return channel ? [{ channel, posts: channelPosts }] : [];
+      },
+    );
+    groups.sort((a, b) => rank(a) - rank(b) || a.channel.title.localeCompare(b.channel.title));
+    return { groups, stages: await stages(posts), recentHours: RECENT_HOURS };
+  };
+
+  /** Media Ingest's stage of each running post's unfinished job (one per post at a time). */
+  const stages = async (posts: JobGroup['posts']): Promise<Map<number, string>> => {
+    const client = deps.mediaJobs;
+    if (!client) return new Map();
+    const pending = posts.flatMap((post) => {
+      if (post.status !== 'running') return [];
+      const item = post.media.find((media) => media.jobId && !media.analyzed && !media.error);
+      return item?.jobId ? [{ postId: post.id, jobId: item.jobId }] : [];
+    });
+    const results = await Promise.allSettled(
+      pending.map(({ jobId }) =>
+        Promise.race([
+          client.get(jobId),
+          new Promise<never>((_, reject) =>
+            setTimeout(() => reject(new Error('timed out')), STAGE_TIMEOUT_MS),
+          ),
+        ]),
+      ),
+    );
+    const map = new Map<number, string>();
+    results.forEach((result, index) => {
+      if (result.status === 'fulfilled' && result.value.stage)
+        map.set(pending[index]!.postId, result.value.stage);
+    });
+    return map;
+  };
+
+  const renderBoard = async (c: Context) => c.html(<JobsBoard {...await board()} />);
+
+  app.get('/jobs', async (c) => renderPage(c, <JobsPage {...await board()} />));
+  app.get('/jobs/board', renderBoard);
+
+  app.post('/jobs/stop', async (c) => {
+    await deps.queue.stopAnalysis(await scopeOf(c));
+    return renderBoard(c);
+  });
+
+  app.post('/jobs/retry', async (c) => {
+    await deps.queue.retryFailed(await scopeOf(c), since());
+    return renderBoard(c);
+  });
+
+  /** Runs a post held back for an automatic retry now. */
+  app.post('/jobs/hurry', async (c) => {
+    const scope = await scopeOf(c);
+    if (!('postId' in scope)) throw new HTTPException(400);
+    await deps.queue.enqueue(scope.postId);
+    logEvent('info', 'analysis.hurried', { postId: scope.postId });
+    return renderBoard(c);
+  });
+
+  return app;
+}

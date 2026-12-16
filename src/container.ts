@@ -76,6 +76,7 @@ export function createContainer(sql: Sql, box: SecretBox, config: Config): Conta
     }),
   ]);
 
+  const mediaIngest = new MediaIngestClient(settings);
   const analyzer = new PostAnalyzer({
     channels,
     posts,
@@ -83,7 +84,7 @@ export function createContainer(sql: Sql, box: SecretBox, config: Config): Conta
     categories,
     sections,
     sources,
-    media: new MediaAnalyzer(new MediaIngestClient(settings), {
+    media: new MediaAnalyzer(mediaIngest, {
       pollMs: config.MEDIA_JOB_POLL_MS,
       timeoutMs: config.MEDIA_JOB_TIMEOUT_MS,
     }),
@@ -94,6 +95,7 @@ export function createContainer(sql: Sql, box: SecretBox, config: Config): Conta
   const queue = new AnalysisQueue(posts, analyzer, {
     concurrency: config.ANALYSIS_CONCURRENCY,
     idleMs: config.ANALYSIS_IDLE_POLL_SECONDS * 1000,
+    cancelJob: (jobId) => mediaIngest.cancel(jobId),
   });
   const avatars = new AvatarService(sources, channels);
   const channelService = new ChannelService(sources, channels, posts, avatars);
@@ -117,6 +119,7 @@ export function createContainer(sql: Sql, box: SecretBox, config: Config): Conta
     promptService: new PromptService(prompts, llms),
     feed: new PostFeed(posts, channels, channelService),
     queue,
+    mediaJobs: mediaIngest,
     monitor,
     avatars,
   };

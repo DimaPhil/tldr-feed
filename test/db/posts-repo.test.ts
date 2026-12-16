@@ -7,7 +7,7 @@ import { type Sql, createSql } from '../../src/db/client.js';
 import { ChannelsRepo } from '../../src/db/channels-repo.js';
 import { MIGRATIONS_DIR, migrate } from '../../src/db/migrate.js';
 import { type PostArticle, PostsRepo } from '../../src/db/posts-repo.js';
-import type { FetchedMedia, FetchedPost } from '../../src/domain/models.js';
+import { type FetchedMedia, type FetchedPost, STOPPED_ERROR } from '../../src/domain/models.js';
 
 const url =
   process.env.TEST_DATABASE_URL ?? 'postgres://postgres:test-only@127.0.0.1:54331/tldr_test';
@@ -283,6 +283,96 @@ describe('PostsRepo queue', () => {
       attempts: 0,
       forceFresh: false,
     });
+  });
+});
+
+describe('PostsRepo stop and jobs dashboard', () => {
+  it('stops queued, held-back and running posts, fencing the running one, and keeps others', async () => {
+    const id = await channel();
+    const other = await channel();
+    const { inserted } = await posts.insertMany(id, [
+      post('q'),
+      post('h'),
+      post('r', { media: [image('https://m.test/1'), image('https://m.test/2')] }),
+      post('d'),
+    ]);
+    const [queued, held, active, done] = ['q', 'h', 'r', 'd'].map((key) =>
+      inserted.find((p) => p.externalId === key),
+    );
+    const [elsewhere] = (await posts.insertMany(other, [post('e')])).inserted;
+    for (const p of [active!, held!, done!, queued!, elsewhere!]) await posts.enqueue(p.id);
+    const run = (await posts.claimNext())!;
+    expect(run.id).toBe(active!.id);
+    const [first, second] = (await posts.get(active!.id))!.media;
+    await posts.saveMediaResult(run, first!.id, { jobId: 'job-done' });
+    await posts.saveMediaResult(run, first!.id, { analysis: 'ok' });
+    await posts.saveMediaResult(run, second!.id, { jobId: 'job-open' });
+    const heldRun = (await posts.claimNext())!;
+    await posts.retryLater(held!.id, '503', 60_000, heldRun.claimToken);
+    const doneRun = (await posts.claimNext())!;
+    expect(doneRun.id).toBe(done!.id);
+    await posts.complete(done!.id, 'Summary', [], null, doneRun.claimToken);
+
+    const stopped = await posts.stop({ channelId: id });
+    expect(stopped.ids.toSorted()).toEqual([queued!.id, held!.id, active!.id].toSorted());
+    expect(stopped.jobIds).toEqual(['job-open']);
+    for (const p of [queued!, held!, active!])
+      expect(await status(p.id)).toMatchObject({ status: 'failed', error: STOPPED_ERROR });
+    expect((await status(done!.id)).status).toBe('done');
+    expect((await status(elsewhere!.id)).status).toBe('queued');
+    // The stopped run's late writes change nothing, and its heartbeat reports the lost claim.
+    expect(await posts.heartbeat(active!.id, run.claimToken)).toBe(false);
+    await posts.complete(active!.id, 'Late summary', [], null, run.claimToken);
+    expect(await posts.get(active!.id)).toMatchObject({ status: 'failed', summary: null });
+    expect(await posts.stop({ postId: active!.id })).toEqual({ ids: [], jobIds: [] });
+  });
+
+  it('lists running, queued and recently failed posts, and retries failed ones by scope', async () => {
+    const id = await channel();
+    const { inserted } = await posts.insertMany(
+      id,
+      ['a', 'b', 'c', 'd'].map((key) => post(key)),
+    );
+    const [a, b, c, d] = ['a', 'b', 'c', 'd'].map((key) =>
+      inserted.find((p) => p.externalId === key),
+    );
+    for (const p of [a!, b!, c!, d!]) await posts.enqueue(p.id);
+    const claim = (await posts.claimNext())!;
+    expect(claim.id).toBe(a!.id);
+    await posts.stop({ postId: c!.id });
+    await posts.stop({ postId: d!.id });
+    await sql`update posts set finished_at = now() - interval '2 days' where id = ${d!.id}`;
+    const since = minutesAgo(60);
+    const board = await posts.activity(since);
+    expect(board.map((p) => [p.id, p.status])).toEqual([
+      [a!.id, 'running'],
+      [b!.id, 'queued'],
+      [c!.id, 'failed'],
+    ]);
+    expect(board[0]!.claimedAt).toBeInstanceOf(Date);
+    expect(board[2]!.finishedAt).toBeInstanceOf(Date);
+
+    expect(await posts.retryFailed({ channelId: id }, since)).toBe(1);
+    expect(await posts.get(c!.id)).toMatchObject({ status: 'queued', error: null, analysisRun: 1 });
+    expect((await status(d!.id)).status).toBe('failed');
+    expect(await posts.retryFailed({}, minutesAgo(60 * 24 * 3))).toBe(1);
+    expect((await status(d!.id)).status).toBe('queued');
+  });
+
+  it('records when a run finished, and clears it when the post is queued again', async () => {
+    const id = await channel();
+    const [p] = (await posts.insertMany(id, [post('1')])).inserted;
+    const finishedAt = async () =>
+      (await sql<{ f: Date | null }[]>`select finished_at f from posts where id = ${p!.id}`)[0]!.f;
+    await posts.enqueue(p!.id);
+    const claim = (await posts.claimNext())!;
+    await posts.fail(p!.id, 'boom', claim.claimToken);
+    expect(await finishedAt()).toBeInstanceOf(Date);
+    await posts.enqueue(p!.id);
+    expect(await finishedAt()).toBeNull();
+    const again = (await posts.claimNext())!;
+    await posts.complete(p!.id, 'Summary', [], null, again.claimToken);
+    expect(await finishedAt()).toBeInstanceOf(Date);
   });
 });
 

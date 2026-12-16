@@ -12,6 +12,7 @@ import type { WebDeps } from './deps.js';
 import { apiRoutes } from './routes/api-routes.js';
 import { adminRoutes } from './routes/admin-routes.js';
 import { channelsRoutes } from './routes/channels-routes.js';
+import { jobsRoutes } from './routes/jobs-routes.js';
 import { postsRoutes } from './routes/posts-routes.js';
 import { promptsRoutes } from './routes/prompts-routes.js';
 import { sectionsRoutes } from './routes/sections-routes.js';
@@ -76,6 +77,7 @@ export function createApp(deps: WebDeps): Hono {
 
   app.route('/', channelsRoutes(deps));
   app.route('/', postsRoutes(deps));
+  app.route('/', jobsRoutes(deps));
   app.route('/', promptsRoutes(deps));
   app.route('/', sectionsRoutes(deps));
   app.route('/', adminRoutes(deps));

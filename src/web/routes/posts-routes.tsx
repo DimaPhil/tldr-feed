@@ -75,6 +75,12 @@ export function postsRoutes(deps: WebDeps): Hono {
     });
   });
 
+  app.post('/posts/:id/stop', async (c) => {
+    const id = intParam(c, 'id');
+    await deps.queue.stopAnalysis({ postId: id });
+    return c.html(<PostCard post={found(await deps.posts.preview(id))} />);
+  });
+
   app.post('/posts/:id/analyze', async (c) => {
     const id = intParam(c, 'id');
     await deps.queue.enqueue(id);

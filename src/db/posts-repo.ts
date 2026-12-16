@@ -1,4 +1,4 @@
-import { sql, type InferResult } from 'kysely';
+import { type ExpressionBuilder, sql, type InferResult } from 'kysely';
 import { jsonBuildObject } from 'kysely/helpers/postgres';
 import {
   type Article,
@@ -14,10 +14,12 @@ import {
   type Post,
   type PostPreview,
   type PostStatus,
+  STOPPED_ERROR,
   mediaKey,
 } from '../domain/models.js';
 import { logEvent } from '../lib/log.js';
 import { database, type Sql } from './client.js';
+import type { DB } from './generated.js';
 
 /** Claimed post handle carrying the monotonic fencing token that authorizes its writes. */
 export interface PostClaim {
@@ -55,6 +57,16 @@ export interface PostPageCursor {
   id: number;
 }
 
+/** A post the jobs dashboard lists: its queue times besides the preview. */
+export type PostActivity = PostPreview & {
+  queuedAt: Date | null;
+  claimedAt: Date | null;
+  finishedAt: Date | null;
+};
+
+/** Posts a bulk action applies to: one, a channel's or all. */
+export type PostScope = { postId: number } | { channelId: number } | Record<string, never>;
+
 export interface InsertResult {
   /** Posts stored for the first time. */
   inserted: Post[];
@@ -88,6 +100,7 @@ function selectPosts(db: ReturnType<typeof database>, preview: boolean) {
       'analysisRun',
       'claimToken',
       'attempts',
+      'retryAt',
       'forceFresh',
       'analyzedAt',
     ])
@@ -254,6 +267,7 @@ const queued = {
   error: null,
   attempts: 0,
   retryAt: null,
+  finishedAt: null,
   forceFresh: false,
 } as const;
 
@@ -441,6 +455,81 @@ export class PostsRepo {
   }
 
   /**
+   * Queues failed posts (stopped ones included) that finished since `since` again, as a manual
+   * Analyze does, for one post, a channel or all; returns how many.
+   */
+  async retryFailed(scope: PostScope, since: Date): Promise<number> {
+    const result = await this.db
+      .updateTable('posts')
+      .set({ ...queued, analysisRun: sql<number>`analysis_run + 1` })
+      .where('status', '=', 'failed')
+      .where('finishedAt', '>=', since)
+      .where(inScope(scope))
+      .executeTakeFirstOrThrow();
+    return Number(result.numUpdatedRows);
+  }
+
+  /**
+   * Stops the analysis of queued (also held-back) and running posts in `scope`: they fail with
+   * `STOPPED_ERROR`. A running worker's later writes are fenced off by the status. Returns the
+   * stopped posts' ids and the Media Ingest jobs of their media that have no result yet.
+   */
+  async stop(scope: PostScope): Promise<{ ids: number[]; jobIds: string[] }> {
+    const rows = await this.db
+      .updateTable('posts')
+      .set({
+        status: 'failed',
+        error: STOPPED_ERROR,
+        claimedAt: null,
+        retryAt: null,
+        finishedAt: now,
+      })
+      .where('status', 'in', ['queued', 'running'])
+      .where(inScope(scope))
+      .returning('id')
+      .execute();
+    const ids = rows.map((row) => row.id);
+    if (ids.length === 0) return { ids, jobIds: [] };
+    const media = await this.db
+      .selectFrom('postMedia')
+      .select('jobId')
+      .where('postId', 'in', ids)
+      .where('jobId', 'is not', null)
+      .where('analysis', 'is', null)
+      .where('error', 'is', null)
+      .execute();
+    return { ids, jobIds: media.flatMap((item) => item.jobId ?? []) };
+  }
+
+  /**
+   * The jobs dashboard: running and queued posts, and failed ones that finished since `since`,
+   * newest first within each status; at most `limit`.
+   */
+  async activity(since: Date, limit = 500): Promise<PostActivity[]> {
+    const rows = await selectPosts(this.db, true)
+      .clearOrderBy()
+      .select(['queuedAt', 'claimedAt', 'finishedAt'])
+      .where((eb) =>
+        eb.or([
+          eb('status', 'in', ['queued', 'running']),
+          eb.and([eb('status', '=', 'failed'), eb('finishedAt', '>=', since)]),
+        ]),
+      )
+      .orderBy(sql`array_position(array['running','queued','failed']::post_status[], status)`)
+      .orderBy(sql`coalesce(claimed_at, retry_at, queued_at)`, 'asc')
+      .orderBy('finishedAt', 'desc')
+      .orderBy('id')
+      .limit(limit)
+      .execute();
+    return rows.map((row) => ({
+      ...toPost(row, storedPreview),
+      queuedAt: row.queuedAt,
+      claimedAt: row.claimedAt,
+      finishedAt: row.finishedAt,
+    }));
+  }
+
+  /**
    * Queues posts of auto-followed channels published since following: every one still `new`
    * (also those a failed sync or a crash left behind) and every one whose content changed since
    * its analysis. Returns how many.
@@ -497,9 +586,12 @@ export class PostsRepo {
     return row ?? null;
   }
 
-  /** Renews the lease of a running analysis, fenced on its claim token. */
-  async heartbeat(id: number, claimToken: number): Promise<void> {
-    await this.running(id, claimToken).set({ claimedAt: now }).execute();
+  /** Renews the lease of a running analysis, fenced on its claim token; false: the claim is lost. */
+  async heartbeat(id: number, claimToken: number): Promise<boolean> {
+    const result = await this.running(id, claimToken)
+      .set({ claimedAt: now })
+      .executeTakeFirstOrThrow();
+    return result.numUpdatedRows > 0n;
   }
 
   /**
@@ -516,6 +608,7 @@ export class PostsRepo {
         error: sql<string | null>`case when attempts >= ${maxAttempts}
           then 'Analysis did not finish after ' || attempts || ' runs (last one interrupted)'
           else error end`,
+        finishedAt: sql<Date | null>`case when attempts >= ${maxAttempts} then now() end`,
       })
       .where('status', '=', 'running')
       .where((eb) =>
@@ -632,6 +725,7 @@ export class PostsRepo {
           claimedAt: null,
           retryAt: null,
           analyzedAt: now,
+          finishedAt: sql<Date | null>`case when content_changed then null else now() end`,
           status: sql<PostStatus>`(case when content_changed then 'queued' else 'done' end)::post_status`,
           queuedAt: sql<Date | null>`case when content_changed then now() else queued_at end`,
           attempts: sql<number>`case when content_changed then 0 else attempts end`,
@@ -751,7 +845,7 @@ export class PostsRepo {
 
   async fail(id: number, error: string, claimToken: number): Promise<void> {
     await this.running(id, claimToken)
-      .set({ status: 'failed', error, claimedAt: null, retryAt: null })
+      .set({ status: 'failed', error, claimedAt: null, retryAt: null, finishedAt: now })
       .execute();
   }
 
@@ -770,6 +864,14 @@ export class PostsRepo {
     );
   }
 }
+
+/** One post, a channel's posts or (empty scope) all. */
+const inScope = (scope: PostScope) => (eb: ExpressionBuilder<DB, 'posts'>) =>
+  'postId' in scope
+    ? eb('posts.id', '=', scope.postId)
+    : 'channelId' in scope
+      ? eb('posts.channelId', '=', scope.channelId)
+      : sql<boolean>`true`;
 
 /**
  * JS mirror of `MERGED_TEXT` (verified differentially against Postgres in `test/db/`).

@@ -1,5 +1,6 @@
 import { afterEach, expect, it, vi } from 'vitest';
-import { AnalysisQueue, RETRY_DELAYS_MS } from '../../src/analysis/analysis-queue.js';
+import { AnalysisQueue } from '../../src/analysis/analysis-queue.js';
+import { RETRY_DELAYS_MS } from '../../src/domain/models.js';
 import type { PostsRepo } from '../../src/db/posts-repo.js';
 import { fetchJson } from '../../src/lib/http.js';
 import { logEvent } from '../../src/lib/log.js';
