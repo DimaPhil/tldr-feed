@@ -1,6 +1,7 @@
 import type { ChannelWithStats } from '../../../db/channels-repo.js';
 import type { Section } from '../../../domain/models.js';
 import type { SourceProvider } from '../../../sources/source-provider.js';
+import { ChannelActivityBadge } from './channel-activity.js';
 import { ChannelAvatar } from './channel-avatar.js';
 import { CheckStatus } from './check-status.js';
 import { FollowToggle } from './follow-toggle.js';
@@ -125,6 +126,7 @@ function ChannelRow({ channel, label }: { channel: ChannelWithStats; label: stri
         <span class="title">{channel.title}</span>
         <span class="muted handle">{channel.handle}</span>
       </a>
+      <ChannelActivityBadge channelId={channel.id} activity={channel} />
       <span
         class="stats"
         data-tip={`${channel.analyzed} of ${channel.posts} posts analyzed${

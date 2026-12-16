@@ -203,11 +203,19 @@ describe('model-based tests: stateful repo invariants against Postgres', () => {
     expect(await repo.listWithoutAvatar(['x', 'discord'])).toEqual([]);
     await sql`insert into posts (channel_id, external_id, published_at, url, status) values
       (${account.id}, '1', now(), '', 'done'), (${account.id}, '2', now(), '', 'failed')`;
+    await sql`insert into posts (channel_id, external_id, published_at, url, status, queued_at, retry_at,
+      claimed_at, claim_token, attempts) values
+      (${account.id}, '3', now(), '', 'queued', now(), null, null, 0, 0),
+      (${account.id}, '4', now(), '', 'queued', now(), now() + interval '1 minute', null, 1, 1),
+      (${account.id}, '5', now(), '', 'running', now(), null, now(), 1, 1)`;
+    const activity = { running: 1, queued: 2, retrying: 1 };
     expect(await repo.listWithStats()).toMatchObject([
-      { avatarUrl: icon, posts: 0, analyzed: 0, failed: 0 },
+      { avatarUrl: icon, posts: 0, analyzed: 0, failed: 0, running: 0, queued: 0, retrying: 0 },
       { avatarUrl: null, posts: 0 },
-      { avatarUrl: photo, reposts: true, posts: 2, analyzed: 1, failed: 1 },
+      { avatarUrl: photo, reposts: true, posts: 5, analyzed: 1, failed: 1, ...activity },
     ]);
+    expect(await repo.activity(account.id)).toEqual(activity);
+    expect(await repo.activity(guild.id)).toEqual({ running: 0, queued: 0, retrying: 0 });
     await expect(repo.setOption(guild.id, 'reposts', true)).rejects.toMatchObject({
       code: '23514',
     });

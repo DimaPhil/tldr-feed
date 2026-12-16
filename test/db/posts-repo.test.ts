@@ -306,7 +306,13 @@ describe('PostsRepo stop and jobs dashboard', () => {
     const [first, second] = (await posts.get(active!.id))!.media;
     await posts.saveMediaResult(run, first!.id, { jobId: 'job-done' });
     await posts.saveMediaResult(run, first!.id, { analysis: 'ok' });
+    // The previous run's error stays until a new job starts for the item, which clears it.
+    await sql`update post_media set error = 'previous run failed' where id = ${second!.id}`;
     await posts.saveMediaResult(run, second!.id, { jobId: 'job-open' });
+    expect((await posts.get(active!.id))!.media[1]).toMatchObject({
+      jobId: 'job-open',
+      error: null,
+    });
     const heldRun = (await posts.claimNext())!;
     await posts.retryLater(held!.id, '503', 60_000, heldRun.claimToken);
     const doneRun = (await posts.claimNext())!;

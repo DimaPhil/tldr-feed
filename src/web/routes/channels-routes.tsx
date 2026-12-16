@@ -1,3 +1,4 @@
+import { ChannelActivityBadge } from '../views/components/channel-activity.js';
 import { type Context, Hono } from 'hono';
 import type { Channel } from '../../domain/models.js';
 import { UserError, errorMessage } from '../../lib/errors.js';
@@ -82,6 +83,13 @@ export function channelsRoutes(deps: WebDeps): Hono {
         llmProviders={llmProviders}
         mediaProvider={mediaProvider}
       />,
+    );
+  });
+
+  app.get('/channels/:id/activity', async (c) => {
+    const id = intParam(c, 'id');
+    return c.html(
+      <ChannelActivityBadge channelId={id} activity={await deps.channels.activity(id)} />,
     );
   });
 

@@ -2,7 +2,7 @@ import type { PostActivity } from '../../../db/posts-repo.js';
 import { type Channel, MAX_ATTEMPTS, STOPPED_ERROR } from '../../../domain/models.js';
 import { ChannelAvatar } from '../components/channel-avatar.js';
 import { Icon } from '../components/icon.js';
-import { retryTip } from '../components/post-card.js';
+import { JobLink, mediaJobId, retryTip } from '../components/post-card.js';
 import { TimeAgo } from '../components/time-ago.js';
 import { Layout } from '../layout.js';
 
@@ -165,7 +165,9 @@ function JobRow({ post, stage }: { post: PostActivity; stage: string | undefined
   const retrying = post.status === 'queued' && post.error !== null;
   return (
     <div class="job-row" data-status={post.status}>
-      <JobBadge post={post} stage={stage} />
+      <JobLink jobId={mediaJobId(post)}>
+        <JobBadge post={post} stage={stage} />
+      </JobLink>
       <a class="job-title" href={post.url} target="_blank" rel="noopener">
         {postTitle(post)}
       </a>

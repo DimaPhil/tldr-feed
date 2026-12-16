@@ -20,6 +20,13 @@ export const SETTINGS = [
   { key: 'media_ingest_url', label: 'URL', group: 'Media Ingest', kind: 'url' },
   { key: 'media_ingest_token', label: 'Owner token', group: 'Media Ingest', kind: 'secret' },
   {
+    key: 'media_ingest_admin_url',
+    label: 'Admin URL',
+    group: 'Media Ingest',
+    kind: 'url',
+    hint: 'Media Ingest as your browser reaches it, for links to job pages; defaults to the URL above',
+  },
+  {
     key: 'media_provider',
     label: 'Provider',
     group: 'Media Ingest',

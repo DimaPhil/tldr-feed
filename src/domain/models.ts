@@ -31,7 +31,14 @@ export interface Section {
   name: string;
 }
 
-export interface ChannelStats {
+/** Posts of a channel being analyzed now, waiting (held-back retries included) and held back. */
+export interface ChannelActivity {
+  running: number;
+  queued: number;
+  retrying: number;
+}
+
+export interface ChannelStats extends ChannelActivity {
   posts: number;
   analyzed: number;
   failed: number;

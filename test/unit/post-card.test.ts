@@ -114,4 +114,15 @@ describe('Retry badge', () => {
     expect(stopped).toContain('>Stopped</span>');
     expect(stopped).toContain('data-tip="Retry"');
   });
+
+  it('links the status badge to the Media Ingest job of the unfinished media item', () => {
+    const media = [{ ...video, analysis: null, jobId: 'job-7' }];
+    expect(render({ status: 'running', media })).toContain('href="/media-jobs/job-7"');
+    expect(render({ status: 'failed', error: 'boom', media })).toContain(
+      'href="/media-jobs/job-7"',
+    );
+    expect(render({ status: 'running', media: [{ ...video, jobId: 'job-7' }] })).not.toContain(
+      '/media-jobs/',
+    );
+  });
 });

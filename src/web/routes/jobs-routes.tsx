@@ -1,6 +1,8 @@
 import { type Context, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import type { PostScope } from '../../db/posts-repo.js';
+import { UserError } from '../../lib/errors.js';
+import { joinUrl } from '../../lib/http.js';
 import { logEvent } from '../../lib/log.js';
 import type { WebDeps } from '../deps.js';
 import { formFields, renderPage } from '../http-helpers.js';
@@ -86,6 +88,17 @@ export function jobsRoutes(deps: WebDeps): Hono {
   };
 
   const renderBoard = async (c: Context) => c.html(<JobsBoard {...await board()} />);
+
+  /** A Media Ingest job's own page (its timeline and error), where the browser can reach it. */
+  app.get('/media-jobs/:id', async (c) => {
+    const id = c.req.param('id');
+    if (!/^[\w-]{1,128}$/.test(id)) throw new HTTPException(404);
+    const base =
+      (await deps.settings.get('media_ingest_admin_url')) ??
+      (await deps.settings.get('media_ingest_url'));
+    if (!base) throw new UserError('Set the Media Ingest URL in Admin → Integrations');
+    return c.redirect(joinUrl(base, `/admin/jobs/${encodeURIComponent(id)}`));
+  });
 
   app.get('/jobs', async (c) => renderPage(c, <JobsPage {...await board()} />));
   app.get('/jobs/board', renderBoard);

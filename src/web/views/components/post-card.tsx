@@ -1,3 +1,4 @@
+import type { Child } from 'hono/jsx';
 import { MAX_ATTEMPTS, type PostPreview, STOPPED_ERROR } from '../../../domain/models.js';
 import { isHttpUrl } from '../../../lib/links.js';
 import {
@@ -107,7 +108,33 @@ function StopButton({ post }: { post: PostPreview }) {
   );
 }
 
+/** The Media Ingest job behind a post's state: that of its first media item without an analysis. */
+export function mediaJobId(post: Pick<PostPreview, 'media'>): string | null {
+  return post.media.find((item) => item.jobId && !item.analyzed && !item.analysis)?.jobId ?? null;
+}
+
+/** Opens a Media Ingest job's page (its timeline and error) through `/media-jobs/:id`. */
+export function JobLink({ jobId, children }: { jobId: string | null; children: Child }) {
+  if (!jobId) return <>{children}</>;
+  return (
+    <a
+      class="job-link"
+      href={`/media-jobs/${encodeURIComponent(jobId)}`}
+      target="_blank"
+      rel="noopener"
+      aria-label="Open the Media Ingest job"
+    >
+      {children}
+    </a>
+  );
+}
+
 function StatusBadge({ post }: { post: PostPreview }) {
+  const badge = statusBadge(post);
+  return badge ? <JobLink jobId={mediaJobId(post)}>{badge}</JobLink> : null;
+}
+
+function statusBadge(post: PostPreview) {
   if (post.status === 'queued')
     return post.error ? (
       <span class="badge" data-tip={retryTip(post)}>

@@ -1,5 +1,5 @@
-import { sql, type UpdateObject } from 'kysely';
-import type { Channel, ChannelStats } from '../domain/models.js';
+import { type ExpressionBuilder, sql, type UpdateObject } from 'kysely';
+import type { Channel, ChannelActivity, ChannelStats } from '../domain/models.js';
 import { database, type Sql } from './client.js';
 import type { DB } from './generated.js';
 
@@ -52,11 +52,22 @@ export class ChannelsRepo {
           eb.cast<number>(count, 'integer').as('posts'),
           eb.cast<number>(count.filterWhere('posts.status', '=', 'done'), 'integer').as('analyzed'),
           eb.cast<number>(count.filterWhere('posts.status', '=', 'failed'), 'integer').as('failed'),
+          ...activityCounts(eb),
         ];
       })
       .groupBy('channels.id')
       .orderBy('channels.title')
       .execute();
+  }
+
+  /** A channel's running, queued and held-back posts, for its row's live badge. */
+  async activity(channelId: number): Promise<ChannelActivity> {
+    return this.db
+      .selectFrom('posts')
+      .select((eb) => activityCounts(eb))
+      .where('channelId', '=', channelId)
+      .where('status', 'in', ['queued', 'running'])
+      .executeTakeFirstOrThrow();
   }
 
   list(): Promise<Channel[]> {
@@ -257,4 +268,21 @@ export class ChannelsRepo {
         : channel,
     );
   }
+}
+
+/** Counts of running, queued and held-back (`retry_at` set) posts among the joined `posts`. */
+function activityCounts(eb: ExpressionBuilder<DB, 'posts'>) {
+  const count = eb.fn.count('posts.id');
+  return [
+    eb.cast<number>(count.filterWhere('posts.status', '=', 'running'), 'integer').as('running'),
+    eb.cast<number>(count.filterWhere('posts.status', '=', 'queued'), 'integer').as('queued'),
+    eb
+      .cast<number>(
+        count.filterWhere((inner) =>
+          inner.and([inner('posts.status', '=', 'queued'), inner('posts.retryAt', 'is not', null)]),
+        ),
+        'integer',
+      )
+      .as('retrying'),
+  ] as const;
 }

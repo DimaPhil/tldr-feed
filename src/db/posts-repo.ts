@@ -472,7 +472,8 @@ export class PostsRepo {
   /**
    * Stops the analysis of queued (also held-back) and running posts in `scope`: they fail with
    * `STOPPED_ERROR`. A running worker's later writes are fenced off by the status. Returns the
-   * stopped posts' ids and the Media Ingest jobs of their media that have no result yet.
+   * stopped posts' ids and the Media Ingest jobs of their media without an analysis (canceling a
+   * finished one changes nothing).
    */
   async stop(scope: PostScope): Promise<{ ids: number[]; jobIds: string[] }> {
     const rows = await this.db
@@ -496,7 +497,6 @@ export class PostsRepo {
       .where('postId', 'in', ids)
       .where('jobId', 'is not', null)
       .where('analysis', 'is', null)
-      .where('error', 'is', null)
       .execute();
     return { ids, jobIds: media.flatMap((item) => item.jobId ?? []) };
   }
@@ -660,8 +660,9 @@ export class PostsRepo {
   /**
    * Records a media item's job, analysis or error for the run holding `claim`; a stalled run's
    * late write changes nothing. One statement locks the post while it still runs under that claim
-   * and updates only that post's item. A job id alone keeps the stored analysis; an analysis
-   * clears the error and an error the analysis.
+   * and updates only that post's item. A job id (a new job is under way) keeps the stored
+   * analysis and clears an earlier run's error; an analysis clears the error and an error the
+   * analysis.
    */
   async saveMediaResult(claim: PostClaim, mediaId: number, result: MediaResult): Promise<void> {
     await this.db
@@ -677,7 +678,7 @@ export class PostsRepo {
       .updateTable('postMedia')
       .set(
         'jobId' in result
-          ? { jobId: result.jobId }
+          ? { jobId: result.jobId, error: null }
           : 'analysis' in result
             ? { analysis: result.analysis, error: null }
             : { analysis: null, error: result.error },

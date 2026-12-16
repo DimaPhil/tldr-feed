@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { PostActivity } from '../../src/db/posts-repo.js';
-import { type Channel, STOPPED_ERROR } from '../../src/domain/models.js';
+import { type Channel, type ChannelActivity, STOPPED_ERROR } from '../../src/domain/models.js';
+import { ChannelActivityBadge } from '../../src/web/views/components/channel-activity.js';
 import { createApp } from '../../src/web/app.js';
 import type { WebDeps } from '../../src/web/deps.js';
 
@@ -83,6 +84,29 @@ describe('jobs dashboard', () => {
     expect(html).toContain('data-tip="Bad media"');
     expect(html).toContain('hx-post="/jobs/hurry"');
     expect(html).toContain('hx-trigger="every 5s"');
+    expect(html).toContain('href="/media-jobs/job-10"');
+  });
+
+  it('redirects to the Media Ingest job page, preferring the admin URL', async () => {
+    const settings: Record<string, string | null> = {
+      media_ingest_url: 'http://media-ingester-api-1:4000',
+      media_ingest_admin_url: 'http://ingest.tail:4000/',
+    };
+    const app = createApp({
+      settings: { get: async (key: string) => settings[key] ?? null },
+      publicUrl: null,
+    } as unknown as WebDeps);
+    const open = (id: string) => app.request(`/media-jobs/${id}`);
+    expect((await open('86220b07-14bb')).headers.get('location')).toBe(
+      'http://ingest.tail:4000/admin/jobs/86220b07-14bb',
+    );
+    settings.media_ingest_admin_url = null;
+    expect((await open('j1')).headers.get('location')).toBe(
+      'http://media-ingester-api-1:4000/admin/jobs/j1',
+    );
+    expect((await open('a%2Fb')).status).toBe(404);
+    settings.media_ingest_url = null;
+    expect((await open('j1')).status).toBe(422);
   });
 
   it('stops, retries and hurries by post, channel or everything', async () => {
@@ -103,5 +127,31 @@ describe('jobs dashboard', () => {
     const { app, activity } = setup();
     activity.mockResolvedValueOnce([]);
     expect(await (await app.request('/jobs/board')).text()).toContain('Nothing is being analyzed');
+  });
+});
+
+const badge = (activity: ChannelActivity) =>
+  ChannelActivityBadge({ channelId: 7, activity }).toString();
+
+describe('channel activity badge', () => {
+  it('shows running, queued and retrying posts, links to Jobs and refreshes itself', () => {
+    const html = badge({ running: 1, queued: 3, retrying: 1 });
+    expect(html).toContain('1 analyzing · 2 queued · 1 retrying');
+    expect(html).toContain('href="/jobs"');
+    expect(html).toContain('class="channel-activity badge running"');
+    expect(html).toContain('hx-get="/channels/7/activity"');
+    expect(badge({ running: 0, queued: 2, retrying: 0 })).not.toContain('running');
+  });
+
+  it('renders empty and stops refreshing once there is no work', async () => {
+    expect(badge({ running: 0, queued: 0, retrying: 0 })).toBe(
+      '<span class="channel-activity"></span>',
+    );
+    const app = createApp({
+      settings: { get: async () => null },
+      channels: { activity: async (id: number) => ({ running: id, queued: 0, retrying: 0 }) },
+      publicUrl: null,
+    } as unknown as WebDeps);
+    expect(await (await app.request('/channels/2/activity')).text()).toContain('2 analyzing');
   });
 });
