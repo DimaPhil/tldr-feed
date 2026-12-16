@@ -125,7 +125,12 @@ describe('MediaAnalyzer', () => {
         code: 'processing_failed',
         message: 'Media processing failed; check server logs',
         retryable: true,
-        details: { stage: 'framing', errorName: 'CommandError', attempt: 1 },
+        details: {
+          stage: 'framing',
+          errorName: 'CommandError',
+          attempt: 1,
+          stderr: 'Error while parsing expression ',
+        },
       },
     };
     const analyzer = new MediaAnalyzer(
@@ -134,7 +139,7 @@ describe('MediaAnalyzer', () => {
       async () => {},
     );
     await expect(analyzer.analyze(request)).rejects.toThrow(
-      /failed at framing \(processing_failed, CommandError\): Media processing failed/,
+      /failed at framing \(processing_failed, CommandError\): Media processing failed; check server logs — Error while parsing expression$/,
     );
   });
 

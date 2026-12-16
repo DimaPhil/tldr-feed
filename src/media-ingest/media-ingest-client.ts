@@ -24,7 +24,8 @@ export interface MediaJob {
   /**
    * `retryable`: Media Ingest's verdict whether the same request may succeed later. `details`:
    * flat diagnostics such as the `stage` it failed in and, for an unclassified failure, the
-   * `errorName` behind its generic message.
+   * `errorName` behind its generic message; for a failed tool its `tool`, `exitCode` and a
+   * sanitized `stderr` tail.
    */
   error: {
     code: string;

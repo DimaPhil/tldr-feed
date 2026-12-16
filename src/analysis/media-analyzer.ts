@@ -110,7 +110,9 @@ export class MediaAnalyzer {
 
 function completed(job: MediaJob): MediaJob & { result: NonNullable<MediaJob['result']> } {
   if (job.status === 'failed' || !job.result) {
-    const message = `Media Ingest job ${job.id} failed${failureContext(job.error)}: ${job.error?.message ?? 'no result'}`;
+    const stderr = job.error?.details?.stderr;
+    const output = typeof stderr === 'string' && stderr.trim() ? ` — ${stderr.trim()}` : '';
+    const message = `Media Ingest job ${job.id} failed${failureContext(job.error)}: ${job.error?.message ?? 'no result'}${output}`;
     // A retryable failure (source or provider briefly unavailable) is retried later with the
     // same key, which replays and retries this job; anything else fails the post.
     throw job.error?.retryable ? new TransientError(message) : new Error(message);
@@ -118,7 +120,10 @@ function completed(job: MediaJob): MediaJob & { result: NonNullable<MediaJob['re
   return job as MediaJob & { result: NonNullable<MediaJob['result']> };
 }
 
-/** ` at framing (processing_failed, CommandError)`: where and how, beyond a generic message. */
+/**
+ * ` at framing (processing_failed, CommandError)`: where and how, beyond a generic message. The
+ * failing tool's sanitized stderr tail (`details.stderr`) follows the message.
+ */
 function failureContext(error: MediaJob['error']): string {
   if (!error) return '';
   const { stage, errorName } = error.details ?? {};
