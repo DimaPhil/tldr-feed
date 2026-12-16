@@ -1,4 +1,4 @@
-import { ChannelActivityBadge } from '../views/components/channel-activity.js';
+import { ChannelActivityRefresh } from '../views/components/channel-activity.js';
 import { type Context, Hono } from 'hono';
 import type { Channel } from '../../domain/models.js';
 import { UserError, errorMessage } from '../../lib/errors.js';
@@ -58,6 +58,12 @@ export function channelsRoutes(deps: WebDeps): Hono {
     }
   });
 
+  /** Every channel row's activity badge, out of band (see `ChannelActivityPoller`);
+   * before `/channels/:id`, which would take it. */
+  app.get('/channels/activity', async (c) =>
+    c.html(<ChannelActivityRefresh channels={await deps.channels.activityAll()} />),
+  );
+
   app.get('/channels/:id', async (c) => {
     const channel = found(await deps.channels.get(intParam(c, 'id')));
     const [page, categories, sections, prompts, globalPrompts, llmProviders, mediaProvider] =
@@ -83,13 +89,6 @@ export function channelsRoutes(deps: WebDeps): Hono {
         llmProviders={llmProviders}
         mediaProvider={mediaProvider}
       />,
-    );
-  });
-
-  app.get('/channels/:id/activity', async (c) => {
-    const id = intParam(c, 'id');
-    return c.html(
-      <ChannelActivityBadge channelId={id} activity={await deps.channels.activity(id)} />,
     );
   });
 

@@ -20,6 +20,34 @@ function respond(body: unknown) {
 describe('text LLM providers', () => {
   afterEach(() => vi.unstubAllGlobals());
 
+  it('ends a completion when the analysis is stopped, for every provider', async () => {
+    const fetch = vi.fn(
+      (_url: string, init: RequestInit) =>
+        new Promise<Response>((_, reject) => {
+          if (init.signal!.aborted) reject(init.signal!.reason);
+          init.signal!.addEventListener('abort', () => reject(init.signal!.reason));
+        }),
+    );
+    vi.stubGlobal('fetch', fetch);
+    const providers = [
+      new AnthropicProvider(settings),
+      new GeminiProvider(settings),
+      new OpenAiCompatibleProvider(settings, {
+        id: 'openai',
+        label: 'OpenAI',
+        keySetting: 'openai_api_key',
+        baseUrl: 'https://api.test/v1',
+      }),
+    ];
+    for (const provider of providers) {
+      const abort = new AbortController();
+      const done = provider.complete({ ...request, signal: abort.signal });
+      abort.abort(new Error('stopped'));
+      await expect(done).rejects.toThrow('stopped');
+    }
+    expect(fetch).toHaveBeenCalledTimes(3);
+  });
+
   it('keeps only Gemini’s answer, not its thought parts', async () => {
     respond({
       candidates: [

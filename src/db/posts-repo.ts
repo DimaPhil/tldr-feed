@@ -60,9 +60,18 @@ export interface PostPageCursor {
 /** A post the jobs dashboard lists: its queue times besides the preview. */
 export type PostActivity = PostPreview & {
   queuedAt: Date | null;
-  claimedAt: Date | null;
+  /** When the current (or last) run was claimed. */
+  startedAt: Date | null;
   finishedAt: Date | null;
 };
+
+/** Per channel: posts running and queued, and failed since the board's window. */
+export interface ActivityCount {
+  channelId: number;
+  running: number;
+  queued: number;
+  failed: number;
+}
 
 /** Posts a bulk action applies to: one, a channel's or all. */
 export type PostScope = { postId: number } | { channelId: number } | Record<string, never>;
@@ -196,6 +205,7 @@ function selectPosts(db: ReturnType<typeof database>, preview: boolean) {
                 url: ref('postMedia.url'),
                 thumbnailUrl: ref('thumbnailUrl'),
                 jobId: ref('jobId'),
+                jobPending: ref('jobPending'),
                 analysis: preview
                   ? sql<
                       string | null
@@ -472,33 +482,36 @@ export class PostsRepo {
   /**
    * Stops the analysis of queued (also held-back) and running posts in `scope`: they fail with
    * `STOPPED_ERROR`. A running worker's later writes are fenced off by the status. Returns the
-   * stopped posts' ids and the Media Ingest jobs of their media without an analysis (canceling a
-   * finished one changes nothing).
+   * stopped posts' ids and their media's Media Ingest jobs still under way (`job_pending`).
    */
   async stop(scope: PostScope): Promise<{ ids: number[]; jobIds: string[] }> {
+    // One statement: the jobs read are those of the runs this update stopped, never of a run
+    // started right after.
     const rows = await this.db
-      .updateTable('posts')
-      .set({
-        status: 'failed',
-        error: STOPPED_ERROR,
-        claimedAt: null,
-        retryAt: null,
-        finishedAt: now,
-      })
-      .where('status', 'in', ['queued', 'running'])
-      .where(inScope(scope))
-      .returning('id')
+      .with('stopped', (db) =>
+        db
+          .updateTable('posts')
+          .set({
+            status: 'failed',
+            error: STOPPED_ERROR,
+            claimedAt: null,
+            retryAt: null,
+            finishedAt: now,
+          })
+          .where('status', 'in', ['queued', 'running'])
+          .where(inScope(scope))
+          .returning('id'),
+      )
+      .selectFrom('stopped')
+      .leftJoin('postMedia', (join) =>
+        join.onRef('postMedia.postId', '=', 'stopped.id').on('postMedia.jobPending', '=', true),
+      )
+      .select(['stopped.id', 'postMedia.jobId'])
       .execute();
-    const ids = rows.map((row) => row.id);
-    if (ids.length === 0) return { ids, jobIds: [] };
-    const media = await this.db
-      .selectFrom('postMedia')
-      .select('jobId')
-      .where('postId', 'in', ids)
-      .where('jobId', 'is not', null)
-      .where('analysis', 'is', null)
-      .execute();
-    return { ids, jobIds: media.flatMap((item) => item.jobId ?? []) };
+    return {
+      ids: [...new Set(rows.map((row) => row.id))],
+      jobIds: rows.flatMap((row) => row.jobId ?? []),
+    };
   }
 
   /**
@@ -508,7 +521,7 @@ export class PostsRepo {
   async activity(since: Date, limit = 500): Promise<PostActivity[]> {
     const rows = await selectPosts(this.db, true)
       .clearOrderBy()
-      .select(['queuedAt', 'claimedAt', 'finishedAt'])
+      .select(['queuedAt', 'startedAt', 'finishedAt'])
       .where((eb) =>
         eb.or([
           eb('status', 'in', ['queued', 'running']),
@@ -524,9 +537,32 @@ export class PostsRepo {
     return rows.map((row) => ({
       ...toPost(row, storedPreview),
       queuedAt: row.queuedAt,
-      claimedAt: row.claimedAt,
+      startedAt: row.startedAt,
       finishedAt: row.finishedAt,
     }));
+  }
+
+  /** Complete per-channel counts for the board, which lists at most `activity`'s limit. */
+  async activityCounts(since: Date): Promise<ActivityCount[]> {
+    return this.db
+      .selectFrom('posts')
+      .select((eb) => {
+        const count = eb.fn.countAll();
+        return [
+          'channelId',
+          eb.cast<number>(count.filterWhere('status', '=', 'running'), 'integer').as('running'),
+          eb.cast<number>(count.filterWhere('status', '=', 'queued'), 'integer').as('queued'),
+          eb.cast<number>(count.filterWhere('status', '=', 'failed'), 'integer').as('failed'),
+        ];
+      })
+      .where((eb) =>
+        eb.or([
+          eb('status', 'in', ['queued', 'running']),
+          eb.and([eb('status', '=', 'failed'), eb('finishedAt', '>=', since)]),
+        ]),
+      )
+      .groupBy('channelId')
+      .execute();
   }
 
   /**
@@ -566,22 +602,39 @@ export class PostsRepo {
       .limit(1)
       .forUpdate()
       .skipLocked();
+    // The same statement clears earlier runs' pending-job flags: this run sets its own.
     const row = await this.db
-      .updateTable('posts')
-      .set((eb) => ({
-        status: 'running',
-        claimedAt: now,
-        retryAt: null,
-        attempts: eb('attempts', '+', 1),
-        claimToken: eb('claimToken', '+', 1),
-        contentChanged: false,
-      }))
-      .where('id', '=', next)
-      .returning([
-        'id',
-        'claimToken',
-        sql<number>`greatest(0, extract(epoch from now() - queued_at) * 1000)::float8`.as('waitMs'),
-      ])
+      .with('claimed', (db) =>
+        db
+          .updateTable('posts')
+          .set((eb) => ({
+            status: 'running',
+            claimedAt: now,
+            startedAt: now,
+            retryAt: null,
+            attempts: eb('attempts', '+', 1),
+            claimToken: eb('claimToken', '+', 1),
+            contentChanged: false,
+          }))
+          .where('id', '=', next)
+          .returning([
+            'id',
+            'claimToken',
+            sql<number>`greatest(0, extract(epoch from now() - queued_at) * 1000)::float8`.as(
+              'waitMs',
+            ),
+          ]),
+      )
+      .with('reset', (db) =>
+        db
+          .updateTable('postMedia')
+          .set({ jobPending: false })
+          .where('jobPending', '=', true)
+          .where('postId', 'in', (eb) => eb.selectFrom('claimed').select('id'))
+          .returning('postMedia.id'),
+      )
+      .selectFrom('claimed')
+      .selectAll()
       .executeTakeFirst();
     return row ?? null;
   }
@@ -678,10 +731,10 @@ export class PostsRepo {
       .updateTable('postMedia')
       .set(
         'jobId' in result
-          ? { jobId: result.jobId, error: null }
+          ? { jobId: result.jobId, jobPending: true, error: null }
           : 'analysis' in result
-            ? { analysis: result.analysis, error: null }
-            : { analysis: null, error: result.error },
+            ? { analysis: result.analysis, error: null, jobPending: false }
+            : { analysis: null, error: result.error, jobPending: false },
       )
       .where('id', '=', mediaId)
       .where('postId', 'in', (eb) => eb.selectFrom('owner').select('id'))

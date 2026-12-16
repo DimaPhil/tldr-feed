@@ -21,14 +21,9 @@ const STAGE_TIMEOUT_MS = 2000;
 const since = () => new Date(Date.now() - RECENT_HOURS * 3_600_000);
 
 /** Channels with running work first, then those with queued work. */
-const rank = (group: JobGroup) =>
-  group.posts.some((post) => post.status === 'running')
-    ? 0
-    : group.posts.some((post) => post.status === 'queued')
-      ? 1
-      : 2;
+const rank = ({ counts }: JobGroup) => (counts.running ? 0 : counts.queued ? 1 : 2);
 
-/** `postId` or `channelId` from the form; neither: every post. */
+/** `postId` or `channelId` from the form, or `scope=all` for every post; anything else is refused. */
 const scopeOf = async (c: Context): Promise<PostScope> => {
   const fields = await formFields(c);
   for (const key of ['postId', 'channelId'] as const) {
@@ -37,7 +32,8 @@ const scopeOf = async (c: Context): Promise<PostScope> => {
     if (!Number.isSafeInteger(id) || id <= 0) throw new HTTPException(400);
     return key === 'postId' ? { postId: id } : { channelId: id };
   }
-  return {};
+  if (fields.scope === 'all') return {};
+  throw new HTTPException(400);
 };
 
 /** The jobs dashboard: what is analyzed, waiting or recently failed, by channel, with actions. */
@@ -45,17 +41,19 @@ export function jobsRoutes(deps: WebDeps): Hono {
   const app = new Hono();
 
   const board = async (): Promise<JobsBoardProps> => {
-    const [posts, channels] = await Promise.all([
-      deps.posts.activity(since()),
+    const from = since();
+    const [posts, counts, channels] = await Promise.all([
+      deps.posts.activity(from),
+      deps.posts.activityCounts(from),
       deps.channels.list(),
     ]);
     const byId = new Map(channels.map((channel) => [channel.id, channel]));
-    const groups: JobGroup[] = [...Map.groupBy(posts, (post) => post.channelId)].flatMap(
-      ([channelId, channelPosts]) => {
-        const channel = byId.get(channelId);
-        return channel ? [{ channel, posts: channelPosts }] : [];
-      },
-    );
+    const listed = Map.groupBy(posts, (post) => post.channelId);
+    // Every channel with work gets a group, also one whose posts fell past the listing limit.
+    const groups: JobGroup[] = counts.flatMap(({ channelId, ...count }) => {
+      const channel = byId.get(channelId);
+      return channel ? [{ channel, posts: listed.get(channelId) ?? [], counts: count }] : [];
+    });
     groups.sort((a, b) => rank(a) - rank(b) || a.channel.title.localeCompare(b.channel.title));
     return { groups, stages: await stages(posts), recentHours: RECENT_HOURS };
   };
@@ -66,7 +64,7 @@ export function jobsRoutes(deps: WebDeps): Hono {
     if (!client) return new Map();
     const pending = posts.flatMap((post) => {
       if (post.status !== 'running') return [];
-      const item = post.media.find((media) => media.jobId && !media.analyzed && !media.error);
+      const item = post.media.find((media) => media.jobId && media.jobPending);
       return item?.jobId ? [{ postId: post.id, jobId: item.jobId }] : [];
     });
     const results = await Promise.allSettled(
@@ -81,7 +79,12 @@ export function jobsRoutes(deps: WebDeps): Hono {
     );
     const map = new Map<number, string>();
     results.forEach((result, index) => {
-      if (result.status === 'fulfilled' && result.value.stage)
+      // A finished job's last stage (completed, failed) says nothing about the run.
+      if (
+        result.status === 'fulfilled' &&
+        result.value.stage &&
+        (result.value.status === 'queued' || result.value.status === 'running')
+      )
         map.set(pending[index]!.postId, result.value.stage);
     });
     return map;

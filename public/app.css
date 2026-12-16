@@ -1409,6 +1409,10 @@ details.menu {
   white-space: nowrap;
   color: inherit;
 }
+.job-more {
+  font-size: 12px;
+  margin: 4px 0 0;
+}
 .job-when {
   font-size: 12px;
   white-space: nowrap;

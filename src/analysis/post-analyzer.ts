@@ -117,7 +117,9 @@ export class PostAnalyzer {
           .filter(Boolean)
           .join('\n\n'),
         textInput(post, media, plan.context),
+        signal,
       );
+      signal?.throwIfAborted();
       const result = splitCategories(output, plan.categories);
       if (!result.text) throw new Error('The text model returned no summary');
       return this.deps.posts.complete(

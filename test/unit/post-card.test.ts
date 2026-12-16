@@ -116,10 +116,12 @@ describe('Retry badge', () => {
   });
 
   it('links the status badge to the Media Ingest job of the unfinished media item', () => {
-    const media = [{ ...video, analysis: null, jobId: 'job-7' }];
+    // A re-analysis keeps the earlier analysis while its new job runs.
+    const media = [{ ...video, jobId: 'job-7', jobPending: true }];
     expect(render({ status: 'running', media })).toContain('href="/media-jobs/job-7"');
-    expect(render({ status: 'failed', error: 'boom', media })).toContain(
-      'href="/media-jobs/job-7"',
+    const failed = [{ ...video, analysis: null, jobId: 'job-8', error: 'boom' }];
+    expect(render({ status: 'failed', error: 'boom', media: failed })).toContain(
+      'href="/media-jobs/job-8"',
     );
     expect(render({ status: 'running', media: [{ ...video, jobId: 'job-7' }] })).not.toContain(
       '/media-jobs/',

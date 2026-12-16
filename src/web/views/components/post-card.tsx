@@ -14,7 +14,7 @@ import { TimestampLink } from './timestamp.js';
 const PENDING = new Set(['queued', 'running']);
 
 /** Source-provided links render only as http(s); anything else becomes inert. */
-const href = (url: string) => (isHttpUrl(url) ? url : undefined);
+export const href = (url: string) => (isHttpUrl(url) ? url : undefined);
 
 export function PostCard({ post }: { post: PostPreview }) {
   // A post held back for a retry (queued with an error) waits minutes: poll it slowly.
@@ -108,9 +108,12 @@ function StopButton({ post }: { post: PostPreview }) {
   );
 }
 
-/** The Media Ingest job behind a post's state: that of its first media item without an analysis. */
+/** The Media Ingest job behind a post's state: one under way, else one that failed. */
 export function mediaJobId(post: Pick<PostPreview, 'media'>): string | null {
-  return post.media.find((item) => item.jobId && !item.analyzed && !item.analysis)?.jobId ?? null;
+  const item =
+    post.media.find((media) => media.jobId && media.jobPending) ??
+    post.media.find((media) => media.jobId && media.error);
+  return item?.jobId ?? null;
 }
 
 /** Opens a Media Ingest job's page (its timeline and error) through `/media-jobs/:id`. */

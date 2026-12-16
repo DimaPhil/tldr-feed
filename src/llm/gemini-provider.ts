@@ -45,13 +45,15 @@ export class GeminiProvider implements TextLlmProvider {
       .map((model) => model.name.replace(/^models\//, ''));
   }
 
-  async complete({ model, system, prompt }: CompletionRequest): Promise<string> {
+  async complete({ model, system, prompt, signal }: CompletionRequest): Promise<string> {
     const response = await this.request<GenerateResponse>(
       `/models/${encodeURIComponent(model)}:generateContent`,
       {
         systemInstruction: { parts: [{ text: system }] },
         contents: [{ role: 'user', parts: [{ text: prompt }] }],
       },
+      undefined,
+      signal,
     );
     const candidate = response.candidates?.[0];
     // Thinking models return their reasoning as `thought` parts; only the answer is kept.
@@ -66,7 +68,12 @@ export class GeminiProvider implements TextLlmProvider {
     return completionText(text, problem);
   }
 
-  private async request<T>(path: string, body?: unknown, timeoutMs = 180_000): Promise<T> {
+  private async request<T>(
+    path: string,
+    body?: unknown,
+    timeoutMs = 180_000,
+    signal?: AbortSignal,
+  ): Promise<T> {
     const key = await this.settings.require('gemini_api_key', 'Gemini API key');
     return fetchJson(`${this.api}${path}`, {
       service: this.id,
@@ -74,6 +81,7 @@ export class GeminiProvider implements TextLlmProvider {
       headers: { 'x-goog-api-key': key, 'content-type': 'application/json' },
       body: body ? JSON.stringify(body) : undefined,
       timeoutMs,
+      ...(signal ? { cancel: signal } : {}),
     });
   }
 }

@@ -49,14 +49,19 @@ export class OpenAiCompatibleProvider implements TextLlmProvider {
     return response.data.map((model) => model.id).toSorted();
   }
 
-  async complete({ model, system, prompt }: CompletionRequest): Promise<string> {
-    const response = await this.request<ChatResponse>('/chat/completions', {
-      model,
-      messages: [
-        { role: 'system', content: system },
-        { role: 'user', content: prompt },
-      ],
-    });
+  async complete({ model, system, prompt, signal }: CompletionRequest): Promise<string> {
+    const response = await this.request<ChatResponse>(
+      '/chat/completions',
+      {
+        model,
+        messages: [
+          { role: 'system', content: system },
+          { role: 'user', content: prompt },
+        ],
+      },
+      undefined,
+      signal,
+    );
     const choice = response.choices[0];
     // Compatible proxies disagree on finish reasons; only the standard failures count.
     const finish = choice?.finish_reason;
@@ -70,7 +75,12 @@ export class OpenAiCompatibleProvider implements TextLlmProvider {
     return completionText(choice?.message.content ?? '', problem);
   }
 
-  private async request<T>(path: string, body?: unknown, timeoutMs = 180_000): Promise<T> {
+  private async request<T>(
+    path: string,
+    body?: unknown,
+    timeoutMs = 180_000,
+    signal?: AbortSignal,
+  ): Promise<T> {
     const { baseUrl, keySetting } = this.options;
     const base =
       typeof baseUrl === 'string'
@@ -83,6 +93,7 @@ export class OpenAiCompatibleProvider implements TextLlmProvider {
       headers: { authorization: `Bearer ${key}`, 'content-type': 'application/json' },
       body: body ? JSON.stringify(body) : undefined,
       timeoutMs,
+      ...(signal ? { cancel: signal } : {}),
     });
   }
 }

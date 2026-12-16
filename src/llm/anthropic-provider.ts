@@ -36,13 +36,18 @@ export class AnthropicProvider implements TextLlmProvider {
     return response.data.map((model) => model.id);
   }
 
-  async complete({ model, system, prompt }: CompletionRequest): Promise<string> {
-    const response = await this.request<MessageResponse>('/messages', {
-      model,
-      max_tokens: 8192,
-      system,
-      messages: [{ role: 'user', content: prompt }],
-    });
+  async complete({ model, system, prompt, signal }: CompletionRequest): Promise<string> {
+    const response = await this.request<MessageResponse>(
+      '/messages',
+      {
+        model,
+        max_tokens: 8192,
+        system,
+        messages: [{ role: 'user', content: prompt }],
+      },
+      undefined,
+      signal,
+    );
     const reason = response.stop_reason;
     return completionText(
       response.content.map((block) => block.text ?? '').join(''),
@@ -50,7 +55,12 @@ export class AnthropicProvider implements TextLlmProvider {
     );
   }
 
-  private async request<T>(path: string, body?: unknown, timeoutMs = 180_000): Promise<T> {
+  private async request<T>(
+    path: string,
+    body?: unknown,
+    timeoutMs = 180_000,
+    signal?: AbortSignal,
+  ): Promise<T> {
     const key = await this.settings.require('anthropic_api_key', 'Anthropic API key');
     return fetchJson(`${this.api}${path}`, {
       service: this.id,
@@ -62,6 +72,7 @@ export class AnthropicProvider implements TextLlmProvider {
       },
       body: body ? JSON.stringify(body) : undefined,
       timeoutMs,
+      ...(signal ? { cancel: signal } : {}),
     });
   }
 }

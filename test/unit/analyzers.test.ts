@@ -29,6 +29,7 @@ function fakeClient(...responses: MediaJob[]) {
     submit: vi.fn(async () => first!),
     get: vi.fn(async () => rest.shift()!),
     retry: vi.fn(async () => job('queued')),
+    cancel: vi.fn(async (id: string) => ({ ...job('failed'), id })),
   };
 }
 
@@ -143,14 +144,39 @@ describe('MediaAnalyzer', () => {
     );
   });
 
-  it('stops polling a job once the analysis is stopped', async () => {
+  it('stops polling a job once the analysis is stopped, and cancels the job itself', async () => {
     const abort = new AbortController();
     const client = fakeClient(job('running'), job('running'), job('running'));
-    const analyzer = new MediaAnalyzer(client as unknown as MediaIngestClient, options, async () =>
-      abort.abort(new Error('stopped')),
-    );
+    // The wait never ends by itself: only the abort ends it.
+    const analyzer = new MediaAnalyzer(client as unknown as MediaIngestClient, options, () => {
+      abort.abort(new Error('stopped'));
+      return new Promise<void>(() => {});
+    });
     await expect(analyzer.analyze({ ...request, signal: abort.signal })).rejects.toThrow('stopped');
     expect(client.get).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(client.cancel).toHaveBeenCalledWith(job('running').id));
+  });
+
+  it('cancels a job submitted after the stop, and never retries a replayed failed one', async () => {
+    const abort = new AbortController();
+    abort.abort(new Error('stopped'));
+    const running = fakeClient(job('queued'));
+    const analyzer = new MediaAnalyzer(
+      running as unknown as MediaIngestClient,
+      options,
+      async () => {},
+    );
+    await expect(analyzer.analyze({ ...request, signal: abort.signal })).rejects.toThrow('stopped');
+    await vi.waitFor(() => expect(running.cancel).toHaveBeenCalledTimes(1));
+    const failed = fakeClient(failedJob(true));
+    const replay = new MediaAnalyzer(
+      failed as unknown as MediaIngestClient,
+      options,
+      async () => {},
+    );
+    await expect(replay.analyze({ ...request, signal: abort.signal })).rejects.toThrow('stopped');
+    expect(failed.retry).not.toHaveBeenCalled();
+    expect(failed.cancel).not.toHaveBeenCalled();
   });
 
   it('follows the server’s retry verdict over the HTTP status', () => {
@@ -355,6 +381,7 @@ describe('PostAnalyzer', () => {
       expect.objectContaining({ provider: 'openai' }),
       expect.stringContaining('Categories:'),
       expect.stringMatching(/Post:\nHello[\s\S]*Video findings/),
+      undefined,
     );
     expect(posts.complete).toHaveBeenCalledWith(5, 'Post summary', [2], null, 7);
   });
@@ -381,6 +408,7 @@ describe('PostAnalyzer', () => {
       expect.anything(),
       expect.not.stringContaining('timestamp'),
       expect.stringContaining(findings),
+      undefined,
     );
   });
 
@@ -396,6 +424,7 @@ describe('PostAnalyzer', () => {
       expect.anything(),
       expect.anything(),
       expect.stringMatching(/^Channel section: AI news\n\nPost:\nHello/),
+      undefined,
     );
   });
 

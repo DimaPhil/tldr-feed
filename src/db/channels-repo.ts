@@ -60,14 +60,18 @@ export class ChannelsRepo {
       .execute();
   }
 
-  /** A channel's running, queued and held-back posts, for its row's live badge. */
-  async activity(channelId: number): Promise<ChannelActivity> {
+  /** Every channel's running, queued and held-back posts, for the rows' live badges. */
+  activityAll(): Promise<(ChannelActivity & { channelId: number })[]> {
     return this.db
-      .selectFrom('posts')
-      .select((eb) => activityCounts(eb))
-      .where('channelId', '=', channelId)
-      .where('status', 'in', ['queued', 'running'])
-      .executeTakeFirstOrThrow();
+      .selectFrom('channels')
+      .leftJoin('posts', (join) =>
+        join
+          .onRef('posts.channelId', '=', 'channels.id')
+          .on('posts.status', 'in', ['queued', 'running']),
+      )
+      .select((eb) => ['channels.id as channelId', ...activityCounts(eb)])
+      .groupBy('channels.id')
+      .execute();
   }
 
   list(): Promise<Channel[]> {

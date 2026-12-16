@@ -25,6 +25,8 @@ function retryVerdict(body: string): boolean | undefined {
 export interface RequestOptions extends RequestInit {
   timeoutMs?: number;
   service?: string;
+  /** Ends the request early, on top of `timeoutMs` (unlike `signal`, which replaces it). */
+  cancel?: AbortSignal;
 }
 
 const DEFAULT_TIMEOUT_MS = 30_000;
@@ -34,12 +36,16 @@ export async function fetchTimed<T>(
   options: RequestOptions,
   read: (response: Response) => Promise<T>,
 ): Promise<T> {
-  const { timeoutMs = DEFAULT_TIMEOUT_MS, service, ...init } = options;
+  const { timeoutMs = DEFAULT_TIMEOUT_MS, service, cancel, ...init } = options;
+  const timeout = AbortSignal.timeout(timeoutMs);
   const started = performance.now();
   let response: Response | undefined;
   let failure;
   try {
-    response = await fetch(url, { ...init, signal: init.signal ?? AbortSignal.timeout(timeoutMs) });
+    response = await fetch(url, {
+      ...init,
+      signal: init.signal ?? (cancel ? AbortSignal.any([cancel, timeout]) : timeout),
+    });
     return await read(response);
   } catch (error) {
     failure = errorFields(error);

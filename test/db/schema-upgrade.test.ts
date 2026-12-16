@@ -246,7 +246,8 @@ it('upgrades a populated 018 database to 019: refuses ambiguous data, normalizes
     await sql`update post_media set error = null where position = 3`;
     await sql`delete from post_frames`;
     await sql`delete from post_transcripts`;
-    expect(await migrate(sql)).toEqual(['019_integrity.sql', '020_finished_at.sql']);
+    // 019 runs first; later migrations follow in the same transaction.
+    expect((await migrate(sql))[0]).toBe('019_integrity.sql');
 
     expect(
       await sql`select external_id, status, error, claimed_at, retry_at, categories, queued_at is not null as queued

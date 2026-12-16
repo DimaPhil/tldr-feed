@@ -29,7 +29,12 @@ function fakePosts() {
     }),
     get: vi.fn(
       async (id: number) =>
-        ({ id, attempts: attempts.get(id) ?? 1, claimToken: tokens.get(id) ?? 1 }) as Post,
+        ({
+          id,
+          status: 'running',
+          attempts: attempts.get(id) ?? 1,
+          claimToken: tokens.get(id) ?? 1,
+        }) as Post,
     ),
     heartbeat: vi.fn(async (_id: number, _token: number) => true),
     fail: vi.fn(async () => {}),
@@ -282,5 +287,49 @@ describe('AnalysisQueue', () => {
     const since = new Date(0);
     expect(await queue.retryFailed({ channelId: 3 }, since)).toBe(2);
     expect(posts.retryFailed).toHaveBeenCalledWith({ channelId: 3 }, since);
+  });
+
+  it('does not start a run stopped between its claim and its first read', async () => {
+    const posts = fakePosts();
+    posts.queued.push(6);
+    posts.get.mockImplementationOnce(
+      async (id: number) => ({ id, status: 'failed', claimToken: 1 }) as Post,
+    );
+    const analyzed: number[] = [];
+    await createQueue(posts, analyzed).runOnce();
+    expect(analyzed).toEqual([]);
+  });
+
+  it('keeps a newer run of a stopped and retried post stoppable when the old run ends', async () => {
+    const posts = fakePosts();
+    posts.queued.push(6, 6);
+    const signals: AbortSignal[] = [];
+    // The first run ends only some time after its abort, like a request still unwinding.
+    let finishOld: (() => void) | undefined;
+    const queue = new AnalysisQueue(
+      posts as unknown as PostsRepo,
+      {
+        analyze: (_post, signal) =>
+          new Promise<void>((_resolve, reject) => {
+            signals.push(signal!);
+            if (signals.length === 1) finishOld = () => reject(signal!.reason);
+            else signal!.addEventListener('abort', () => reject(signal!.reason));
+          }),
+      },
+      { concurrency: 2 },
+    );
+    posts.stop.mockResolvedValue({ ids: [6], jobIds: [] });
+    const old = queue.runOnce();
+    await vi.waitFor(() => expect(signals).toHaveLength(1));
+    await queue.stopAnalysis({ postId: 6 });
+    const fresh = queue.runOnce();
+    await vi.waitFor(() => expect(signals).toHaveLength(2));
+    finishOld!();
+    await old;
+    expect(queue.stats().active).toBe(1);
+    await queue.stopAnalysis({ postId: 6 });
+    expect(signals[1]!.aborted).toBe(true);
+    await fresh;
+    expect(queue.stats().active).toBe(0);
   });
 });

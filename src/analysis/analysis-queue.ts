@@ -199,7 +199,8 @@ export class AnalysisQueue {
     );
     try {
       const post = await this.posts.get(id);
-      if (post && post.claimToken === claimToken)
+      // Also stopped between the claim and this read: the run must not start.
+      if (post && post.claimToken === claimToken && post.status === 'running')
         await this.analyze(post, claimToken, started, abort.signal);
       else logEvent('warn', 'analysis.claim_lost', { durationMs: this.clock.now() - started });
     } catch (error) {
@@ -210,7 +211,8 @@ export class AnalysisQueue {
       throw error;
     } finally {
       this.clock.clearInterval(heartbeat);
-      this.active.delete(id);
+      // A stopped and retried post may already belong to a newer run in this process.
+      if (this.active.get(id) === abort) this.active.delete(id);
     }
   }
 
@@ -222,6 +224,8 @@ export class AnalysisQueue {
   ): Promise<void> {
     try {
       await this.analyzer.analyze(post, signal);
+      // Stopped as it finished: its completion was fenced off.
+      signal.throwIfAborted();
       this.completedCount++;
       logEvent('info', 'analysis.completed', {
         attempts: post.attempts,

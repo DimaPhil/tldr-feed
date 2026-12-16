@@ -1,7 +1,7 @@
 import type { ChannelWithStats } from '../../../db/channels-repo.js';
 import type { Section } from '../../../domain/models.js';
 import type { SourceProvider } from '../../../sources/source-provider.js';
-import { ChannelActivityBadge } from './channel-activity.js';
+import { ChannelActivityBadge, ChannelActivityPoller, anyBusy } from './channel-activity.js';
 import { ChannelAvatar } from './channel-avatar.js';
 import { CheckStatus } from './check-status.js';
 import { FollowToggle } from './follow-toggle.js';
@@ -33,6 +33,7 @@ export function ChannelGroups({ sections, channels, sources }: Props) {
         <Group section={section} channels={bySection.get(section.id) ?? []} labels={labels} />
       ))}
       <Group section={null} channels={bySection.get(null) ?? []} labels={labels} />
+      <ChannelActivityPoller busy={anyBusy(channels)} />
     </div>
   );
 }

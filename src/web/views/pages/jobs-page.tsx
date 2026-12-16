@@ -1,15 +1,20 @@
-import type { PostActivity } from '../../../db/posts-repo.js';
+import type { ActivityCount, PostActivity } from '../../../db/posts-repo.js';
 import { type Channel, MAX_ATTEMPTS, STOPPED_ERROR } from '../../../domain/models.js';
 import { ChannelAvatar } from '../components/channel-avatar.js';
 import { Icon } from '../components/icon.js';
-import { JobLink, mediaJobId, retryTip } from '../components/post-card.js';
+import { JobLink, href, mediaJobId, retryTip } from '../components/post-card.js';
 import { TimeAgo } from '../components/time-ago.js';
 import { Layout } from '../layout.js';
 
 export interface JobGroup {
   channel: Channel;
+  /** The listed posts: the board shows at most a fixed number in all. */
   posts: PostActivity[];
+  /** All of the channel's running, queued and recently failed posts, listed or not. */
+  counts: Omit<ActivityCount, 'channelId'>;
 }
+
+type Counted = JobGroup['counts'];
 
 export interface JobsBoardProps {
   groups: JobGroup[];
@@ -29,21 +34,31 @@ export function JobsPage(props: JobsBoardProps) {
 
 const active = (post: PostActivity) => post.status === 'queued' || post.status === 'running';
 
+/** Polls quickly while work is under way, slowly to notice new work; never in a hidden tab. */
+const refresh = (busy: boolean) =>
+  `every ${busy ? 5 : 30}s [document.visibilityState === 'visible']`;
+
 /** The refreshing part of the page: counts, bulk actions and every channel's posts. */
 export function JobsBoard({ groups, stages, recentHours }: JobsBoardProps) {
-  const posts = groups.flatMap((group) => group.posts);
-  const activeCount = posts.filter(active).length;
-  const failedCount = posts.length - activeCount;
+  const total: Counted = { running: 0, queued: 0, failed: 0 };
+  for (const { counts } of groups)
+    for (const key of ['running', 'queued', 'failed'] as const) total[key] += counts[key];
+  const activeCount = total.running + total.queued;
   return (
-    <div id="jobs-board" hx-get="/jobs/board" hx-trigger="every 5s" hx-swap="outerHTML">
+    <div
+      id="jobs-board"
+      hx-get="/jobs/board"
+      hx-trigger={refresh(activeCount > 0)}
+      hx-swap="outerHTML"
+    >
       <div class="page-head">
         <h1>Jobs</h1>
         <div class="toolbar">
-          <Counts posts={posts} />
+          <Counts counts={total} />
           <BulkActions
-            vals={{}}
+            vals={{ scope: 'all' }}
             activeCount={activeCount}
-            failedCount={failedCount}
+            failedCount={total.failed}
             what="every channel"
           />
         </div>
@@ -59,12 +74,11 @@ export function JobsBoard({ groups, stages, recentHours }: JobsBoardProps) {
   );
 }
 
-function Counts({ posts }: { posts: PostActivity[] }) {
-  const count = (status: string) => posts.filter((post) => post.status === status).length;
+function Counts({ counts }: { counts: Counted }) {
   const parts = [
-    [count('running'), 'running'],
-    [count('queued'), 'queued'],
-    [count('failed'), 'failed'],
+    [counts.running, 'running'],
+    [counts.queued, 'queued'],
+    [counts.failed, 'failed'],
   ].filter(([n]) => n) as [number, string][];
   return parts.length ? (
     <span class="muted">{parts.map(([n, label]) => `${n} ${label}`).join(' · ')}</span>
@@ -77,7 +91,7 @@ function BulkActions({
   failedCount,
   what,
 }: {
-  vals: Record<string, number>;
+  vals: Record<string, number | string>;
   activeCount: number;
   failedCount: number;
   what: string;
@@ -119,8 +133,9 @@ function BulkActions({
 }
 
 function ChannelJobs({ group, stages }: { group: JobGroup; stages: Map<number, string> }) {
-  const { channel, posts } = group;
-  const activeCount = posts.filter(active).length;
+  const { channel, posts, counts } = group;
+  const activeCount = counts.running + counts.queued;
+  const unlisted = activeCount + counts.failed - posts.length;
   return (
     <section class="card jobs-group">
       <header class="jobs-group-head">
@@ -128,12 +143,12 @@ function ChannelJobs({ group, stages }: { group: JobGroup; stages: Map<number, s
         <a class="jobs-channel" href={`/channels/${channel.id}`}>
           {channel.title}
         </a>
-        <Counts posts={posts} />
+        <Counts counts={counts} />
         <span class="spacer"></span>
         <BulkActions
           vals={{ channelId: channel.id }}
           activeCount={activeCount}
-          failedCount={posts.length - activeCount}
+          failedCount={counts.failed}
           what={channel.title}
         />
       </header>
@@ -141,6 +156,7 @@ function ChannelJobs({ group, stages }: { group: JobGroup; stages: Map<number, s
         {posts.map((post) => (
           <JobRow post={post} stage={stages.get(post.id)} />
         ))}
+        {unlisted > 0 ? <p class="muted job-more">and {unlisted} more not listed</p> : null}
       </div>
     </section>
   );
@@ -168,7 +184,7 @@ function JobRow({ post, stage }: { post: PostActivity; stage: string | undefined
       <JobLink jobId={mediaJobId(post)}>
         <JobBadge post={post} stage={stage} />
       </JobLink>
-      <a class="job-title" href={post.url} target="_blank" rel="noopener">
+      <a class="job-title" href={href(post.url)} target="_blank" rel="noopener">
         {postTitle(post)}
       </a>
       <span class="spacer"></span>
@@ -213,7 +229,7 @@ function JobBadge({ post, stage }: { post: PostActivity; stage: string | undefin
 function JobTime({ post }: { post: PostActivity }) {
   const at =
     post.status === 'running'
-      ? post.claimedAt
+      ? post.startedAt
       : post.status === 'queued'
         ? (post.retryAt ?? post.queuedAt)
         : post.finishedAt;

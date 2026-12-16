@@ -71,32 +71,49 @@ export class MediaAnalyzer {
     };
     logEvent('info', 'media.submitted', fields);
     await onJob?.(job.id);
-    // The same idempotency key replays a previous job; give a failed one another chance.
-    if (job.status === 'failed') {
-      logEvent('info', 'media.retry', fields);
-      job = await this.client.retry(job.id);
-    }
-    const deadline = Date.now() + this.options.timeoutMs;
-    let errors = 0;
     let polls = 0;
-    while (job.status === 'queued' || job.status === 'running') {
-      // Still running upstream: a later attempt with the same key picks the same job up again.
-      if (Date.now() > deadline) throw new TransientError(`Media Ingest job ${job.id} timed out`);
-      await this.sleep(this.options.pollMs);
+    try {
       signal?.throwIfAborted();
-      polls++;
-      try {
-        job = await this.client.get(job.id);
-        errors = 0;
-      } catch (error) {
-        if (!isTransient(error) || ++errors >= MAX_POLL_ERRORS) throw error;
-        logEvent('warn', 'media.poll_retry', {
-          ...fields,
-          ...errorFields(error),
-          errors,
-          delayMs: this.options.pollMs,
-        });
+      // The same idempotency key replays a previous job; give a failed one another chance.
+      if (job.status === 'failed') {
+        logEvent('info', 'media.retry', fields);
+        job = await this.client.retry(job.id);
       }
+      const deadline = Date.now() + this.options.timeoutMs;
+      let errors = 0;
+      while (job.status === 'queued' || job.status === 'running') {
+        // Still running upstream: a later attempt with the same key picks the same job up again.
+        if (Date.now() > deadline)
+          throw new TransientError(
+            `Media Ingest job ${job.id} is still running after ${Math.round(this.options.timeoutMs / 60_000)} min; the next run picks it up again`,
+          );
+        await abortable(this.sleep(this.options.pollMs), signal);
+        polls++;
+        try {
+          job = await this.client.get(job.id);
+          errors = 0;
+        } catch (error) {
+          if (!isTransient(error) || ++errors >= MAX_POLL_ERRORS) throw error;
+          logEvent('warn', 'media.poll_retry', {
+            ...fields,
+            ...errorFields(error),
+            errors,
+            delayMs: this.options.pollMs,
+          });
+        }
+      }
+    } catch (error) {
+      // Stopped: the stop may have missed this job (its id write is fenced off once the run is
+      // stopped), so the run ends its own job.
+      if (signal?.aborted && (job.status === 'queued' || job.status === 'running')) {
+        const jobId = job.id;
+        void this.client.cancel(jobId).then(
+          () => logEvent('info', 'media.canceled', fields),
+          (failure: unknown) =>
+            logEvent('warn', 'media.cancel_failed', { ...fields, ...errorFields(failure) }),
+        );
+      }
+      throw error;
     }
     logEvent('info', 'media.finished', {
       ...fields,
@@ -137,4 +154,18 @@ function resultText(job: MediaJob): string {
   const text = (result.translatedText ?? result.text ?? '').trim();
   if (!text) throw new Error(`Media Ingest job ${job.id} returned no text`);
   return text;
+}
+
+/** `wait`, ended early (rejecting with the abort reason) when `signal` aborts. */
+function abortable(wait: Promise<void>, signal: AbortSignal | undefined): Promise<void> {
+  if (!signal) return wait;
+  return new Promise((resolve, reject) => {
+    const onAbort = () => reject(signal.reason);
+    if (signal.aborted) return onAbort();
+    signal.addEventListener('abort', onAbort, { once: true });
+    wait.then(() => {
+      signal.removeEventListener('abort', onAbort);
+      resolve();
+    }, reject);
+  });
 }

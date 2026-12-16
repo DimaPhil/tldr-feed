@@ -93,6 +93,7 @@ export interface PostMedia {
   error: string | null;
   id: Generated<number>;
   jobId: string | null;
+  jobPending: Generated<boolean>;
   position: number;
   postId: number;
   sourceKind: MediaSourceKind;
@@ -121,6 +122,7 @@ export interface Posts {
   queuedAt: Timestamp | null;
   retryAt: Timestamp | null;
   search: ColumnType<string, never, never>;
+  startedAt: Timestamp | null;
   status: Generated<PostStatus>;
   summary: string | null;
   text: Generated<string>;

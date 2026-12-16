@@ -67,7 +67,7 @@ it('links wait, external failure and retry to one claim without logging upstream
   const posts = {
     requeueStale: async () => 0,
     claimNext: async () => claim,
-    get: async () => ({ ...claim, attempts: 1 }),
+    get: async () => ({ ...claim, status: 'running', attempts: 1 }),
     retryLater: async () => {},
   } as unknown as PostsRepo;
   const queue = new AnalysisQueue(

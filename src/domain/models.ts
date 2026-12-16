@@ -83,6 +83,8 @@ export interface PostMedia extends FetchedMedia {
   id: number;
   position: number;
   jobId: string | null;
+  /** The job (`jobId`) is under way: the current run's, even when an earlier analysis is kept. */
+  jobPending?: boolean;
   analysis: string | null;
   error: string | null;
 }

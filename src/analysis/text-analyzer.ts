@@ -6,12 +6,18 @@ import type { LlmRegistry } from '../llm/llm-registry.js';
 export class TextAnalyzer {
   constructor(private readonly llms: LlmRegistry) {}
 
-  async analyze(prompt: Prompt, instruction: string, content: string): Promise<string> {
+  async analyze(
+    prompt: Prompt,
+    instruction: string,
+    content: string,
+    signal?: AbortSignal,
+  ): Promise<string> {
     if (!prompt.model) throw new UserError('Text prompt has no model selected');
     return this.llms.get(prompt.provider).complete({
       model: prompt.model,
       system: [prompt.prompt, instruction].filter(Boolean).join('\n\n'),
       prompt: content,
+      ...(signal ? { signal } : {}),
     });
   }
 }

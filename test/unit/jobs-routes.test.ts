@@ -19,7 +19,7 @@ const row = (fields: Partial<PostActivity>): PostActivity =>
     attempts: 0,
     retryAt: null,
     queuedAt: at,
-    claimedAt: null,
+    startedAt: null,
     finishedAt: null,
     text: '',
     url: 'https://src.test/p',
@@ -33,9 +33,12 @@ const board = [
     id: 10,
     status: 'running',
     attempts: 2,
-    claimedAt: at,
+    startedAt: at,
     text: 'A long video\nmore',
-    media: [{ jobId: 'job-10', analyzed: false, error: null }] as PostActivity['media'],
+    media: [
+      { jobId: 'job-old', jobPending: false, analyzed: true, error: null },
+      { jobId: 'job-10', jobPending: true, analyzed: true, error: null },
+    ] as PostActivity['media'],
   }),
   row({ id: 11, status: 'queued', attempts: 1, error: 'boom', retryAt: at, text: 'Held back' }),
   row({ id: 12, channelId: 1, status: 'failed', error: STOPPED_ERROR, finishedAt: at, text: 'S' }),
@@ -49,12 +52,17 @@ function setup() {
     retryFailed: vi.fn(async () => 1),
   };
   const activity = vi.fn(async (_since: Date) => board);
+  // Complete counts: channel 2 has one more queued post than the listing shows.
+  const activityCounts = vi.fn(async (_since: Date) => [
+    { channelId: 2, running: 1, queued: 2, failed: 0 },
+    { channelId: 1, running: 0, queued: 0, failed: 2 },
+  ]);
   const mediaJobs = {
     get: vi.fn(async (id: string) => ({ id, status: 'running', stage: 'framing' })),
   };
   const app = createApp({
     settings: { get: async () => null },
-    posts: { activity },
+    posts: { activity, activityCounts },
     channels: { list: async () => channels },
     queue,
     mediaJobs,
@@ -66,7 +74,7 @@ function setup() {
       headers: { 'HX-Request': 'true', 'content-type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams(body).toString(),
     });
-  return { app, queue, activity, mediaJobs, post };
+  return { app, queue, activity, activityCounts, mediaJobs, post };
 }
 
 describe('jobs dashboard', () => {
@@ -76,14 +84,15 @@ describe('jobs dashboard', () => {
     expect(activity.mock.calls[0]![0].getTime()).toBeLessThan(Date.now() - 23 * 3_600_000);
     expect(mediaJobs.get).toHaveBeenCalledWith('job-10');
     expect(html.indexOf('>Busy</a>')).toBeLessThan(html.indexOf('>Quiet</a>'));
-    expect(html).toContain('1 running · 1 queued · 2 failed');
+    expect(html).toContain('1 running · 2 queued · 2 failed');
+    expect(html).toContain('and 1 more not listed');
+    expect(html).toContain('every 5s [document.visibilityState');
     expect(html).toContain('framing');
     expect(html).toContain('A long video</a>');
     expect(html).toContain('Retry 2/4');
     expect(html).toContain('>Stopped</span>');
     expect(html).toContain('data-tip="Bad media"');
     expect(html).toContain('hx-post="/jobs/hurry"');
-    expect(html).toContain('hx-trigger="every 5s"');
     expect(html).toContain('href="/media-jobs/job-10"');
   });
 
@@ -113,8 +122,10 @@ describe('jobs dashboard', () => {
     const { queue, post } = setup();
     expect((await post('/jobs/stop', { channelId: '2' })).status).toBe(200);
     expect(queue.stopAnalysis).toHaveBeenLastCalledWith({ channelId: 2 });
-    await post('/jobs/stop');
+    await post('/jobs/stop', { scope: 'all' });
     expect(queue.stopAnalysis).toHaveBeenLastCalledWith({});
+    // A request that lost its scope stops nothing.
+    expect((await post('/jobs/stop')).status).toBe(400);
     await post('/jobs/retry', { postId: '13' });
     expect(queue.retryFailed).toHaveBeenLastCalledWith({ postId: 13 }, expect.any(Date));
     await post('/jobs/hurry', { postId: '11' });
@@ -123,10 +134,22 @@ describe('jobs dashboard', () => {
     expect((await post('/jobs/stop', { postId: 'x' })).status).toBe(400);
   });
 
-  it('shows an empty board when nothing is going on', async () => {
-    const { app, activity } = setup();
+  it('shows an empty board when nothing is going on, polling slowly', async () => {
+    const { app, activity, activityCounts } = setup();
     activity.mockResolvedValueOnce([]);
-    expect(await (await app.request('/jobs/board')).text()).toContain('Nothing is being analyzed');
+    activityCounts.mockResolvedValueOnce([]);
+    const html = await (await app.request('/jobs/board')).text();
+    expect(html).toContain('Nothing is being analyzed');
+    expect(html).toContain('every 30s [document.visibilityState');
+  });
+
+  it('shows a stage only for a job still under way, and links sources only over http(s)', async () => {
+    const { app, mediaJobs, activity } = setup();
+    mediaJobs.get.mockResolvedValueOnce({ id: 'job-10', status: 'failed', stage: 'failed' });
+    activity.mockResolvedValueOnce([{ ...board[0]!, url: 'javascript:alert(1)' }]);
+    const html = await (await app.request('/jobs/board')).text();
+    expect(html).not.toContain('>failed<');
+    expect(html).not.toContain('javascript:');
   });
 });
 
@@ -134,24 +157,38 @@ const badge = (activity: ChannelActivity) =>
   ChannelActivityBadge({ channelId: 7, activity }).toString();
 
 describe('channel activity badge', () => {
-  it('shows running, queued and retrying posts, links to Jobs and refreshes itself', () => {
+  it('shows running, queued and retrying posts in a slot a refresh can replace', () => {
     const html = badge({ running: 1, queued: 3, retrying: 1 });
     expect(html).toContain('1 analyzing · 2 queued · 1 retrying');
     expect(html).toContain('href="/jobs"');
+    expect(html).toContain('id="channel-activity-7"');
     expect(html).toContain('class="channel-activity badge running"');
-    expect(html).toContain('hx-get="/channels/7/activity"');
     expect(badge({ running: 0, queued: 2, retrying: 0 })).not.toContain('running');
+    expect(badge({ running: 0, queued: 0, retrying: 0 })).toBe(
+      '<span id="channel-activity-7" class="channel-activity"></span>',
+    );
   });
 
-  it('renders empty and stops refreshing once there is no work', async () => {
-    expect(badge({ running: 0, queued: 0, retrying: 0 })).toBe(
-      '<span class="channel-activity"></span>',
-    );
+  it('refreshes every row from one query, out of band, slowing down when idle', async () => {
+    let busy = true;
+    const activityAll = vi.fn(async () => [
+      { channelId: 1, running: busy ? 2 : 0, queued: 0, retrying: 0 },
+      { channelId: 2, running: 0, queued: 0, retrying: 0 },
+    ]);
     const app = createApp({
       settings: { get: async () => null },
-      channels: { activity: async (id: number) => ({ running: id, queued: 0, retrying: 0 }) },
+      channels: { activityAll },
       publicUrl: null,
     } as unknown as WebDeps);
-    expect(await (await app.request('/channels/2/activity')).text()).toContain('2 analyzing');
+    const html = await (await app.request('/channels/activity')).text();
+    expect(activityAll).toHaveBeenCalledTimes(1);
+    expect(html).toContain('id="channel-activity-1"');
+    expect(html).toContain('2 analyzing');
+    expect(html).toContain(
+      '<span id="channel-activity-2" class="channel-activity" hx-swap-oob="true">',
+    );
+    expect(html).toContain('every 10s');
+    busy = false;
+    expect(await (await app.request('/channels/activity')).text()).toContain('every 60s');
   });
 });

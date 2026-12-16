@@ -333,6 +333,48 @@ describe('PostsRepo stop and jobs dashboard', () => {
     expect(await posts.stop({ postId: active!.id })).toEqual({ ids: [], jobIds: [] });
   });
 
+  it('stops a re-analysis: cancels its new job although the earlier analysis is kept', async () => {
+    const id = await channel();
+    const [p] = (await posts.insertMany(id, [post('1', { media: [image('https://m.test/v')] })]))
+      .inserted;
+    await posts.enqueue(p!.id);
+    const first = (await posts.claimNext())!;
+    const [item] = (await posts.get(p!.id))!.media;
+    await posts.saveMediaResult(first, item!.id, { jobId: 'job-1' });
+    await posts.saveMediaResult(first, item!.id, { analysis: 'Findings' });
+    await posts.complete(p!.id, 'Summary', [], null, first.claimToken);
+    await posts.enqueue(p!.id);
+    const redo = (await posts.claimNext())!;
+    await sql`update posts set claimed_at = now() - interval '1 minute' where id = ${p!.id}`;
+    const { startedAt } = (await posts.activity(minutesAgo(60)))[0]!;
+    await posts.saveMediaResult(redo, item!.id, { jobId: 'job-2' });
+    expect((await posts.get(p!.id))!.media[0]).toMatchObject({
+      jobId: 'job-2',
+      jobPending: true,
+      analysis: 'Findings',
+    });
+    // The lease renewal moves claimed_at, not when the run started.
+    await posts.heartbeat(p!.id, redo.claimToken);
+    expect((await posts.activity(minutesAgo(60)))[0]!.startedAt).toEqual(startedAt);
+    expect(await posts.stop({ postId: p!.id })).toEqual({ ids: [p!.id], jobIds: ['job-2'] });
+  });
+
+  it('clears pending-job flags of earlier runs when a run is claimed', async () => {
+    const id = await channel();
+    const [p] = (await posts.insertMany(id, [post('1', { media: [image('https://m.test/v')] })]))
+      .inserted;
+    await posts.enqueue(p!.id);
+    const run = (await posts.claimNext())!;
+    const [item] = (await posts.get(p!.id))!.media;
+    await posts.saveMediaResult(run, item!.id, { jobId: 'job-1' });
+    await posts.stop({ postId: p!.id });
+    expect((await posts.get(p!.id))!.media[0]!.jobPending).toBe(true);
+    await posts.enqueue(p!.id);
+    await posts.claimNext();
+    expect((await posts.get(p!.id))!.media[0]).toMatchObject({ jobId: 'job-1', jobPending: false });
+    expect(await posts.stop({ postId: p!.id })).toEqual({ ids: [p!.id], jobIds: [] });
+  });
+
   it('lists running, queued and recently failed posts, and retries failed ones by scope', async () => {
     const id = await channel();
     const { inserted } = await posts.insertMany(
@@ -355,8 +397,13 @@ describe('PostsRepo stop and jobs dashboard', () => {
       [b!.id, 'queued'],
       [c!.id, 'failed'],
     ]);
-    expect(board[0]!.claimedAt).toBeInstanceOf(Date);
+    expect(board[0]!.startedAt).toBeInstanceOf(Date);
     expect(board[2]!.finishedAt).toBeInstanceOf(Date);
+    // Complete counts, also beyond what a limited listing shows.
+    expect(await posts.activity(since, 1)).toHaveLength(1);
+    expect(await posts.activityCounts(since)).toEqual([
+      { channelId: id, running: 1, queued: 1, failed: 1 },
+    ]);
 
     expect(await posts.retryFailed({ channelId: id }, since)).toBe(1);
     expect(await posts.get(c!.id)).toMatchObject({ status: 'queued', error: null, analysisRun: 1 });

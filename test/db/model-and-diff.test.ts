@@ -214,8 +214,17 @@ describe('model-based tests: stateful repo invariants against Postgres', () => {
       { avatarUrl: null, posts: 0 },
       { avatarUrl: photo, reposts: true, posts: 5, analyzed: 1, failed: 1, ...activity },
     ]);
-    expect(await repo.activity(account.id)).toEqual(activity);
-    expect(await repo.activity(guild.id)).toEqual({ running: 0, queued: 0, retrying: 0 });
+    expect(
+      Object.fromEntries((await repo.activityAll()).map(({ channelId, ...a }) => [channelId, a])),
+    ).toEqual({
+      [guild.id]: { running: 0, queued: 0, retrying: 0 },
+      [account.id]: activity,
+      ...Object.fromEntries(
+        (await repo.list())
+          .filter((c) => c.id !== guild.id && c.id !== account.id)
+          .map((c) => [c.id, { running: 0, queued: 0, retrying: 0 }]),
+      ),
+    });
     await expect(repo.setOption(guild.id, 'reposts', true)).rejects.toMatchObject({
       code: '23514',
     });

@@ -202,18 +202,21 @@ class SimPostsDb {
     if (!row) return null;
     return {
       id: row.id,
+      status: row.status,
       attempts: row.attempts,
       claimToken: row.claimToken,
       text: `v${row.version}`,
     } as Post;
   }
 
-  async heartbeat(id: number, claimToken: number): Promise<void> {
+  async heartbeat(id: number, claimToken: number): Promise<boolean> {
     this.touch();
     const row = this.rows.get(id);
     if (row && row.status === 'running' && row.claimToken === claimToken) {
       row.claimedAt = this.clock.now();
+      return true;
     }
+    return false;
   }
 
   async requeueStale(leaseMs: number, except: number[], maxAttempts: number): Promise<number> {

@@ -2,6 +2,8 @@ export interface CompletionRequest {
   model: string;
   system: string;
   prompt: string;
+  /** Aborts the request (the analysis was stopped). */
+  signal?: AbortSignal;
 }
 
 /** A text LLM called directly by this service (media goes to Media Ingest instead). */
