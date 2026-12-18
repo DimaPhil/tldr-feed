@@ -61,6 +61,8 @@ interface Plan {
   categories: Category[];
   /** Short channel context line for every prompt, e.g. its section. */
   context: string;
+  /** The source's videos become articles (`SourceProvider.videoArticles`). */
+  videoArticles: boolean;
 }
 
 interface MediaOutcome {
@@ -74,16 +76,17 @@ interface MediaOutcome {
 const ARTICLE_PROVIDERS: ReadonlySet<MediaProviderId> = new Set(['codex', 'claude-code']);
 
 /**
- * A YouTube video analyzed by an agent provider becomes an article with frames; every other
- * media item, and Gemini, gets a free-text understanding. (So does media whose findings go on to
- * a text prompt; YouTube has none.)
+ * A video of a source that writes articles (YouTube, saved web pages) analyzed by an agent
+ * provider becomes an article with frames; every other media item, and Gemini, gets a free-text
+ * understanding. (So does media whose findings go on to a text prompt; those sources have none.)
  */
 export function mediaJobKind(
-  media: Pick<PostMedia, 'contentType' | 'source'>,
+  media: Pick<PostMedia, 'contentType'>,
   prompt: Pick<Prompt, 'provider'>,
+  videoArticles: boolean,
 ): MediaJobKind {
-  return media.contentType === 'video' &&
-    media.source.kind === 'youtube' &&
+  return videoArticles &&
+    media.contentType === 'video' &&
     ARTICLE_PROVIDERS.has(prompt.provider as MediaProviderId)
     ? 'article'
     : 'understanding';
@@ -161,7 +164,13 @@ export class PostAnalyzer {
       resolveMediaProvider(channel.mediaProvider, globalProvider),
     );
     const context = section ? `Channel section: ${section.name}` : '';
-    return { channel, prompts, categories, context };
+    return {
+      channel,
+      prompts,
+      categories,
+      context,
+      videoArticles: provider.videoArticles === true,
+    };
   }
 
   private async analyzeMedia(
@@ -189,7 +198,7 @@ export class PostAnalyzer {
       signal?.throwIfAborted();
       const prompt = plan.prompts.get(media.contentType)!;
       // An article is the post's result as it is; findings for a text prompt stay free text.
-      const kind = categorize ? mediaJobKind(media, prompt) : 'understanding';
+      const kind = categorize ? mediaJobKind(media, prompt, plan.videoArticles) : 'understanding';
       const instruction = categorize
         ? (kind === 'article' ? articleCategoryInstruction : categoryInstruction)(plan.categories)
         : '';

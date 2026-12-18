@@ -38,6 +38,15 @@ export interface SourceProvider {
   readonly inputHint: string;
   /** Per-channel settings this source honours. */
   readonly toggles?: readonly ChannelToggle[];
+  /** Its videos become articles with frames when an agent provider (Codex, Claude Code) runs. */
+  readonly videoArticles?: boolean;
+
+  /**
+   * Sources whose posts are saved by hand, one link at a time, instead of synced (web pages):
+   * the post a link is stored as. Their channels are collections: nothing to sync, follow or
+   * page through. Throws a `UserError` for a link it cannot take.
+   */
+  postFromLink?(input: string): FetchedPost;
 
   resolve(input: string): Promise<ResolvedChannel>;
   /** `cursor = null` returns the latest posts. */

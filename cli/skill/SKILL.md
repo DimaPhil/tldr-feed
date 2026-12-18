@@ -1,11 +1,11 @@
 ---
 name: tldr-feed
-description: Read the owner's TLDR Feed, a private app that follows YouTube, Telegram, X and Discord channels and stores a machine-written analysis of each post, through the `tldr` CLI. Use to see what the followed channels published, search the analysed posts, read a video's article, its full transcript or a post's summary, or cite a video at a timestamp. Read-only; not for adding channels or starting analyses.
+description: Read the owner's TLDR Feed, a private app that follows YouTube, Telegram, X and Discord channels, keeps web pages saved to collections and stores a machine-written analysis of each post, through the `tldr` CLI. Use to see what the followed channels published, search the analysed posts, read a video's article, its full transcript or a post's summary, or cite a video at a timestamp. Read-only; not for adding channels or starting analyses.
 ---
 
 # TLDR Feed
 
-The feed holds posts of followed channels with their analysis: YouTube videos usually as an article (title, takeaways, timestamped sections, video frames), everything else as a plain summary. Use the `tldr` CLI; run `tldr --help` when unsure about a flag.
+The feed holds posts of followed channels, and web pages saved by hand to collections (channels with source `web`; `Unsorted` holds pages saved without one), with their analysis: YouTube videos and saved video pages usually as an article (title, takeaways, timestamped sections, video frames), everything else as a plain summary. Use the `tldr` CLI; run `tldr --help` when unsure about a flag.
 
 ## Commands
 

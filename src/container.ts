@@ -26,6 +26,7 @@ import { SettingsStore } from './settings/settings-store.js';
 import { DiscordProvider } from './sources/discord/discord-provider.js';
 import { SourceRegistry } from './sources/source-registry.js';
 import { TelegramProvider } from './sources/telegram/telegram-provider.js';
+import { WebProvider } from './sources/web/web-provider.js';
 import { XProvider } from './sources/x/x-provider.js';
 import { YouTubeProvider } from './sources/youtube/youtube-provider.js';
 import type { WebDeps } from './web/deps.js';
@@ -58,6 +59,7 @@ export function createContainer(sql: Sql, box: SecretBox, config: Config): Conta
     new YouTubeProvider(settings),
     new DiscordProvider(settings),
     new XProvider(),
+    new WebProvider(),
   ]);
   const llms = new LlmRegistry([
     new OpenAiCompatibleProvider(settings, {

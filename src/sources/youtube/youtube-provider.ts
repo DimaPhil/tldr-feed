@@ -32,6 +32,7 @@ export class YouTubeProvider implements SourceProvider {
   readonly label = 'YouTube';
   readonly contentTypes = ['video'] as const;
   readonly inputHint = '@handle or channel URL';
+  readonly videoArticles = true;
 
   constructor(
     private readonly settings: SettingsReader,

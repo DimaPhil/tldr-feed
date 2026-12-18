@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import type { ChannelsRepo } from '../db/channels-repo.js';
 import type { InsertResult, PostsRepo } from '../db/posts-repo.js';
 import type { Channel, FetchedPost } from '../domain/models.js';
@@ -25,6 +26,24 @@ export interface ChannelPreview {
   channel: ResolvedChannel;
   posts: FetchedPost[];
   existing: Channel | null;
+}
+
+/** The source whose channels are collections of saved links. */
+export const COLLECTION_SOURCE = 'web';
+/** External id of the collection that holds links saved without one. */
+const UNSORTED = 'unsorted';
+
+/** Where a saved link goes: an existing collection, a new one, or Unsorted. */
+export type LinkTarget =
+  | { collectionId: number }
+  | { newCollection: string; sectionId: number | null }
+  | 'unsorted';
+
+export interface SavedLink {
+  collection: Channel;
+  postId: number;
+  /** False when the collection already held this link. */
+  added: boolean;
 }
 
 interface Fetched {
@@ -98,6 +117,83 @@ export class ChannelService {
       this.avatars.refresh(channel, avatarUrl),
     ]);
     return channel;
+  }
+
+  /** Checks a link and lists the collections it can be saved to (Unsorted is not one). */
+  async previewLink(input: string): Promise<{ post: FetchedPost; collections: Channel[] }> {
+    const post = this.linkPost(input);
+    const channels = await this.channels.list();
+    const collections = channels.filter(
+      (channel) => channel.provider === COLLECTION_SOURCE && channel.externalId !== UNSORTED,
+    );
+    return { post, collections };
+  }
+
+  /** Stores a link as a post of the target collection, creating the collection when asked. */
+  async saveLink(input: string, target: LinkTarget): Promise<SavedLink> {
+    const post = this.linkPost(input);
+    const collection = await this.collection(target);
+    const { inserted } = await this.posts.insertMany(collection.id, [post]);
+    const postId = inserted[0]?.id ?? (await this.posts.idOf(collection.id, post.externalId));
+    if (postId === null) throw new Error(`Saved link missing from collection ${collection.id}`);
+    return { collection, postId, added: inserted.length > 0 };
+  }
+
+  async renameCollection(id: number, name: string): Promise<Channel> {
+    const collection = await this.existingCollection(id);
+    const title = collectionName(name);
+    const { handle, url } = collection;
+    return (await this.channels.setIdentity(id, { handle, title, url })) ?? collection;
+  }
+
+  private linkPost(input: string): FetchedPost {
+    const source = this.sources.get(COLLECTION_SOURCE);
+    if (!source.postFromLink) throw new Error(`${source.id} does not save links`);
+    return source.postFromLink(input);
+  }
+
+  private async collection(target: LinkTarget): Promise<Channel> {
+    if (target === 'unsorted') {
+      const found = await this.channels.findByExternalId(COLLECTION_SOURCE, UNSORTED);
+      return found ?? this.createCollection(UNSORTED, 'Unsorted', null);
+    }
+    if ('collectionId' in target) return this.existingCollection(target.collectionId);
+    return this.createCollection(
+      `collection-${randomUUID()}`,
+      collectionName(target.newCollection),
+      target.sectionId,
+    );
+  }
+
+  private async existingCollection(id: number): Promise<Channel> {
+    const channel = await this.channels.get(id);
+    if (channel?.provider !== COLLECTION_SOURCE) throw new UserError('Collection not found');
+    return channel;
+  }
+
+  private async createCollection(
+    externalId: string,
+    title: string,
+    sectionId: number | null,
+  ): Promise<Channel> {
+    try {
+      return await this.channels.create({
+        provider: COLLECTION_SOURCE,
+        externalId,
+        handle: '',
+        title,
+        url: '',
+        sectionId,
+        historyExhausted: true,
+      });
+    } catch (error) {
+      // Unsorted created concurrently by another save: use the one that won.
+      const winner = await this.channels
+        .findByExternalId(COLLECTION_SOURCE, externalId)
+        .catch(() => null);
+      if (winner) return winner;
+      throw error;
+    }
   }
 
   /** The source still knows the channel under another name (renamed account): follow it. */
@@ -184,6 +280,16 @@ export class ChannelService {
       throw error;
     }
   }
+}
+
+const MAX_COLLECTION_NAME = 100;
+
+function collectionName(name: string): string {
+  const trimmed = name.trim().replace(/\s+/gu, ' ');
+  if (!trimmed) throw new UserError('Name the collection');
+  if (trimmed.length > MAX_COLLECTION_NAME)
+    throw new UserError(`A collection name has at most ${MAX_COLLECTION_NAME} characters`);
+  return trimmed;
 }
 
 function previewKey(provider: string, input: string): string {

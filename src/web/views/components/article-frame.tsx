@@ -2,6 +2,7 @@ import { formatDuration, languageName, readingMinutes } from '../../../article/t
 import type { Channel, Post } from '../../../domain/models.js';
 import { isHttpUrl } from '../../../lib/links.js';
 import { mediaProviderLabel } from '../../../media-ingest/media-providers.js';
+import { youtubeWatchUrl } from '../../../sources/youtube/timestamps.js';
 import { articleUrl, transcriptUrl } from './article.js';
 import { Icon } from './icon.js';
 import { TimeAgo } from './time-ago.js';
@@ -69,8 +70,18 @@ export function ArticleFooter({ post }: { post: Post }) {
           target="_blank"
           rel="noopener"
         >
-          <Icon name="youtube" />
-          Watch the video
+          {/* A saved page may hold more than its video; only YouTube's link is the video. */}
+          {youtubeWatchUrl(post) ? (
+            <>
+              <Icon name="youtube" />
+              Watch the video
+            </>
+          ) : (
+            <>
+              <Icon name="external" />
+              Open the original
+            </>
+          )}
         </a>
         <a class="btn ghost" href={`${articleUrl(post)}.md`} data-tip="The article as Markdown">
           Markdown

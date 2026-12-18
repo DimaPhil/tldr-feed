@@ -10,6 +10,8 @@ export interface NewChannel {
   title: string;
   url: string;
   sectionId: number | null;
+  /** A collection has no history to page through. */
+  historyExhausted?: boolean;
 }
 
 export type ChannelWithStats = Channel & ChannelStats;

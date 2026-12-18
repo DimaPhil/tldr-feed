@@ -26,13 +26,26 @@ export function ChannelGroups({ sections, channels, sources }: Props) {
       </div>
     );
   const labels = new Map(sources.map((source) => [source.id, source.label]));
+  const collections = new Set(
+    sources.filter((source) => source.postFromLink).map((source) => source.id),
+  );
   const bySection = Map.groupBy(channels, (channel) => channel.sectionId);
   return (
     <div id="channel-groups" class="channel-groups">
       {sections.map((section) => (
-        <Group section={section} channels={bySection.get(section.id) ?? []} labels={labels} />
+        <Group
+          section={section}
+          channels={bySection.get(section.id) ?? []}
+          labels={labels}
+          collections={collections}
+        />
       ))}
-      <Group section={null} channels={bySection.get(null) ?? []} labels={labels} />
+      <Group
+        section={null}
+        channels={bySection.get(null) ?? []}
+        labels={labels}
+        collections={collections}
+      />
       <ChannelActivityPoller busy={anyBusy(channels)} />
     </div>
   );
@@ -42,8 +55,10 @@ function Group(props: {
   section: Section | null;
   channels: ChannelWithStats[];
   labels: Map<string, string>;
+  /** Sources whose channels are collections of saved links. */
+  collections: Set<string>;
 }) {
-  const { section, channels, labels } = props;
+  const { section, channels, labels, collections } = props;
   const name = section?.name ?? 'Channels';
   return (
     <section class="channel-group" data-section={section?.id ?? ''}>
@@ -73,7 +88,15 @@ function Group(props: {
       </header>
       <ul class="channel-list">
         {channels.map((channel) => (
-          <ChannelRow channel={channel} label={labels.get(channel.provider) ?? channel.provider} />
+          <ChannelRow
+            channel={channel}
+            label={
+              collections.has(channel.provider)
+                ? 'Collection of saved links'
+                : (labels.get(channel.provider) ?? channel.provider)
+            }
+            collection={collections.has(channel.provider)}
+          />
         ))}
       </ul>
     </section>
@@ -119,7 +142,8 @@ function SectionActions({ section }: { section: Section }) {
   );
 }
 
-function ChannelRow({ channel, label }: { channel: ChannelWithStats; label: string }) {
+function ChannelRow(props: { channel: ChannelWithStats; label: string; collection: boolean }) {
+  const { channel, label, collection } = props;
   return (
     <li class="channel-row" draggable="true" data-channel-id={channel.id}>
       <a class="channel-link" href={`/channels/${channel.id}`}>
@@ -137,8 +161,15 @@ function ChannelRow({ channel, label }: { channel: ChannelWithStats; label: stri
         {channel.analyzed}/{channel.posts}
         {channel.failed > 0 ? <span class="failed"> · {channel.failed} failed</span> : null}
       </span>
-      <CheckStatus channel={channel} />
-      <FollowToggle channel={channel} />
+      {/* A collection is saved to by hand: nothing to check or follow. */}
+      {collection ? (
+        <span class="no-follow"></span>
+      ) : (
+        <>
+          <CheckStatus channel={channel} />
+          <FollowToggle channel={channel} />
+        </>
+      )}
     </li>
   );
 }

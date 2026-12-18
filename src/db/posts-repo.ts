@@ -391,13 +391,18 @@ export class PostsRepo {
 
   /** Whether a post with this external id is stored for the channel. */
   async has(channelId: number, externalId: string): Promise<boolean> {
+    return (await this.idOf(channelId, externalId)) !== null;
+  }
+
+  /** The id of the channel's post with this external id; null when it has none. */
+  async idOf(channelId: number, externalId: string): Promise<number | null> {
     const row = await this.db
       .selectFrom('posts')
       .select('id')
       .where('channelId', '=', channelId)
       .where('externalId', '=', externalId)
       .executeTakeFirst();
-    return row !== undefined;
+    return row?.id ?? null;
   }
 
   async get(id: number): Promise<Post | null> {

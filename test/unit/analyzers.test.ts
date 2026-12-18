@@ -309,6 +309,7 @@ describe('PostAnalyzer', () => {
     const source = {
       id: channelOverrides.provider ?? channel.provider,
       contentTypes: ['text', 'video'],
+      videoArticles: ['youtube', 'web'].includes(channelOverrides.provider ?? channel.provider),
       ...(refreshMedia ? { refreshMedia } : {}),
     } as unknown as SourceProvider;
     const posts = { saveMediaResult: vi.fn(async () => {}), complete: vi.fn(async () => {}) };
@@ -510,7 +511,7 @@ describe('PostAnalyzer', () => {
     const url = 'https://www.youtube.com/watch?v=a-b_Cd01234';
     return {
       prompts: [prompt('video', 'all')],
-      own: { mediaProvider: provider },
+      own: { provider: 'youtube', mediaProvider: provider },
       post: {
         ...basePost,
         externalId: 'a-b_Cd01234',
@@ -520,14 +521,40 @@ describe('PostAnalyzer', () => {
     };
   };
 
-  it('asks for an article only for a YouTube video on an agent provider', () => {
+  it('asks for an article only for a video of an article source on an agent provider', () => {
     const video = youtube('codex').post.media[0]!;
-    expect(mediaJobKind(video, { provider: 'codex' })).toBe('article');
-    expect(mediaJobKind(video, { provider: 'claude-code' })).toBe('article');
-    expect(mediaJobKind(video, { provider: 'google-gemini' })).toBe('understanding');
-    expect(mediaJobKind(basePost.media[0]!, { provider: 'codex' })).toBe('understanding');
-    expect(mediaJobKind({ ...video, contentType: 'audio' }, { provider: 'codex' })).toBe(
+    expect(mediaJobKind(video, { provider: 'codex' }, true)).toBe('article');
+    expect(mediaJobKind(video, { provider: 'claude-code' }, true)).toBe('article');
+    expect(mediaJobKind(video, { provider: 'google-gemini' }, true)).toBe('understanding');
+    expect(mediaJobKind(basePost.media[0]!, { provider: 'codex' }, false)).toBe('understanding');
+    expect(mediaJobKind({ ...video, contentType: 'audio' }, { provider: 'codex' }, true)).toBe(
       'understanding',
+    );
+  });
+
+  it('writes a saved web page’s video up as an article', async () => {
+    const url = 'https://courses.example/day-1';
+    const post = {
+      ...basePost,
+      externalId: url,
+      url,
+      media: [{ ...basePost.media[0]!, url, source: { kind: 'http' as const, uri: url } }],
+    };
+    const { analyzer, media, posts } = setup([prompt('video', 'all')], {
+      provider: 'web',
+      mediaProvider: 'claude-code',
+    });
+    await analyzer.analyze(post);
+    expect(media.analyze).not.toHaveBeenCalled();
+    expect(media.analyzeArticle).toHaveBeenCalledWith(
+      expect.objectContaining({ source: { kind: 'http', uri: url }, provider: 'claude-code' }),
+    );
+    expect(posts.complete).toHaveBeenCalledWith(
+      post.id,
+      expect.any(String),
+      expect.any(Array),
+      expect.objectContaining({ article: expect.any(Object) }),
+      post.claimToken,
     );
   });
 

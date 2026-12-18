@@ -166,6 +166,9 @@ main {
   align-items: center;
   gap: 6px;
 }
+.toolbar .btn {
+  white-space: nowrap;
+}
 
 /* Buttons */
 .btn {
@@ -682,6 +685,11 @@ details.menu {
 }
 .stats .failed {
   color: var(--danger);
+}
+/* Where a synced channel's status dot and follow switch sit, so the stats stay aligned. */
+.no-follow {
+  flex: none;
+  width: 64px;
 }
 .job-link {
   display: inline-flex;
@@ -1249,6 +1257,43 @@ details.menu {
   white-space: nowrap;
 }
 
+/* Saving a link: "New collection…" reveals its name field and the section select, which only a
+   new collection takes; the section select then follows the collection choice. */
+.link-label {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.save-to select {
+  flex: 1;
+  min-width: 0;
+  height: 38px;
+}
+.save-to .new-collection {
+  display: none;
+  height: 38px;
+}
+#add-channel form:has(input[name='provider'][value='web']:checked) {
+  display: flex;
+  flex-direction: column;
+}
+#add-channel form:has(input[name='provider'][value='web']:checked) .add-section {
+  order: 1;
+}
+#add-channel form:has(option[value='new']:checked) .new-collection {
+  display: block;
+}
+#add-channel
+  form:has(input[name='provider'][value='web']:checked):not(:has(option[value='new']:checked))
+  .add-section {
+  display: none;
+}
+
 /* Prompt rows */
 .prompt-row {
   border: 1px solid var(--border);
@@ -1350,6 +1395,17 @@ details.menu {
 @media (max-width: 640px) {
   .handle,
   .stats {
+    display: none;
+  }
+  /* A channel's toolbar would squeeze its title away: the title gets its own line. */
+  .page-head {
+    flex-wrap: wrap;
+  }
+  .title-block {
+    flex-basis: 100%;
+  }
+  /* Five sources fit as icons; the chosen one keeps its name. */
+  .segmented label:not(:has(input:checked)) .segment-name {
     display: none;
   }
   .post-body.with-thumb,

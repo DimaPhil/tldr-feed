@@ -54,7 +54,12 @@ export function PostCard({ post }: { post: PostPreview }) {
         ) : null}
         <div>
           {post.text ? <div class="post-text clamp">{post.text}</div> : null}
-          <Links links={post.links.filter((link) => link !== post.url && isHttpUrl(link))} />
+          {/* A post that is only a link (a saved web page) shows that link. */}
+          <Links
+            links={post.links.filter(
+              (link) => (link !== post.url || !post.text) && isHttpUrl(link),
+            )}
+          />
         </div>
       </div>
       {post.summary || post.article ? <Result post={post} /> : null}
@@ -216,7 +221,7 @@ function Links({ links }: { links: string[] }) {
 
 const MAX_LINK_LABEL = 32;
 
-function linkLabel(url: string): string {
+export function linkLabel(url: string): string {
   let label = url;
   try {
     const parsed = new URL(url);

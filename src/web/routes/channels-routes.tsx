@@ -10,7 +10,12 @@ import { findToggle } from '../../sources/channel-options.js';
 import { isMediaProvider, resolveMediaProvider } from '../../media-ingest/media-providers.js';
 import { MediaProviderRow } from '../views/components/media-provider-row.js';
 import { ChannelOptionsMenu } from '../views/components/channel-options-menu.js';
-import { ChannelPreview, PreviewError } from '../views/components/channel-preview.js';
+import { ChannelPreview, LinkPreview, PreviewError } from '../views/components/channel-preview.js';
+import {
+  COLLECTION_SOURCE,
+  type LinkTarget,
+  type SavedLink,
+} from '../../channels/channel-service.js';
 import { CheckStatus } from '../views/components/check-status.js';
 import { FollowToggle } from '../views/components/follow-toggle.js';
 import { PostList } from '../views/components/post-list.js';
@@ -38,6 +43,8 @@ export function channelsRoutes(deps: WebDeps): Hono {
     const { provider = '', input = '' } = c.req.query();
     if (!input.trim()) return c.html('');
     try {
+      if (provider === COLLECTION_SOURCE)
+        return c.html(<LinkPreview {...await deps.channelService.previewLink(input)} />);
       return c.html(
         <ChannelPreview preview={await deps.channelService.preview(provider, input)} />,
       );
@@ -46,9 +53,32 @@ export function channelsRoutes(deps: WebDeps): Hono {
     }
   });
 
+  /**
+   * Saves a link and analyzes it right away; a link the collection already holds keeps its
+   * analysis. A refused link is a 422, shown as a toast, and leaves the form as it is.
+   */
+  const saveLink = async (input: string, target: LinkTarget): Promise<SavedLink> => {
+    const saved = await deps.channelService.saveLink(input, target);
+    if (saved.added) await deps.queue.enqueue(saved.postId);
+    return saved;
+  };
+
   app.post('/channels', async (c) => {
-    const { provider = '', input = '', sectionId = '' } = await formFields(c);
+    const fields = await formFields(c);
+    const { provider = '', input = '', sectionId = '', collection = '', name = '' } = fields;
     const section = sectionId ? found(await deps.sections.get(Number(sectionId) || 0)) : null;
+    if (provider === COLLECTION_SOURCE) {
+      const { collection: saved, postId } = await saveLink(
+        input,
+        collection === 'new'
+          ? { newCollection: name, sectionId: section?.id ?? null }
+          : collection
+            ? { collectionId: Number(collection) || 0 }
+            : 'unsorted',
+      );
+      c.header('HX-Redirect', `/channels/${saved.id}#post-${postId}`);
+      return c.body(null, 204);
+    }
     try {
       const channel = await deps.channelService.add(provider, input, section?.id ?? null);
       c.header('HX-Redirect', `/channels/${channel.id}`);
@@ -98,9 +128,33 @@ export function channelsRoutes(deps: WebDeps): Hono {
     return postList(c, channel, feedFilter(q, category), cursor);
   });
 
+  /** From the collection's own page: its first page again, with the new link on top. */
+  app.post('/channels/:id/links', async (c) => {
+    const { input = '' } = await formFields(c);
+    const saved = await saveLink(input, { collectionId: intParam(c, 'id') });
+    if (!saved.added) toast(c, 'Already in this collection');
+    return postList(c, saved.collection, {}, null);
+  });
+
+  app.post('/channels/:id/rename', async (c) => {
+    const { name = '' } = await formFields(c);
+    const collection = await deps.channelService.renameCollection(intParam(c, 'id'), name);
+    c.header('HX-Redirect', `/channels/${collection.id}`);
+    return c.body(null, 204);
+  });
+
+  /** A collection is saved to by hand: it has no source to follow or check. */
+  const synced = async (id: number): Promise<Channel> => {
+    const channel = found(await deps.channels.get(id));
+    if (deps.sources.get(channel.provider).postFromLink)
+      throw new UserError('A collection has no source to follow or check');
+    return channel;
+  };
+
   app.post('/channels/:id/follow', async (c) => {
     const { enabled } = await formFields(c);
-    const channel = found(await deps.channels.setAutoFollow(intParam(c, 'id'), enabled === 'true'));
+    const id = (await synced(intParam(c, 'id'))).id;
+    const channel = found(await deps.channels.setAutoFollow(id, enabled === 'true'));
     // Joining and restarting pushes runs in the background; failures only log.
     void deps.monitor
       .followChanged(channel)
@@ -137,7 +191,7 @@ export function channelsRoutes(deps: WebDeps): Hono {
   app.post('/channels/:id/sync', async (c) => {
     const id = intParam(c, 'id');
     const { q = '', category = '' } = await formFields(c);
-    const before = found(await deps.channels.get(id));
+    const before = await synced(id);
     try {
       const added = await deps.monitor.check(before);
       toast(c, added === 0 ? 'No new posts' : `${added} new post${added === 1 ? '' : 's'}`);

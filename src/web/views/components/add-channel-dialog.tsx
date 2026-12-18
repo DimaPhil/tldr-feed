@@ -8,7 +8,7 @@ export function AddChannelDialog(props: { sources: SourceProvider[]; sections: S
     <dialog id="add-channel" class="dialog">
       <form hx-post="/channels" hx-target="#preview" hx-disabled-elt="find button[type=submit]">
         <header>
-          <h2>Add channel</h2>
+          <h2>Add</h2>
           <button type="button" class="icon-btn" data-close aria-label="Close">
             <Icon name="x" />
           </button>
@@ -24,16 +24,17 @@ export function AddChannelDialog(props: { sources: SourceProvider[]; sections: S
         >
           <div class="segmented" role="radiogroup" aria-label="Source">
             {sources.map((source, index) => (
-              <label>
+              <label data-tip={source.label}>
                 <input
                   type="radio"
                   name="provider"
                   value={source.id}
+                  aria-label={source.label}
                   checked={index === 0}
                   data-hint={source.inputHint}
                 />
                 <Icon name={sourceIcon(source.id)} />
-                {source.label}
+                <span class="segment-name">{source.label}</span>
               </label>
             ))}
           </div>

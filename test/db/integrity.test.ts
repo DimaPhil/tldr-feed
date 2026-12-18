@@ -341,3 +341,40 @@ describe('sections', () => {
     );
   });
 });
+
+describe('collections', () => {
+  it('stores a saved link once per collection and never follows or pages a collection', async () => {
+    const collection = await channels.create({
+      provider: 'web',
+      externalId: 'unsorted',
+      handle: '',
+      title: 'Unsorted',
+      url: '',
+      sectionId: null,
+      historyExhausted: true,
+    });
+    const link = 'https://pages.test/talk';
+    const page = post(link, { text: '', url: link, links: [link], media: [item(link)] });
+    const { inserted } = await posts.insertMany(collection.id, [page]);
+    expect(await posts.idOf(collection.id, link)).toBe(inserted[0]!.id);
+    expect(await posts.insertMany(collection.id, [page])).toEqual({ inserted: [], changed: [] });
+    expect(await posts.idOf(collection.id, 'https://pages.test/other')).toBeNull();
+
+    await expect(channels.setAutoFollow(collection.id, true)).rejects.toThrow(
+      /channels_web_collection/,
+    );
+    await expect(channels.setHistoryCursor(collection.id, 'older')).rejects.toThrow(
+      /channels_web_collection|channels_history/,
+    );
+    await expect(
+      channels.create({
+        provider: 'web',
+        externalId: 'paged',
+        handle: '',
+        title: 'Paged',
+        url: '',
+        sectionId: null,
+      }),
+    ).rejects.toThrow(/channels_web_collection/);
+  });
+});

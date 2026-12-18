@@ -540,6 +540,115 @@ test('a YouTube video analyzed by Codex becomes an article with a frame', async 
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
 });
 
+test('a saved web page lands in Unsorted or a new collection and becomes an article', async ({
+  page,
+}) => {
+  const jobRequests = async () =>
+    (
+      (await (await page.request.get(`${FAKE}/control/requests`)).json()) as {
+        path: string;
+        body: { request?: { kind: string; source: { kind: string; uri: string } } } | null;
+      }[]
+    ).filter((r) => r.path === '/mi/v1/jobs');
+  const dialog = page.locator('#add-channel');
+  const openWebTab = async () => {
+    await page.goto('/');
+    await page.getByRole('button', { name: 'Add', exact: true }).click();
+    await dialog.getByText('Web', { exact: true }).click();
+  };
+
+  await openWebTab();
+  await dialog.getByLabel('Channel', { exact: true }).fill('ftp://pages.test/a');
+  await expect(dialog.locator('#preview .error')).toHaveText(
+    'Only http and https links can be saved',
+  );
+  await dialog.getByLabel('Channel', { exact: true }).fill('pages.test/talk-1#intro');
+  const preview = dialog.locator('.preview');
+  await expect(preview.locator('.link-label')).toHaveText('pages.test/talk-1');
+  // Only a new collection takes a name and a section.
+  await expect(dialog.getByLabel('Collection name')).toBeHidden();
+  await expect(dialog.getByLabel('Section')).toBeHidden();
+  await preview.getByRole('button', { name: 'Save and analyze' }).click();
+  await expect(page).toHaveURL(/\/channels\/\d+#post-\d+$/);
+  await expect(page.locator('h1')).toHaveText('Unsorted');
+  await expect(page.getByRole('button', { name: 'Check for new posts' })).toHaveCount(0);
+  const card = page.locator('article.post');
+  await expect(card).toHaveCount(1);
+  await expect(card.locator('.links')).toHaveText('pages.test/talk-1');
+  // Saved means analyzed: the page's video became an article, fetched by Media Ingest.
+  await expect(card.locator('.brief .dek')).toHaveText(
+    'A walkthrough of the widget, from init() to launch.',
+    { timeout: 15_000 },
+  );
+  expect((await jobRequests()).at(-1)!.body!.request).toMatchObject({
+    kind: 'article',
+    source: { kind: 'http', uri: 'https://pages.test/talk-1' },
+  });
+  await card.locator('.brief').getByRole('link', { name: 'Read article' }).click();
+  await expect(page.getByRole('link', { name: 'Open the original' })).toHaveAttribute(
+    'href',
+    'https://pages.test/talk-1',
+  );
+
+  await openWebTab();
+  await dialog.getByLabel('Channel', { exact: true }).fill('https://pages.test/talk-2');
+  await dialog.getByLabel('Collection', { exact: true }).selectOption('new');
+  await dialog.getByLabel('Collection name').fill('Speech course');
+  await dialog.getByLabel('Section').selectOption({ index: 1 });
+  await preview.getByRole('button', { name: 'Save and analyze' }).click();
+  await expect(page.locator('h1')).toHaveText('Speech course');
+  await expect(page.locator('article.post .brief .dek')).toBeVisible({ timeout: 15_000 });
+
+  // Saving a link the collection holds opens it without analyzing it again.
+  const jobs = (await jobRequests()).length;
+  await page.getByRole('button', { name: 'Add link' }).click();
+  await page.getByLabel('Link').fill('pages.test/talk-2');
+  await page.locator('#add-link').getByRole('button', { name: 'Save and analyze' }).click();
+  await expect(page.locator('#toast')).toHaveText('Already in this collection');
+  await expect(page.locator('#add-link')).not.toBeVisible();
+  await expect(page.locator('article.post')).toHaveCount(1);
+  expect((await jobRequests()).length).toBe(jobs);
+  // A new link shows up on top and is analyzed with the collection's own prompt.
+  await page.getByRole('button', { name: 'Prompts' }).click();
+  await savePrompt(page.locator('#prompts-dialog'), 'Audio', { prompt: 'Describe the audio' });
+  await page.keyboard.press('Escape');
+  await page.getByRole('button', { name: 'Add link' }).click();
+  await page.getByLabel('Link').fill('https://pages.test/episode.mp3');
+  await page.locator('#add-link').getByRole('button', { name: 'Save and analyze' }).click();
+  await expect(page.locator('article.post')).toHaveCount(2);
+  const episode = page.locator('article.post').first();
+  await expect(episode.locator('.links')).toHaveText('pages.test/episode.mp3');
+  await expect(episode.locator('.summary')).toHaveText('Video shows a widget demo.', {
+    timeout: 15_000,
+  });
+  expect((await jobRequests()).at(-1)!.body!.request).toMatchObject({
+    kind: 'understanding',
+    source: { kind: 'http', uri: 'https://pages.test/episode.mp3' },
+  });
+  expect((await mediaPrompts(page)).at(-1)).toMatch(/^Describe the audio\n/);
+
+  await page.getByRole('button', { name: 'Rename collection' }).click();
+  await page.getByLabel('Collection name').fill('Accent course');
+  await page.locator('#rename-collection').getByRole('button', { name: 'Save' }).click();
+  await expect(page.locator('h1')).toHaveText('Accent course');
+
+  // Collections are listed with the channels, without a follow switch or a check status.
+  await page.goto('/');
+  for (const name of ['Unsorted', 'Accent course']) {
+    const row = page.locator('.channel-row', { hasText: name });
+    await expect(row.locator('.stats')).toHaveText(name === 'Unsorted' ? '1/1' : '2/2');
+    await expect(row.locator('.switch, .dot')).toHaveCount(0);
+  }
+  await page.getByRole('button', { name: 'Add', exact: true }).click();
+  await dialog.getByText('Web', { exact: true }).click();
+  await dialog.getByLabel('Channel', { exact: true }).fill('pages.test/talk-3');
+  await expect(dialog.getByLabel('Collection', { exact: true }).locator('option')).toHaveText([
+    'Unsorted',
+    'Accent course',
+    'New collection…',
+  ]);
+});
+
 test.afterEach(async ({ request }) => {
   await request.post(`${FAKE}/control/media`, { data: { offline: false } });
 });
