@@ -628,7 +628,7 @@ describe('repository integration: Categories, Sections, Prompts, Settings, Migra
     onTestFinished(() => countedSql.end());
     const store = new SettingsStore(countedSql, box, { media_provider: 'codex' });
     await store.set('api_token', 'tok-123');
-    await store.set('openai_base_url', 'https://llm.test');
+    await store.set('telegram_proxy_url', 'https://tg.test');
 
     // Stored value in DB must be encrypted, never plaintext.
     const [raw] = await sql<
@@ -642,15 +642,15 @@ describe('repository integration: Categories, Sections, Prompts, Settings, Migra
     queryCount = 0;
     const values = await Promise.all([
       freshStore.get('api_token'),
-      freshStore.get('openai_base_url'),
+      freshStore.get('telegram_proxy_url'),
       freshStore.get('media_provider'),
       freshStore.isStored('api_token'),
       freshStore.isStored('media_provider'),
       freshStore.get('api_token'),
-      freshStore.get('openai_api_key'),
+      freshStore.get('discord_bot_token'),
     ]);
     expect(queryCount).toBe(1);
-    expect(values).toEqual(['tok-123', 'https://llm.test', 'codex', true, false, 'tok-123', null]);
+    expect(values).toEqual(['tok-123', 'https://tg.test', 'codex', true, false, 'tok-123', null]);
 
     await freshStore.clear('api_token');
     expect(await freshStore.get('api_token')).toBeNull();

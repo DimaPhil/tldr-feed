@@ -72,7 +72,7 @@ export function promptsRoutes(deps: WebDeps): Hono {
     return c.html(
       <>
         {models.map((model) => (
-          <option value={model}></option>
+          <option value={model.id}>{model.name === model.id ? '' : model.name}</option>
         ))}
       </>,
     );

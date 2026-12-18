@@ -44,17 +44,6 @@ export const SETTINGS = [
   },
   { key: 'youtube_api_key', label: 'Data API key', group: 'YouTube', kind: 'secret' },
   { key: 'discord_bot_token', label: 'Bot token', group: 'Discord', kind: 'secret' },
-  { key: 'openai_api_key', label: 'OpenAI', group: 'LLM keys', kind: 'secret' },
-  {
-    key: 'openai_base_url',
-    label: 'OpenAI base URL',
-    group: 'LLM keys',
-    kind: 'url',
-    hint: 'Any OpenAI-compatible endpoint, e.g. CLIProxyAPI',
-  },
-  { key: 'anthropic_api_key', label: 'Anthropic', group: 'LLM keys', kind: 'secret' },
-  { key: 'gemini_api_key', label: 'Gemini', group: 'LLM keys', kind: 'secret' },
-  { key: 'openrouter_api_key', label: 'OpenRouter', group: 'LLM keys', kind: 'secret' },
   {
     key: 'api_token',
     label: 'Bearer token',

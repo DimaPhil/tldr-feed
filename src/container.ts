@@ -14,10 +14,8 @@ import type { Sql } from './db/client.js';
 import { PostsRepo } from './db/posts-repo.js';
 import { PromptsRepo } from './db/prompts-repo.js';
 import { SectionsRepo } from './db/sections-repo.js';
-import { AnthropicProvider } from './llm/anthropic-provider.js';
-import { GeminiProvider } from './llm/gemini-provider.js';
 import { LlmRegistry } from './llm/llm-registry.js';
-import { OpenAiCompatibleProvider } from './llm/openai-compatible-provider.js';
+import { AgentProvider } from './llm/agent-provider.js';
 import { MediaIngestClient } from './media-ingest/media-ingest-client.js';
 import { DEFAULT_MEDIA_PROVIDER } from './media-ingest/media-providers.js';
 import { ChannelMonitor } from './monitor/channel-monitor.js';
@@ -42,7 +40,6 @@ export function createContainer(sql: Sql, box: SecretBox, config: Config): Conta
   const settings = new SettingsStore(sql, box, {
     media_ingest_url: config.MEDIA_INGEST_URL,
     telegram_proxy_url: config.TELEGRAM_PROXY_URL,
-    openai_base_url: 'https://api.openai.com/v1',
     media_provider: DEFAULT_MEDIA_PROVIDER,
   });
 
@@ -61,24 +58,11 @@ export function createContainer(sql: Sql, box: SecretBox, config: Config): Conta
     new XProvider(),
     new WebProvider(),
   ]);
-  const llms = new LlmRegistry([
-    new OpenAiCompatibleProvider(settings, {
-      id: 'openai',
-      label: 'OpenAI',
-      keySetting: 'openai_api_key',
-      baseUrl: { setting: 'openai_base_url' },
-    }),
-    new AnthropicProvider(settings),
-    new GeminiProvider(settings),
-    new OpenAiCompatibleProvider(settings, {
-      id: 'openrouter',
-      label: 'OpenRouter',
-      keySetting: 'openrouter_api_key',
-      baseUrl: 'https://openrouter.ai/api/v1',
-    }),
-  ]);
-
   const mediaIngest = new MediaIngestClient(settings);
+  const llms = new LlmRegistry([
+    new AgentProvider(settings, mediaIngest, 'claude-code', 'Claude Code'),
+    new AgentProvider(settings, mediaIngest, 'codex', 'Codex'),
+  ]);
   const analyzer = new PostAnalyzer({
     channels,
     posts,

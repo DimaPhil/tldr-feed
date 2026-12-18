@@ -1,5 +1,5 @@
-// Deterministic stand-ins for the Telegram proxy (/tg), Media Ingest (/mi) and an
-// OpenAI-compatible LLM (/llm). `/control` lets tests add posts and inspect requests.
+// Deterministic stand-ins for the Telegram proxy (/tg) and Media Ingest (/mi), including its
+// subscription agents. `/control` lets tests add posts and inspect requests.
 import { createHash } from 'node:crypto';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 
@@ -170,6 +170,8 @@ function telegram(url: URL, req: IncomingMessage, res: ServerResponse) {
 
 function mediaIngest(url: URL, req: IncomingMessage, body: unknown, res: ServerResponse) {
   if (req.headers.authorization !== 'Bearer media-token') return send(res, 401, {});
+  if (url.pathname.startsWith('/mi/v1/agents/') || url.pathname === '/mi/v1/completions')
+    return agent(url, body, res);
   if (req.method === 'POST' && url.pathname === '/mi/v1/jobs') {
     const { request, idempotencyKey } = body as {
       request: { kind: string; source: { kind: string } };
@@ -205,21 +207,19 @@ function mediaIngest(url: URL, req: IncomingMessage, body: unknown, res: ServerR
   });
 }
 
-function llm(url: URL, req: IncomingMessage, body: unknown, res: ServerResponse) {
-  if (req.headers.authorization !== 'Bearer llm-key') return send(res, 401, {});
-  if (url.pathname === '/llm/models') return send(res, 200, { data: [{ id: 'fake-model' }] });
-  const { messages: chat } = body as { messages: { content: string }[] };
-  const post = chat[1]!.content;
-  const title = /Post:\n(.*)/.exec(post)?.[1] ?? 'post';
-  const media = post.includes('Attached media analysis') ? ' with video' : '';
+/** Media Ingest's subscription-agent endpoints: the model list and one text answer. */
+function agent(url: URL, body: unknown, res: ServerResponse) {
+  if (url.pathname === '/mi/v1/agents/claude-code/models')
+    return send(res, 200, { models: [{ id: 'fake-model', name: 'Fake model' }] });
+  const { instructions, input } = body as { instructions: string; input: string };
+  const title = /Post:\n(.*)/.exec(input)?.[1] ?? 'post';
+  const media = input.includes('Attached media analysis') ? ' with video' : '';
   const citation =
-    post.includes('Video shows a widget demo. [02:03]') &&
-    chat[0]!.content.includes('never invent timestamps')
+    input.includes('Video shows a widget demo. [02:03]') &&
+    instructions.includes('never invent timestamps')
       ? ' [02:03]'
       : '';
-  send(res, 200, {
-    choices: [{ message: { content: `TLDR: ${title}${media}.${citation}\nCategories: Gadgets` } }],
-  });
+  send(res, 200, { text: `TLDR: ${title}${media}.${citation}\nCategories: Gadgets` });
 }
 
 let mediaOffline = false;
@@ -242,6 +242,5 @@ createServer(async (req, res) => {
   if (mediaOffline && url.pathname.startsWith('/mi/')) return send(res, 503, {});
   if (url.pathname.startsWith('/tg/')) return telegram(url, req, res);
   if (url.pathname.startsWith('/mi/')) return mediaIngest(url, req, body, res);
-  if (url.pathname.startsWith('/llm/')) return llm(url, req, body, res);
   send(res, 404, {});
 }).listen(PORT, '127.0.0.1');

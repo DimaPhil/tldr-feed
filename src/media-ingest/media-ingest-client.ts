@@ -1,4 +1,4 @@
-import { type Image, fetchImage, fetchJson, joinUrl } from '../lib/http.js';
+import { type Image, type RequestOptions, fetchImage, fetchJson, joinUrl } from '../lib/http.js';
 import type { MediaSource } from '../domain/models.js';
 import type { SettingsReader } from '../settings/settings-store.js';
 
@@ -35,7 +35,28 @@ export interface MediaJob {
   } | null;
 }
 
-/** Minimal client for the Media Ingest REST API (`/v1/jobs`). */
+/** Subscription agents that answer text prompts through Media Ingest. */
+export type AgentProvider = 'codex' | 'claude-code';
+
+export interface AgentModel {
+  id: string;
+  name: string;
+}
+
+export interface AgentCompletion {
+  provider: AgentProvider;
+  model: string;
+  /** Standing instructions, placed before the input. */
+  instructions: string;
+  input: string;
+}
+
+/** Listing models backs a form control: fail fast. */
+const AGENT_MODELS_TIMEOUT_MS = 60_000;
+/** Media Ingest answers within 90 s of lock wait plus 3 min of run (under fetch's 300 s). */
+const AGENT_COMPLETION_TIMEOUT_MS = 290_000;
+
+/** Minimal client for the Media Ingest REST API (`/v1/jobs`, `/v1/completions`). */
 export class MediaIngestClient {
   constructor(private readonly settings: SettingsReader) {}
 
@@ -67,10 +88,39 @@ export class MediaIngestClient {
     });
   }
 
-  private async call<T>(method: string, path: string, body?: unknown): Promise<T> {
+  /** The models a subscription agent offers its logged-in account. */
+  async agentModels(provider: AgentProvider): Promise<AgentModel[]> {
+    const { models } = await this.call<{ models: AgentModel[] }>(
+      'GET',
+      `/v1/agents/${encodeURIComponent(provider)}/models`,
+      undefined,
+      { timeoutMs: AGENT_MODELS_TIMEOUT_MS },
+    );
+    return models;
+  }
+
+  /**
+   * One text answer from a subscription agent. A busy agent answers with a retryable error, so
+   * the analysis is retried later.
+   */
+  async complete(request: AgentCompletion, cancel?: AbortSignal): Promise<string> {
+    const { text } = await this.call<{ text: string }>('POST', '/v1/completions', request, {
+      timeoutMs: AGENT_COMPLETION_TIMEOUT_MS,
+      ...(cancel ? { cancel } : {}),
+    });
+    return text;
+  }
+
+  private async call<T>(
+    method: string,
+    path: string,
+    body?: unknown,
+    options: Pick<RequestOptions, 'timeoutMs' | 'cancel'> = {},
+  ): Promise<T> {
     const base = await this.settings.require('media_ingest_url', 'Media Ingest URL');
     const token = await this.settings.require('media_ingest_token', 'Media Ingest token');
     return fetchJson(joinUrl(base, path), {
+      ...options,
       service: 'media-ingest',
       method,
       headers: { authorization: `Bearer ${token}`, 'content-type': 'application/json' },

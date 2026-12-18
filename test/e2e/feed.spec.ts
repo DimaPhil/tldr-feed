@@ -45,8 +45,6 @@ async function upstreamPaths(page: Page): Promise<string[]> {
 test('admin configures integrations, categories and global prompts', async ({ page }) => {
   await page.goto('/admin');
   await saveSetting(page, 'media_ingest_token', 'media-token');
-  await saveSetting(page, 'openai_api_key', 'llm-key');
-  await saveSetting(page, 'openai_base_url', `${FAKE}/llm`);
 
   const categories = page.locator('#categories');
   await categories.getByPlaceholder('New category').fill('Gadgets');
@@ -57,7 +55,7 @@ test('admin configures integrations, categories and global prompts', async ({ pa
   await page.reload();
   const prompts = page.locator('section.card').first();
   await savePrompt(prompts, 'Text', {
-    provider: 'openai',
+    provider: 'claude-code',
     model: 'fake-model',
     prompt: 'Summarize the post',
   });
@@ -728,7 +726,7 @@ test.afterEach(async ({ request }) => {
 });
 
 test('cross-site writes are rejected', async ({ page }) => {
-  const response = await page.request.post('/admin/settings/openai_base_url', {
+  const response = await page.request.post('/admin/settings/media_ingest_url', {
     form: { value: 'https://evil.example' },
   });
   expect(response.status()).toBe(403);
