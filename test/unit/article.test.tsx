@@ -455,12 +455,21 @@ describe('article views', () => {
     );
   });
 
-  it('renders the article page escaped, with sections, figure and video link', async () => {
+  it('renders the article page escaped, with clickable table of contents, sections, figure and video link', async () => {
     const response = await app.request('/posts/7/article');
     expect(response.status).toBe(200);
     const html = await response.text();
     expect(html).toContain('<h1>Shipping &lt;fast&gt;</h1>');
     expect(html).toContain('<a href="/channels/3">Fixture &lt;channel&gt;</a>');
+    expect(html).toContain('<nav class="article-toc" aria-label="Contents">');
+    expect(html).toContain(
+      '<a href="#section-1"><span class="toc-title">Why</span><span class="toc-time">0:00</span></a>',
+    );
+    expect(html).toContain(
+      '<a href="#section-2"><span class="toc-title">How</span><span class="toc-time">1:01</span></a>',
+    );
+    expect(html).toContain('<section id="section-1">');
+    expect(html).toContain('<section id="section-2">');
     expect(html).toMatch(/<h2>How <a class="timestamp" href="[^"]+&amp;t=61s"/);
     expect(html).toContain('<p>Use <code>pnpm check</code> often.</p>');
     expect(html).toMatch(/<figure><img src="\/frames\/[0-9a-f]{64}\.webp"[^>]+width="640"/);

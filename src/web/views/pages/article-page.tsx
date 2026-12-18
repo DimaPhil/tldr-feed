@@ -1,4 +1,4 @@
-import type { Article } from '../../../article/article.js';
+import { type Article, formatTimestamp } from '../../../article/article.js';
 import type { Channel, Post } from '../../../domain/models.js';
 import { youtubeWatchUrl } from '../../../sources/youtube/timestamps.js';
 import { AtLink, FrameImage, Inline, Takeaways, articleUrl } from '../components/article.js';
@@ -31,8 +31,22 @@ export function ArticlePage({ post, article, channel }: Props) {
           </p>
         ) : null}
         <Takeaways article={article} watchUrl={watchUrl} />
-        {article.sections.map((section) => (
-          <section>
+        {article.sections.length >= 2 ? (
+          <nav class="article-toc" aria-label="Contents">
+            <ol>
+              {article.sections.map((section, index) => (
+                <li>
+                  <a href={`#section-${index + 1}`}>
+                    <span class="toc-title">{section.heading}</span>
+                    <span class="toc-time">{formatTimestamp(section.atMs)}</span>
+                  </a>
+                </li>
+              ))}
+            </ol>
+          </nav>
+        ) : null}
+        {article.sections.map((section, index) => (
+          <section id={`section-${index + 1}`}>
             <h2>
               {section.heading} <AtLink watchUrl={watchUrl} atMs={section.atMs} />
             </h2>
