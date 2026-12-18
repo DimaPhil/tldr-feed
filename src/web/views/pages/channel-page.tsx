@@ -52,7 +52,7 @@ export function ChannelPage(props: Props) {
           )}
         </div>
         <div class="toolbar">
-          {sections.length > 0 ? <SectionPicker channel={channel} sections={sections} /> : null}
+          <SectionPicker channel={channel} sections={sections} />
           <ChannelOptionsMenu channel={channel} toggles={source.toggles} />
           {collection ? (
             <>

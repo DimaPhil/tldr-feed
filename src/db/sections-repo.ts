@@ -29,13 +29,19 @@ export class SectionsRepo {
   }
 
   /** Appends a section; positions are assigned one writer at a time (see `move`). */
-  async create(name: string): Promise<void> {
-    await this.db.transaction().execute(async (tx) => {
+  /** Adds a section at the end; returns its id. */
+  async create(name: string): Promise<number> {
+    return this.db.transaction().execute(async (tx) => {
       await sql`lock table sections in share row exclusive mode`.execute(tx);
       const position = tx
         .selectFrom('sections')
         .select(({ fn }) => sql<number>`coalesce(${fn.max('position')}, 0) + 1`.as('nextPosition'));
-      await tx.insertInto('sections').values({ name, position }).execute();
+      const row = await tx
+        .insertInto('sections')
+        .values({ name, position })
+        .returning('id')
+        .executeTakeFirstOrThrow();
+      return row.id;
     });
   }
 

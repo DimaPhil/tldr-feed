@@ -30,6 +30,28 @@ export function SectionPicker({ channel, sections }: { channel: Channel; section
             </button>
           );
         })}
+        <form
+          class="menu-new"
+          hx-post={`/channels/${channel.id}/section`}
+          hx-target="#section-picker"
+          hx-swap="outerHTML"
+        >
+          <input
+            name="newSection"
+            required
+            autocomplete="off"
+            placeholder="New section"
+            aria-label="New section name"
+          />
+          <button
+            type="submit"
+            class="icon-btn"
+            data-tip="Create and move here"
+            aria-label="Create section"
+          >
+            <Icon name="plus" size={14} />
+          </button>
+        </form>
       </div>
     </details>
   );

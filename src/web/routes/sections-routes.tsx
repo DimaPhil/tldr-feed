@@ -50,8 +50,11 @@ export function sectionsRoutes(deps: WebDeps): Hono {
   });
 
   app.post('/channels/:id/section', async (c) => {
-    const { sectionId = '' } = await formFields(c);
-    const section = sectionId ? found(await deps.sections.get(Number(sectionId) || 0)) : null;
+    const { sectionId = '', newSection = '' } = await formFields(c);
+    // The section menu can create the section it files the channel into.
+    const created = newSection.trim() ? await deps.sections.create(newSection.trim()) : null;
+    const id = created ?? (sectionId ? Number(sectionId) || 0 : null);
+    const section = id === null ? null : found(await deps.sections.get(id));
     const channel = found(await deps.channels.setSection(intParam(c, 'id'), section?.id ?? null));
     // Dragging re-renders the groups; the channel page re-renders its section menu.
     if (c.req.header('HX-Target') === 'channel-groups') return groups(c);

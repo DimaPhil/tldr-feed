@@ -634,6 +634,26 @@ details.menu {
 .menu-panel button:hover {
   background: var(--surface-2);
 }
+.menu-panel .menu-new {
+  display: flex;
+  gap: 4px;
+  margin-top: 4px;
+  padding-top: 4px;
+  border-top: 1px solid var(--border);
+}
+.menu-panel .menu-new input {
+  flex: 1;
+  min-width: 0;
+  height: 30px;
+  font-size: 13px;
+}
+.menu-panel .menu-new button {
+  flex: none;
+  width: 30px;
+  height: 30px;
+  padding: 0;
+  justify-content: center;
+}
 .menu-panel button[aria-checked='true'] {
   color: var(--accent);
   font-weight: 500;
@@ -1455,6 +1475,10 @@ details.menu {
 }
 
 @media (max-width: 640px) {
+  #section-picker .menu-panel {
+    right: auto;
+    left: 0;
+  }
   .handle,
   .stats {
     display: none;

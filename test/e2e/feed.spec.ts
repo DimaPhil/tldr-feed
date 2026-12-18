@@ -307,6 +307,16 @@ test('channels are grouped into Slack-style sections', async ({ page }) => {
   await page.getByRole('menuitemradio', { name: 'No section' }).click();
   await expect(page.locator('#toast')).toHaveText('Removed from section');
   await expect(page.locator('#section-picker summary')).toHaveText('No section');
+
+  // The menu also creates a section and files the channel into it.
+  await page.locator('#section-picker summary').click();
+  await page.getByLabel('New section name').fill('Reading');
+  await page.getByLabel('New section name').press('Enter');
+  await expect(page.locator('#toast')).toHaveText('Moved to Reading');
+  await expect(page.locator('#section-picker summary')).toHaveText('Reading');
+  await page.locator('#section-picker summary').click();
+  await page.getByRole('menuitemradio', { name: 'No section' }).click();
+  await expect(page.locator('#section-picker summary')).toHaveText('No section');
 });
 
 test('favicons are served', async ({ page }) => {

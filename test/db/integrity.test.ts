@@ -323,7 +323,7 @@ describe('sections', () => {
     const sections = new SectionsRepo(sql);
     for (const name of ['A', 'B', 'C', 'D', 'E']) await sections.create(name);
     const ids = (await sections.list()).map((s) => s.id);
-    const work: Promise<void>[] = [];
+    const work: Promise<unknown>[] = [];
     for (let i = 0; i < 24; i++) {
       const id = ids[i % ids.length]!;
       const before = i % 3 === 0 ? null : ids[(i * 7 + 2) % ids.length]!;
