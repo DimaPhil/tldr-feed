@@ -1,4 +1,6 @@
 import type { FeedPage } from '../../../channels/post-feed.js';
+import type { SiteCount } from '../../../domain/models.js';
+import { Icon } from './icon.js';
 import { PostCard } from './post-card.js';
 
 interface PostListProps {
@@ -9,7 +11,7 @@ interface PostListProps {
 }
 
 /** A page of posts followed by a "load more" (or retry) control that replaces itself. */
-export function PostList({ channelId, page, filter }: PostListProps) {
+function PostList({ channelId, page, filter }: PostListProps) {
   if (page.posts.length === 0 && page.next === null) return <p class="empty">No posts</p>;
   const next =
     page.next === null
@@ -33,6 +35,34 @@ export function PostList({ channelId, page, filter }: PostListProps) {
           {page.error ? 'Retry loading older posts' : 'Load more'}
         </button>
       ) : null}
+    </>
+  );
+}
+
+/**
+ * Unsorted's links under one heading per site, when they come from more than one; a group loads
+ * its links the first time it is opened.
+ */
+export function ChannelPosts(props: PostListProps & { sites: SiteCount[] | null }) {
+  const { sites, ...list } = props;
+  if (!sites || sites.length < 2) return <PostList {...list} />;
+  return (
+    <>
+      {sites.map(({ site, posts }) => (
+        <details
+          class="site-group"
+          hx-get={`/channels/${list.channelId}/posts?${new URLSearchParams({ site })}`}
+          hx-trigger="toggle once"
+          hx-target="find .site-posts"
+        >
+          <summary>
+            <Icon name="web" size={14} />
+            <span class="site-name">{site || 'Other'}</span>
+            <span class="muted">{posts}</span>
+          </summary>
+          <div class="site-posts posts"></div>
+        </details>
+      ))}
     </>
   );
 }

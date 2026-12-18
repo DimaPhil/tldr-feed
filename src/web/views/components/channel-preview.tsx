@@ -1,6 +1,7 @@
 import type { ChannelPreview as Preview } from '../../../channels/channel-service.js';
 import type { Channel, FetchedPost } from '../../../domain/models.js';
 import { Icon } from './icon.js';
+import { CollectionPicker, LinkTitleInput } from './link-forms.js';
 import { linkLabel } from './post-card.js';
 import { TimeAgo } from './time-ago.js';
 
@@ -63,27 +64,8 @@ export function LinkPreview(props: { post: FetchedPost; collections: Channel[] }
           Save and analyze
         </button>
       </div>
-      <div class="row save-to">
-        <select
-          name="collection"
-          aria-label="Collection"
-          data-tip="Unsorted holds links saved outside a collection"
-        >
-          <option value="">Unsorted</option>
-          {collections.map((collection) => (
-            <option value={String(collection.id)}>{collection.title}</option>
-          ))}
-          <option value="new">New collection…</option>
-        </select>
-        <input
-          class="new-collection"
-          name="name"
-          autocomplete="off"
-          maxlength={100}
-          placeholder="Collection name"
-          aria-label="Collection name"
-        />
-      </div>
+      <LinkTitleInput />
+      <CollectionPicker collections={collections} />
     </div>
   );
 }

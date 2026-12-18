@@ -16,6 +16,7 @@ import {
   type PostStatus,
   STOPPED_ERROR,
   mediaKey,
+  type SiteCount,
 } from '../domain/models.js';
 import { logEvent } from '../lib/log.js';
 import { database, type Sql } from './client.js';
@@ -42,7 +43,12 @@ export interface PostArticle {
 export interface PostFilter {
   query?: string;
   category?: string;
+  /** Host of the post's link without `www.` (see `SITE`). */
+  site?: string;
 }
+
+/** A post's site: the host of its link, without `www.`. */
+const SITE = sql<string>`coalesce(substring(posts.url from '^[a-zA-Z][a-zA-Z0-9+.-]*://(?:www\.)?([^/:?#]+)'), '')`;
 
 /** Filters across channels, as the read API takes them. */
 export interface PostListFilter extends PostFilter {
@@ -97,6 +103,7 @@ function selectPosts(db: ReturnType<typeof database>, preview: boolean) {
       'channelId',
       'externalId',
       'publishedAt',
+      'posts.title',
       'text',
       'url',
       'links',
@@ -114,6 +121,9 @@ function selectPosts(db: ReturnType<typeof database>, preview: boolean) {
       'analyzedAt',
     ])
     .select(({ selectFrom, ref: articleRef }) => [
+      sql<string>`(select provider from channels where channels.id = posts.channel_id)`.as(
+        'channelProvider',
+      ),
       jsonBuildObject({
         title: articleRef('article.title'),
         dek: articleRef('article.dek'),
@@ -405,6 +415,33 @@ export class PostsRepo {
     return row?.id ?? null;
   }
 
+  /** Sites of a channel's posts, most posts first. */
+  async sites(channelId: number): Promise<SiteCount[]> {
+    return this.db
+      .selectFrom('posts')
+      .select([SITE.as('site'), sql<number>`count(*)::int`.as('posts')])
+      .where('channelId', '=', channelId)
+      .groupBy(SITE)
+      .orderBy(sql`count(*)`, 'desc')
+      .orderBy(SITE)
+      .execute();
+  }
+
+  async setTitle(id: number, title: string | null): Promise<void> {
+    await this.db.updateTable('posts').set({ title }).where('id', '=', id).execute();
+  }
+
+  /** Moves a post to another channel; false when that channel already holds the same post. */
+  async moveTo(id: number, channelId: number): Promise<boolean> {
+    try {
+      await this.db.updateTable('posts').set({ channelId }).where('id', '=', id).execute();
+      return true;
+    } catch (error) {
+      if ((error as { code?: string }).code === '23505') return false;
+      throw error;
+    }
+  }
+
   async get(id: number): Promise<Post | null> {
     const [post] = await this.getMany([id]);
     return post ?? null;
@@ -439,6 +476,7 @@ export class PostsRepo {
       query = query.where(sql<boolean>`search @@ websearch_to_tsquery('simple', ${filter.query})`);
     if (filter.category)
       query = query.where(sql<boolean>`posts.categories @> array[${filter.category}]::text[]`);
+    if (filter.site !== undefined) query = query.where(sql<boolean>`${SITE} = ${filter.site}`);
     if (filter.status) query = query.where('status', '=', filter.status);
     if (filter.since) query = query.where('publishedAt', '>=', filter.since);
     return (await query.limit(limit).execute()).map((row) => toPost(row, storedPreview));

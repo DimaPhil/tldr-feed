@@ -18,8 +18,9 @@ const target = (url: string) =>
 const link = (text: string, url: string) => `[${label(text)}](${target(url)})`;
 
 /** What a post is called: its article's title, else the first line of its text. */
-export function postTitle(post: Pick<PostPreview, 'id' | 'text' | 'article'>): string {
-  const title = post.article?.title ?? oneLine(post.text.trim().split('\n')[0] ?? '');
+export function postTitle(post: Pick<PostPreview, 'id' | 'title' | 'text' | 'article'>): string {
+  // A name given by hand wins over the article's own.
+  const title = post.title ?? post.article?.title ?? oneLine(post.text.trim().split('\n')[0] ?? '');
   if (!title) return `Post ${post.id}`;
   return title.length > MAX_TITLE ? `${title.slice(0, MAX_TITLE - 1)}…` : title;
 }

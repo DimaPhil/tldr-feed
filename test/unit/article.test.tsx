@@ -207,6 +207,8 @@ const post: Post = {
   ...source!,
   id: 7,
   channelId: 3,
+  channelProvider: 'youtube',
+  title: null,
   status: 'done',
   summary: articleText(article),
   categories: ['AI'],
@@ -283,8 +285,12 @@ describe('article Markdown', () => {
     expect(postMarkdown({ ...post, article: null, summary: null }, { title: 'C' }, ORIGIN)).toBe(
       null,
     );
-    expect(postTitle({ id: 5, text: '', article: null })).toBe('Post 5');
-    expect(postTitle({ id: 5, text: 'x'.repeat(200), article: null })).toHaveLength(120);
+    expect(postTitle({ id: 5, title: null, text: '', article: null })).toBe('Post 5');
+    expect(postTitle({ id: 5, title: null, text: 'x'.repeat(200), article: null })).toHaveLength(
+      120,
+    );
+    // A saved link's name wins over the article's title.
+    expect(postTitle({ ...post, title: 'Day 1' })).toBe('Day 1');
   });
 });
 

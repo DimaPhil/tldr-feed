@@ -602,7 +602,7 @@ test('a saved web page lands in Unsorted or a new collection and becomes an arti
   // Saving a link the collection holds opens it without analyzing it again.
   const jobs = (await jobRequests()).length;
   await page.getByRole('button', { name: 'Add link' }).click();
-  await page.getByLabel('Link').fill('pages.test/talk-2');
+  await page.getByLabel('Link', { exact: true }).fill('pages.test/talk-2');
   await page.locator('#add-link').getByRole('button', { name: 'Save and analyze' }).click();
   await expect(page.locator('#toast')).toHaveText('Already in this collection');
   await expect(page.locator('#add-link')).not.toBeVisible();
@@ -613,7 +613,7 @@ test('a saved web page lands in Unsorted or a new collection and becomes an arti
   await savePrompt(page.locator('#prompts-dialog'), 'Audio', { prompt: 'Describe the audio' });
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Add link' }).click();
-  await page.getByLabel('Link').fill('https://pages.test/episode.mp3');
+  await page.getByLabel('Link', { exact: true }).fill('https://pages.test/episode.mp3');
   await page.locator('#add-link').getByRole('button', { name: 'Save and analyze' }).click();
   await expect(page.locator('article.post')).toHaveCount(2);
   const episode = page.locator('article.post').first();
@@ -647,6 +647,70 @@ test('a saved web page lands in Unsorted or a new collection and becomes an arti
     'Accent course',
     'New collection…',
   ]);
+});
+
+test('saved links are named, grouped by site in Unsorted, found by name and moved', async ({
+  page,
+}) => {
+  const dialog = page.locator('#add-channel');
+  await page.goto('/');
+  await page.getByRole('button', { name: 'Add', exact: true }).click();
+  await dialog.getByText('Web', { exact: true }).click();
+  await dialog.getByLabel('Channel', { exact: true }).fill('pages.test/talk-1');
+  await dialog.getByLabel('Name', { exact: true }).fill('Day one');
+  await dialog.locator('.preview').getByRole('button', { name: 'Save and analyze' }).click();
+  await expect(page.locator('h1')).toHaveText('Unsorted');
+  await expect(page.locator('article.post .post-title')).toHaveText('Day one');
+
+  // A second site: Unsorted now groups its links by site, each loaded when opened.
+  await page.getByRole('button', { name: 'Add link' }).click();
+  await page.getByLabel('Link', { exact: true }).fill('https://www.other.test/clip.mp4');
+  await page.locator('#add-link').getByRole('button', { name: 'Save and analyze' }).click();
+  const groups = page.locator('.site-group > summary');
+  await expect(groups).toHaveText(['other.test1', 'pages.test1']);
+  await expect(page.locator('article.post')).toHaveCount(0);
+  await page.locator('.site-group > summary', { hasText: 'pages.test' }).click();
+  const card = page.locator('article.post');
+  await expect(card.locator('.post-title')).toHaveText('Day one');
+
+  // The name is searchable.
+  await page.getByLabel('Search posts').fill('day');
+  await expect(page.locator('.site-group')).toHaveCount(0);
+  await expect(card).toHaveCount(1);
+  await page.getByLabel('Search posts').fill('');
+  await expect(groups).toHaveCount(2);
+
+  // Rename and move to a new collection: the card leaves Unsorted.
+  await page.locator('.site-group > summary', { hasText: 'pages.test' }).click();
+  await card.getByRole('button', { name: 'Edit link' }).click();
+  const edit = page.locator('dialog[open]');
+  await expect(edit.getByLabel('Name', { exact: true })).toHaveValue('Day one');
+  await edit.getByLabel('Name', { exact: true }).fill('Intensive, day 1');
+  await edit.getByLabel('Collection', { exact: true }).selectOption('new');
+  await edit.getByLabel('Collection name').fill('Speech course');
+  await edit.getByRole('button', { name: 'Save' }).click();
+  await expect(page.locator('#toast')).toHaveText('Moved to Speech course');
+  await expect(page.locator('dialog[data-modal]')).toHaveCount(0);
+  await expect(card).toHaveCount(0);
+
+  await page.goto('/');
+  await page.locator('.channel-row', { hasText: 'Speech course' }).click();
+  await expect(page.locator('h1')).toHaveText('Speech course');
+  await expect(card.locator('.post-title')).toHaveText('Intensive, day 1');
+  // Renaming in place keeps the card; an empty name falls back to the link.
+  await card.getByRole('button', { name: 'Edit link' }).click();
+  await expect(edit.getByLabel('Collection', { exact: true })).toHaveValue(/^\d+$/);
+  await edit.getByLabel('Name', { exact: true }).fill('');
+  await edit.getByRole('button', { name: 'Save' }).click();
+  await expect(card).toHaveCount(1);
+  await expect(card.locator('.post-title')).toHaveCount(0);
+  await expect(card.locator('.links')).toHaveText('pages.test/talk-1');
+
+  // Unsorted, down to one site, lists its link without groups.
+  await page.goto('/');
+  await page.locator('.channel-row', { hasText: 'Unsorted' }).click();
+  await expect(page.locator('.site-group')).toHaveCount(0);
+  await expect(card.locator('.links')).toHaveText('other.test/clip.mp4');
 });
 
 test.afterEach(async ({ request }) => {

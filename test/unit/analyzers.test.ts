@@ -268,6 +268,8 @@ describe('PostAnalyzer', () => {
   const basePost: Post = {
     id: 5,
     channelId: 1,
+    channelProvider: 'youtube',
+    title: null,
     externalId: 'e',
     publishedAt: new Date(),
     text: '',

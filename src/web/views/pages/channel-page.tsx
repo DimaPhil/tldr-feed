@@ -1,5 +1,5 @@
 import type { FeedPage } from '../../../channels/post-feed.js';
-import type { Category, Channel, Prompt, Section } from '../../../domain/models.js';
+import type { Category, Channel, Prompt, Section, SiteCount } from '../../../domain/models.js';
 import type { SourceProvider } from '../../../sources/source-provider.js';
 import { ChannelAvatar } from '../components/channel-avatar.js';
 import { CheckStatus } from '../components/check-status.js';
@@ -7,7 +7,8 @@ import { ChannelOptionsMenu } from '../components/channel-options-menu.js';
 import { MediaProviderRow } from '../components/media-provider-row.js';
 import { FollowToggle } from '../components/follow-toggle.js';
 import { Icon } from '../components/icon.js';
-import { PostList } from '../components/post-list.js';
+import { ChannelPosts } from '../components/post-list.js';
+import { LinkTitleInput } from '../components/link-forms.js';
 import { SectionPicker } from '../components/section-picker.js';
 import { type ProviderOption, PromptRow } from '../components/prompt-row.js';
 import { Layout } from '../layout.js';
@@ -23,6 +24,8 @@ interface Props {
   llmProviders: ProviderOption[];
   /** The global media provider this channel follows unless it chooses its own. */
   mediaProvider: string;
+  /** Unsorted's sites, which group its links; null elsewhere. */
+  sites: SiteCount[] | null;
 }
 
 export function ChannelPage(props: Props) {
@@ -127,7 +130,7 @@ export function ChannelPage(props: Props) {
         ) : null}
       </form>
       <div id="posts" class="posts">
-        <PostList channelId={channel.id} page={page} filter={{}} />
+        <ChannelPosts channelId={channel.id} page={page} filter={{}} sites={props.sites} />
       </div>
       <PromptsDialog {...props} />
       {collection ? (
@@ -164,6 +167,7 @@ function AddLinkDialog({ channel, hint }: { channel: Channel; hint: string }) {
             Save and analyze
           </button>
         </div>
+        <LinkTitleInput />
       </form>
     </dialog>
   );

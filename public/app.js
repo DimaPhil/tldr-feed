@@ -210,6 +210,13 @@ document.addEventListener('DOMContentLoaded', () => {
 document.addEventListener('htmx:load', (event) => {
   formatTimes(event.detail.elt);
   applyCollapsed(event.detail.elt.parentNode ?? event.detail.elt);
+  // A dialog fetched on demand (Edit link) opens once added and is dropped when closed.
+  const dialog = event.detail.elt;
+  if (dialog instanceof HTMLDialogElement && dialog.matches('[data-modal]')) {
+    dialog.addEventListener('close', () => dialog.remove());
+    dialog.showModal();
+    dialog.querySelector('input')?.focus();
+  }
 });
 document.addEventListener('toast', (event) => showToast(event.detail.value));
 document.addEventListener('toastError', (event) => showToast(event.detail.value, true));

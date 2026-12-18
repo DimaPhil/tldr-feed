@@ -70,6 +70,8 @@ const post1: Post = {
   ...yt!,
   id: 101,
   channelId: 1,
+  channelProvider: 'youtube',
+  title: null,
   status: 'done',
   summary: 'Everything about widgets.',
   categories: ['Tech'],

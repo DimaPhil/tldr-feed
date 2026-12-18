@@ -1,5 +1,6 @@
 import type { Child } from 'hono/jsx';
 import { MAX_ATTEMPTS, type PostPreview, STOPPED_ERROR } from '../../../domain/models.js';
+import { COLLECTION_SOURCE } from '../../../lib/collections.js';
 import { isHttpUrl } from '../../../lib/links.js';
 import {
   timestampPattern,
@@ -34,6 +35,19 @@ export function PostCard({ post }: { post: PostPreview }) {
         <MediaChips media={post.media} />
         <span class="spacer"></span>
         <StatusBadge post={post} />
+        {post.channelProvider === COLLECTION_SOURCE ? (
+          <button
+            type="button"
+            class="icon-btn"
+            data-tip="Rename or move"
+            aria-label="Edit link"
+            hx-get={`/posts/${post.id}/link`}
+            hx-target="body"
+            hx-swap="beforeend"
+          >
+            <Icon name="pencil" />
+          </button>
+        ) : null}
         <a
           class="icon-btn"
           href={href(post.url)}
@@ -53,6 +67,7 @@ export function PostCard({ post }: { post: PostPreview }) {
           </a>
         ) : null}
         <div>
+          {post.title ? <div class="post-title">{post.title}</div> : null}
           {post.text ? <div class="post-text clamp">{post.text}</div> : null}
           {/* A post that is only a link (a saved web page) shows that link. */}
           <Links

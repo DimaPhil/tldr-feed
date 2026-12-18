@@ -21,6 +21,8 @@ const post: Post = {
   ...source!,
   id: 1,
   channelId: 1,
+  channelProvider: 'youtube',
+  title: null,
   status: 'done',
   summary: '[02:03]',
   categories: [],

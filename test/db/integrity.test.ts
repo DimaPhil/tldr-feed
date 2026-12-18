@@ -342,6 +342,19 @@ describe('sections', () => {
   });
 });
 
+const webCollection = (externalId: string) =>
+  channels.create({
+    provider: 'web',
+    externalId,
+    handle: '',
+    title: externalId,
+    url: '',
+    sectionId: null,
+    historyExhausted: true,
+  });
+const linkPage = (link: string) =>
+  post(link, { text: '', url: link, links: [link], media: [item(link)] });
+
 describe('collections', () => {
   it('stores a saved link once per collection and never follows or pages a collection', async () => {
     const collection = await channels.create({
@@ -376,5 +389,42 @@ describe('collections', () => {
         sectionId: null,
       }),
     ).rejects.toThrow(/channels_web_collection/);
+  });
+
+  it('names, groups by site, finds by name and moves saved links', async () => {
+    const [unsorted, course] = await Promise.all([
+      webCollection('unsorted'),
+      webCollection('course'),
+    ]);
+    const links = [
+      'https://www.school.test/day-1',
+      'https://school.test/day-2',
+      'http://blog.test:8080/talk?x=1',
+    ];
+    const { inserted } = await posts.insertMany(unsorted.id, links.map(linkPage));
+    const [day1, , talk] = links.map(
+      (link) => inserted.find((row) => row.externalId === link)!.id,
+    ) as [number, number, number];
+
+    expect(await posts.sites(unsorted.id)).toEqual([
+      { site: 'school.test', posts: 2 },
+      { site: 'blog.test', posts: 1 },
+    ]);
+    const bySite = await posts.page(unsorted.id, 10, null, { site: 'school.test' });
+    expect(bySite.map((row) => row.url).toSorted()).toEqual(links.slice(0, 2).toSorted());
+    expect(bySite[0]).toMatchObject({ channelProvider: 'web', title: null });
+
+    await posts.setTitle(day1, 'Intensive day one');
+    expect(await posts.preview(day1)).toMatchObject({ title: 'Intensive day one' });
+    const found = await posts.page(unsorted.id, 10, null, { query: 'intensive' });
+    expect(found.map((row) => row.id)).toEqual([day1]);
+    await expect(posts.setTitle(day1, '')).rejects.toThrow(/posts_title/);
+
+    expect(await posts.moveTo(talk, course.id)).toBe(true);
+    expect(await posts.sites(course.id)).toEqual([{ site: 'blog.test', posts: 1 }]);
+    await posts.insertMany(unsorted.id, [linkPage(links[2]!)]);
+    // The copy left in Unsorted cannot join the one in the course.
+    const copy = (await posts.idOf(unsorted.id, links[2]!))!;
+    expect(await posts.moveTo(copy, course.id)).toBe(false);
   });
 });

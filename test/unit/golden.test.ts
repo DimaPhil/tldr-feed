@@ -58,6 +58,8 @@ const articlePost: Post = {
   ...yt!,
   id: 42,
   channelId: 1,
+  channelProvider: 'youtube',
+  title: null,
   status: 'done',
   summary: articleText(article),
   categories: ['Engineering', 'AI'],

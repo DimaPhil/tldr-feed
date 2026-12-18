@@ -41,6 +41,8 @@ const video: Post = {
   ...source!,
   id: 7,
   channelId: 3,
+  channelProvider: 'youtube',
+  title: null,
   status: 'done',
   summary: 'plain rendering',
   categories: ['AI'],

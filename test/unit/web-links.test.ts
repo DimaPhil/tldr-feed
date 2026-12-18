@@ -92,18 +92,34 @@ function setup(existing: Channel[] = []) {
       ...identity,
     })),
   };
-  const stored = new Map<string, number>();
+  const stored = new Map<number, { channelId: number; externalId: string; title: string | null }>();
+  const idOf = (channelId: number, externalId: string) =>
+    [...stored].find(
+      ([, row]) => row.channelId === channelId && row.externalId === externalId,
+    )?.[0] ?? null;
   const posts = {
+    stored,
     insertMany: vi.fn(async (channelId: number, batch: FetchedPost[]) => {
-      const key = `${channelId} ${batch[0]!.externalId}`;
-      if (stored.has(key)) return { inserted: [], changed: [] };
-      stored.set(key, stored.size + 1);
-      return { inserted: [{ id: stored.size }], changed: [] };
+      const { externalId } = batch[0]!;
+      if (idOf(channelId, externalId) !== null) return { inserted: [], changed: [] };
+      const id = stored.size + 1;
+      stored.set(id, { channelId, externalId, title: null });
+      return { inserted: [{ id }], changed: [] };
     }),
-    idOf: vi.fn(
-      async (channelId: number, externalId: string) =>
-        stored.get(`${channelId} ${externalId}`) ?? null,
-    ),
+    idOf: vi.fn(async (channelId: number, externalId: string) => idOf(channelId, externalId)),
+    preview: vi.fn(async (id: number) => {
+      const row = stored.get(id);
+      return row ? { id, ...row } : null;
+    }),
+    setTitle: vi.fn(async (id: number, title: string | null) => {
+      stored.get(id)!.title = title;
+    }),
+    moveTo: vi.fn(async (id: number, channelId: number) => {
+      const row = stored.get(id)!;
+      if (idOf(channelId, row.externalId) !== null) return false;
+      row.channelId = channelId;
+      return true;
+    }),
   };
   const service = new ChannelService(
     new SourceRegistry([new WebProvider(() => NOW)]),
@@ -188,5 +204,53 @@ describe('ChannelService links', () => {
       title: 'Course 2',
     });
     await expect(service.renameCollection(3, 'x')).rejects.toThrow('Collection not found');
+  });
+
+  it('names a link when saved, also one the collection already holds', async () => {
+    const { service, posts } = setup();
+    const { postId } = await service.saveLink(link, 'unsorted', '  Day 1 ');
+    expect(posts.stored.get(postId)?.title).toBe('Day 1');
+    await service.saveLink(link, 'unsorted', '');
+    expect(posts.stored.get(postId)?.title).toBe('Day 1');
+    await service.saveLink(link, 'unsorted', 'Intensive, day 1');
+    expect(posts.stored.get(postId)?.title).toBe('Intensive, day 1');
+    await expect(service.saveLink(link, 'unsorted', 'x'.repeat(201))).rejects.toThrow(
+      'at most 200',
+    );
+  });
+
+  it('renames and moves a saved link', async () => {
+    const { service, posts } = setup([collection(2, 'collection-a', 'Course')]);
+    const { postId, collection: unsorted } = await service.saveLink(link, 'unsorted');
+    await expect(service.editLink(postId, ' Day 1 ', 'unsorted')).resolves.toEqual({
+      collection: unsorted,
+      moved: false,
+    });
+    expect(posts.stored.get(postId)).toMatchObject({ channelId: unsorted.id, title: 'Day 1' });
+
+    const moved = await service.editLink(postId, 'Day 1', { collectionId: 2 });
+    expect(moved).toMatchObject({ collection: { id: 2 }, moved: true });
+    expect(posts.stored.get(postId)?.channelId).toBe(2);
+
+    const created = await service.editLink(postId, '', { newCollection: 'Speech', sectionId: 3 });
+    expect(created.collection).toMatchObject({ title: 'Speech', sectionId: 3 });
+    expect(posts.stored.get(postId)).toMatchObject({
+      channelId: created.collection.id,
+      title: null,
+    });
+  });
+
+  it('refuses to move a link onto its copy, or to edit a channel post', async () => {
+    const { service, posts } = setup([collection(2, 'collection-a', 'Course')]);
+    const { postId } = await service.saveLink(link, 'unsorted');
+    await service.saveLink(link, { collectionId: 2 });
+    await expect(service.editLink(postId, '', { collectionId: 2 })).rejects.toThrow(
+      'Course already has this link',
+    );
+    posts.stored.set(9, { channelId: 7, externalId: 'p', title: null });
+    await expect(service.editLink(9, '', 'unsorted')).rejects.toThrow(
+      'Only saved links can be edited',
+    );
+    await expect(service.editLink(10, '', 'unsorted')).rejects.toThrow('Link not found');
   });
 });

@@ -1285,8 +1285,70 @@ details.menu {
 #add-channel form:has(input[name='provider'][value='web']:checked) .add-section {
   order: 1;
 }
-#add-channel form:has(option[value='new']:checked) .new-collection {
+.save-to:has(option[value='new']:checked) .new-collection {
   display: block;
+}
+.link-title {
+  height: 38px;
+}
+#add-channel .link-title,
+#add-link .link-title {
+  margin-top: 10px;
+  width: 100%;
+}
+.preview .save-to {
+  margin-top: 10px;
+}
+.dialog .stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.dialog .stack .save-to {
+  flex-wrap: wrap;
+}
+.dialog .stack .save-to > * {
+  flex: 1 1 100%;
+}
+
+/* A saved link's name */
+.post-title {
+  margin-bottom: 6px;
+  font-size: 15px;
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+/* Unsorted's links grouped by site */
+.site-group {
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  background: var(--surface);
+}
+.site-group > summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 10px 14px;
+  cursor: pointer;
+  list-style: none;
+}
+.site-group > summary::-webkit-details-marker {
+  display: none;
+}
+.site-group .site-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  font-weight: 500;
+}
+.site-group[open] > summary {
+  border-bottom: 1px solid var(--border);
+}
+.site-group .site-posts {
+  padding: 10px;
 }
 #add-channel
   form:has(input[name='provider'][value='web']:checked):not(:has(option[value='new']:checked))

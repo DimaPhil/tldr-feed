@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { ChannelsRepo } from '../db/channels-repo.js';
 import type { InsertResult, PostsRepo } from '../db/posts-repo.js';
 import type { Channel, FetchedPost } from '../domain/models.js';
+import { COLLECTION_SOURCE, UNSORTED } from '../lib/collections.js';
 import { UserError, errorMessage } from '../lib/errors.js';
 import { logEvent } from '../lib/log.js';
 import type { PostPage, ResolvedChannel, SourceProvider } from '../sources/source-provider.js';
@@ -28,11 +29,6 @@ export interface ChannelPreview {
   existing: Channel | null;
 }
 
-/** The source whose channels are collections of saved links. */
-export const COLLECTION_SOURCE = 'web';
-/** External id of the collection that holds links saved without one. */
-const UNSORTED = 'unsorted';
-
 /** Where a saved link goes: an existing collection, a new one, or Unsorted. */
 export type LinkTarget =
   | { collectionId: number }
@@ -44,6 +40,12 @@ export interface SavedLink {
   postId: number;
   /** False when the collection already held this link. */
   added: boolean;
+}
+
+export interface EditedLink {
+  /** The collection the link is in now. */
+  collection: Channel;
+  moved: boolean;
 }
 
 interface Fetched {
@@ -122,21 +124,48 @@ export class ChannelService {
   /** Checks a link and lists the collections it can be saved to (Unsorted is not one). */
   async previewLink(input: string): Promise<{ post: FetchedPost; collections: Channel[] }> {
     const post = this.linkPost(input);
-    const channels = await this.channels.list();
-    const collections = channels.filter(
-      (channel) => channel.provider === COLLECTION_SOURCE && channel.externalId !== UNSORTED,
-    );
-    return { post, collections };
+    return { post, collections: await this.collections() };
   }
 
-  /** Stores a link as a post of the target collection, creating the collection when asked. */
-  async saveLink(input: string, target: LinkTarget): Promise<SavedLink> {
+  /** Named collections, which a link can be saved or moved to besides Unsorted. */
+  async collections(): Promise<Channel[]> {
+    const channels = await this.channels.list();
+    return channels.filter(
+      (channel) => channel.provider === COLLECTION_SOURCE && channel.externalId !== UNSORTED,
+    );
+  }
+
+  /**
+   * Stores a link as a post of the target collection, creating the collection when asked. A
+   * name, when given, also renames the link if the collection already held it.
+   */
+  async saveLink(input: string, target: LinkTarget, name = ''): Promise<SavedLink> {
     const post = this.linkPost(input);
+    const title = linkTitle(name);
     const collection = await this.collection(target);
     const { inserted } = await this.posts.insertMany(collection.id, [post]);
     const postId = inserted[0]?.id ?? (await this.posts.idOf(collection.id, post.externalId));
     if (postId === null) throw new Error(`Saved link missing from collection ${collection.id}`);
+    if (title !== null) await this.posts.setTitle(postId, title);
     return { collection, postId, added: inserted.length > 0 };
+  }
+
+  /**
+   * Names a saved link (an empty name clears it) and moves it to the target collection.
+   * Returns the collection it is in now.
+   */
+  async editLink(postId: number, name: string, target: LinkTarget): Promise<EditedLink> {
+    const post = await this.posts.preview(postId);
+    if (!post) throw new UserError('Link not found');
+    const from = await this.channels.get(post.channelId);
+    if (from?.provider !== COLLECTION_SOURCE) throw new UserError('Only saved links can be edited');
+    const title = linkTitle(name);
+    const collection = await this.collection(target);
+    const moved = collection.id !== from.id;
+    if (moved && !(await this.posts.moveTo(postId, collection.id)))
+      throw new UserError(`${collection.title} already has this link`);
+    if (title !== post.title) await this.posts.setTitle(postId, title);
+    return { collection, moved };
   }
 
   async renameCollection(id: number, name: string): Promise<Channel> {
@@ -290,6 +319,16 @@ function collectionName(name: string): string {
   if (trimmed.length > MAX_COLLECTION_NAME)
     throw new UserError(`A collection name has at most ${MAX_COLLECTION_NAME} characters`);
   return trimmed;
+}
+
+const MAX_LINK_TITLE = 200;
+
+/** A link's name, whitespace collapsed; null when blank. */
+function linkTitle(name: string): string | null {
+  const trimmed = name.trim().replace(/\s+/gu, ' ');
+  if (trimmed.length > MAX_LINK_TITLE)
+    throw new UserError(`A link name has at most ${MAX_LINK_TITLE} characters`);
+  return trimmed || null;
 }
 
 function previewKey(provider: string, input: string): string {

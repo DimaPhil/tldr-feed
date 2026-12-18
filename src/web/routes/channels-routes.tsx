@@ -1,6 +1,7 @@
 import { ChannelActivityRefresh } from '../views/components/channel-activity.js';
 import { type Context, Hono } from 'hono';
 import type { Channel } from '../../domain/models.js';
+import { COLLECTION_SOURCE, isUnsorted } from '../../lib/collections.js';
 import { UserError, errorMessage } from '../../lib/errors.js';
 import { errorFields, logEvent } from '../../lib/log.js';
 import type { WebDeps } from '../deps.js';
@@ -11,14 +12,12 @@ import { isMediaProvider, resolveMediaProvider } from '../../media-ingest/media-
 import { MediaProviderRow } from '../views/components/media-provider-row.js';
 import { ChannelOptionsMenu } from '../views/components/channel-options-menu.js';
 import { ChannelPreview, LinkPreview, PreviewError } from '../views/components/channel-preview.js';
-import {
-  COLLECTION_SOURCE,
-  type LinkTarget,
-  type SavedLink,
-} from '../../channels/channel-service.js';
+import type { LinkTarget, SavedLink } from '../../channels/channel-service.js';
 import { CheckStatus } from '../views/components/check-status.js';
 import { FollowToggle } from '../views/components/follow-toggle.js';
-import { PostList } from '../views/components/post-list.js';
+import { ChannelPosts } from '../views/components/post-list.js';
+import { EditLinkDialog } from '../views/components/link-forms.js';
+import { PostCard } from '../views/components/post-card.js';
 import { ChannelPage } from '../views/pages/channel-page.js';
 import { ChannelsPage } from '../views/pages/channels-page.js';
 
@@ -57,28 +56,31 @@ export function channelsRoutes(deps: WebDeps): Hono {
    * Saves a link and analyzes it right away; a link the collection already holds keeps its
    * analysis. A refused link is a 422, shown as a toast, and leaves the form as it is.
    */
-  const saveLink = async (input: string, target: LinkTarget): Promise<SavedLink> => {
-    const saved = await deps.channelService.saveLink(input, target);
+  const saveLink = async (input: string, target: LinkTarget, title: string): Promise<SavedLink> => {
+    const saved = await deps.channelService.saveLink(input, target, title);
     if (saved.added) await deps.queue.enqueue(saved.postId);
     return saved;
   };
 
+  /** The collection fields of a link form: `collection` ('' Unsorted, an id, or 'new'). */
+  const linkTarget = async (fields: Record<string, string>): Promise<LinkTarget> => {
+    const { collection = '', name = '', sectionId = '' } = fields;
+    if (collection === 'new') {
+      const section = sectionId ? found(await deps.sections.get(Number(sectionId) || 0)) : null;
+      return { newCollection: name, sectionId: section?.id ?? null };
+    }
+    return collection ? { collectionId: Number(collection) || 0 } : 'unsorted';
+  };
+
   app.post('/channels', async (c) => {
     const fields = await formFields(c);
-    const { provider = '', input = '', sectionId = '', collection = '', name = '' } = fields;
-    const section = sectionId ? found(await deps.sections.get(Number(sectionId) || 0)) : null;
+    const { provider = '', input = '', sectionId = '', title = '' } = fields;
     if (provider === COLLECTION_SOURCE) {
-      const { collection: saved, postId } = await saveLink(
-        input,
-        collection === 'new'
-          ? { newCollection: name, sectionId: section?.id ?? null }
-          : collection
-            ? { collectionId: Number(collection) || 0 }
-            : 'unsorted',
-      );
+      const { collection: saved, postId } = await saveLink(input, await linkTarget(fields), title);
       c.header('HX-Redirect', `/channels/${saved.id}#post-${postId}`);
       return c.body(null, 204);
     }
+    const section = sectionId ? found(await deps.sections.get(Number(sectionId) || 0)) : null;
     try {
       const channel = await deps.channelService.add(provider, input, section?.id ?? null);
       c.header('HX-Redirect', `/channels/${channel.id}`);
@@ -96,7 +98,7 @@ export function channelsRoutes(deps: WebDeps): Hono {
 
   app.get('/channels/:id', async (c) => {
     const channel = found(await deps.channels.get(intParam(c, 'id')));
-    const [page, categories, sections, prompts, globalPrompts, llmProviders, mediaProvider] =
+    const [page, categories, sections, prompts, globalPrompts, llmProviders, mediaProvider, sites] =
       await Promise.all([
         deps.feed.page(channel, null),
         deps.categories.list(),
@@ -105,6 +107,7 @@ export function channelsRoutes(deps: WebDeps): Hono {
         deps.prompts.list(null),
         llmOptions(deps.llms),
         globalMediaProvider(),
+        isUnsorted(channel) ? deps.posts.sites(channel.id) : null,
       ]);
     return renderPage(
       c,
@@ -118,22 +121,55 @@ export function channelsRoutes(deps: WebDeps): Hono {
         globalPrompts={globalPrompts}
         llmProviders={llmProviders}
         mediaProvider={mediaProvider}
+        sites={sites}
       />,
     );
   });
 
   app.get('/channels/:id/posts', async (c) => {
     const channel = found(await deps.channels.get(intParam(c, 'id')));
-    const { q = '', category = '', cursor = null } = c.req.query();
-    return postList(c, channel, feedFilter(q, category), cursor);
+    const { q = '', category = '', site = '', cursor = null } = c.req.query();
+    return postList(c, channel, feedFilter(q, category, site), cursor);
   });
 
   /** From the collection's own page: its first page again, with the new link on top. */
   app.post('/channels/:id/links', async (c) => {
-    const { input = '' } = await formFields(c);
-    const saved = await saveLink(input, { collectionId: intParam(c, 'id') });
+    const { input = '', title = '' } = await formFields(c);
+    const saved = await saveLink(input, { collectionId: intParam(c, 'id') }, title);
     if (!saved.added) toast(c, 'Already in this collection');
     return postList(c, saved.collection, {}, null);
+  });
+
+  app.get('/posts/:id/link', async (c) => {
+    const post = found(await deps.posts.preview(intParam(c, 'id')));
+    const [collections, sections] = await Promise.all([
+      deps.channelService.collections(),
+      deps.sections.list(),
+    ]);
+    return c.html(<EditLinkDialog post={post} collections={collections} sections={sections} />);
+  });
+
+  /**
+   * Renames and moves a saved link. Its card is updated in place, or removed when the link
+   * left the collection whose page it is shown on.
+   */
+  app.post('/posts/:id/link', async (c) => {
+    const id = intParam(c, 'id');
+    const fields = await formFields(c);
+    const { collection, moved } = await deps.channelService.editLink(
+      id,
+      fields.title ?? '',
+      await linkTarget(fields),
+    );
+    c.header('HX-Retarget', `#post-${id}`);
+    const page = new URL(c.req.header('HX-Current-URL') ?? '/', 'http://local').pathname;
+    if (moved) toast(c, `Moved to ${collection.title}`);
+    if (moved && page.startsWith('/channels/') && page !== `/channels/${collection.id}`) {
+      c.header('HX-Reswap', 'delete');
+      return c.body(null, 200);
+    }
+    c.header('HX-Reswap', 'outerHTML');
+    return c.html(<PostCard post={found(await deps.posts.preview(id))} />);
   });
 
   app.post('/channels/:id/rename', async (c) => {
@@ -212,10 +248,14 @@ export function channelsRoutes(deps: WebDeps): Hono {
     const page = await deps.feed.page(channel, cursor, {
       query: filter.q,
       category: filter.category,
+      site: filter.site,
     });
+    // Unsorted unfiltered from the top: grouped by site again.
+    const grouped = isUnsorted(channel) && cursor === null && Object.keys(filter).length === 0;
+    const sites = grouped ? await deps.posts.sites(channel.id) : null;
     return c.html(
       <>
-        <PostList channelId={channel.id} page={page} filter={filter} />
+        <ChannelPosts channelId={channel.id} page={page} filter={filter} sites={sites} />
         {withStatus ? <CheckStatus channel={channel} id="check-status" oob /> : null}
       </>,
     );
@@ -231,6 +271,8 @@ export function channelsRoutes(deps: WebDeps): Hono {
 }
 
 /** Non-empty filter params, as the feed and "load more" links take them. */
-function feedFilter(q: string, category: string): Record<string, string> {
-  return Object.fromEntries(Object.entries({ q, category }).filter(([, value]) => value.trim()));
+function feedFilter(q: string, category: string, site = ''): Record<string, string> {
+  return Object.fromEntries(
+    Object.entries({ q, category, site }).filter(([, value]) => value.trim()),
+  );
 }

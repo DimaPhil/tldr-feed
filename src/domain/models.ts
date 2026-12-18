@@ -26,6 +26,12 @@ export interface Channel {
   createdAt: Date;
 }
 
+/** Posts of one site in a channel: saved links grouped by where they come from. */
+export interface SiteCount {
+  site: string;
+  posts: number;
+}
+
 export interface Section {
   id: number;
   name: string;
@@ -108,8 +114,12 @@ export function isPostStatus(value: string): value is PostStatus {
 export interface Post {
   id: number;
   channelId: number;
+  /** The channel's source (`Channel.provider`): a card offers what that source allows. */
+  channelProvider: string;
   externalId: string;
   publishedAt: Date;
+  /** A name given by hand (saved links); null otherwise. */
+  title: string | null;
   text: string;
   url: string;
   links: string[];

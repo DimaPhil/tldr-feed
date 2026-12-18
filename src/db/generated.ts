@@ -126,6 +126,7 @@ export interface Posts {
   status: Generated<PostStatus>;
   summary: string | null;
   text: Generated<string>;
+  title: string | null;
   url: string;
 }
 
