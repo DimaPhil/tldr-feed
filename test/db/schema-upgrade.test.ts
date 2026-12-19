@@ -323,7 +323,7 @@ it('upgrades a populated 018 database to 019: refuses ambiguous data, normalizes
 });
 
 it('moves text prompts to subscription agents and deletes the LLM API keys in 024', async () => {
-  await upgradeFixture('024', async (sql) => {
+  await upgradeFixture('024', async (sql, dir) => {
     await sql`insert into channels(provider,external_id,handle,title,url)
       values ('x','1','h','T','u'), ('x','2','h','T','u'), ('x','3','h','T','u')`;
     await sql`insert into prompts(channel_id,content_type,prompt,provider,model)
@@ -332,7 +332,8 @@ it('moves text prompts to subscription agents and deletes the LLM API keys in 02
              (null,'video','Look','all',null)`;
     await sql`insert into settings(key,value)
       values ('anthropic_api_key','v1.x'), ('openai_base_url','https://api.test'), ('api_token','v1.y')`;
-    expect(await migrate(sql)).toEqual(['024_subscription_agents.sql']);
+    await addMigrations(dir, '024', '025');
+    expect(await migrate(sql, dir)).toEqual(['024_subscription_agents.sql']);
     expect(
       await sql`select channel_id, provider, model from prompts order by channel_id nulls first, content_type`,
     ).toEqual([

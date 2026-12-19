@@ -1,18 +1,19 @@
 import { createHash } from 'node:crypto';
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type ArticleResult, parseArticleResult, parseFrameId } from '../../src/article/article.js';
-import { MediaAnalyzer } from '../../src/analysis/media-analyzer.js';
+import { type MediaAnalysisRequest, MediaAnalyzer } from '../../src/analysis/media-analyzer.js';
 import {
   PostAnalyzer,
   type PostAnalyzerDeps,
   mediaJobKey,
   mediaJobKind,
+  mediaSpeech,
   transcriptOf,
 } from '../../src/analysis/post-analyzer.js';
 import type { Channel, FetchedMedia, Post, PostMedia, Prompt } from '../../src/domain/models.js';
 import { TransientError, isTransient } from '../../src/lib/errors.js';
 import { HttpError } from '../../src/lib/http.js';
-import type { MediaIngestClient, MediaJob } from '../../src/media-ingest/media-ingest-client.js';
+import { MediaIngestClient, type MediaJob } from '../../src/media-ingest/media-ingest-client.js';
 import { SourceRegistry } from '../../src/sources/source-registry.js';
 import type { SourceProvider } from '../../src/sources/source-provider.js';
 
@@ -263,6 +264,43 @@ const prompt = (contentType: Prompt['contentType'], provider: string): Prompt =>
   model: contentType === 'text' ? 'm' : null,
 });
 
+/** The body a job submission sends to Media Ingest. */
+const submittedBody = async (extra: { speech?: 'codex' }) => {
+  const fetch = vi.fn(async (_url: string, _init: RequestInit) =>
+    Response.json(job('completed', 'done')),
+  );
+  vi.stubGlobal('fetch', fetch);
+  const settings = {
+    get: async () => null,
+    require: async (key: string) => (key === 'media_ingest_url' ? 'https://mi.test' : 'token'),
+  };
+  const analyzer = new MediaAnalyzer(new MediaIngestClient(settings), {
+    pollMs: 1,
+    timeoutMs: 1000,
+  });
+  await analyzer.analyzeArticle({ ...request, ...extra }).catch(() => {});
+  const [url, init] = fetch.mock.calls[0]!;
+  expect(String(url)).toBe('https://mi.test/v1/jobs');
+  return String(init.body);
+};
+
+describe('Media Ingest job request', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('sends speech only when the channel asks for Codex audio', async () => {
+    const base = {
+      kind: 'article',
+      source: { kind: 'telegram', uri: 'tg://chat/1/2' },
+      provider: 'codex',
+      prompt: 'p',
+    };
+    expect(await submittedBody({})).toBe(JSON.stringify({ request: base, idempotencyKey: 'k' }));
+    expect(await submittedBody({ speech: 'codex' })).toBe(
+      JSON.stringify({ request: { ...base, speech: 'codex' }, idempotencyKey: 'k' }),
+    );
+  });
+});
+
 describe('PostAnalyzer', () => {
   const channel = { id: 1, provider: 'fake', externalId: 'c', handle: 'c', url: 'u' } as Channel;
   const basePost: Post = {
@@ -310,7 +348,7 @@ describe('PostAnalyzer', () => {
   ) {
     const source = {
       id: channelOverrides.provider ?? channel.provider,
-      contentTypes: ['text', 'video'],
+      contentTypes: ['text', 'video', 'image'],
       videoArticles: ['youtube', 'web'].includes(channelOverrides.provider ?? channel.provider),
       ...(refreshMedia ? { refreshMedia } : {}),
     } as unknown as SourceProvider;
@@ -641,6 +679,58 @@ describe('PostAnalyzer', () => {
     const key = (kind: 'article' | 'understanding') =>
       mediaJobKey(channel, post, post.media[0]!.source, 'codex', 'p', false, kind);
     expect(key('article')).not.toBe(key('understanding'));
+  });
+
+  it('asks for Codex audio only for speech on an agent provider', () => {
+    const video = { contentType: 'video' as const };
+    expect(mediaSpeech('codex', video, { provider: 'codex' })).toBe('codex');
+    expect(mediaSpeech('codex', { contentType: 'audio' }, { provider: 'claude-code' })).toBe(
+      'codex',
+    );
+    expect(mediaSpeech('codex', { contentType: 'image' }, { provider: 'codex' })).toBeUndefined();
+    expect(mediaSpeech('codex', video, { provider: 'google-gemini' })).toBeUndefined();
+    expect(mediaSpeech('auto', video, { provider: 'codex' })).toBeUndefined();
+  });
+
+  it('sends a Codex-audio channel’s speech choice and keys it apart; auto sends nothing', async () => {
+    const { prompts, post, own } = youtube('claude-code');
+    const sent = async (transcription: Channel['transcription']) => {
+      const { analyzer, media } = setup(prompts, { ...own, transcription });
+      await analyzer.analyze(post);
+      const [[submitted]] = media.analyzeArticle.mock.calls as unknown as [[MediaAnalysisRequest]];
+      return submitted;
+    };
+    const auto = await sent('auto');
+    const codex = await sent('codex');
+    expect(auto).not.toHaveProperty('speech');
+    expect(codex).toMatchObject({ provider: 'claude-code', speech: 'codex' });
+    // Keys without speech are unchanged, so jobs submitted before the option replay as before.
+    const ch = { ...channel, ...own } as Channel;
+    expect(auto.idempotencyKey).toBe(
+      mediaJobKey(ch, post, post.media[0]!.source, 'claude-code', auto.prompt, false, 'article'),
+    );
+    expect(codex.idempotencyKey).not.toBe(auto.idempotencyKey);
+    expect(codex.prompt).toBe(auto.prompt);
+  });
+
+  it('never sends speech to Gemini or for images, whatever the channel chose', async () => {
+    const { prompts, post, own } = youtube('google-gemini');
+    const gemini = setup(prompts, { ...own, transcription: 'codex' });
+    await gemini.analyzer.analyze(post);
+    const [[toGemini]] = gemini.media.analyze.mock.calls as unknown as [[MediaAnalysisRequest]];
+    expect(toGemini).not.toHaveProperty('speech');
+
+    const image = setup([prompt('image', 'all')], {
+      mediaProvider: 'codex',
+      transcription: 'codex',
+    });
+    await image.analyzer.analyze({
+      ...basePost,
+      media: [{ ...basePost.media[0]!, contentType: 'image' }],
+    });
+    const [[forImage]] = image.media.analyze.mock.calls as unknown as [[MediaAnalysisRequest]];
+    expect(forImage).toMatchObject({ provider: 'codex' });
+    expect(forImage).not.toHaveProperty('speech');
   });
 
   it('keeps the article and drops a figure whose frame cannot be copied', async () => {

@@ -8,8 +8,12 @@ import type { WebDeps } from '../deps.js';
 import { formFields, found, intParam, renderPage, toast } from '../http-helpers.js';
 import { llmOptions } from '../llm-options.js';
 import { findToggle } from '../../sources/channel-options.js';
-import { isMediaProvider, resolveMediaProvider } from '../../media-ingest/media-providers.js';
-import { MediaProviderRow } from '../views/components/media-provider-row.js';
+import {
+  isMediaProvider,
+  isTranscription,
+  resolveMediaProvider,
+} from '../../media-ingest/media-providers.js';
+import { MediaProviderRow, hasSpeech } from '../views/components/media-provider-row.js';
 import { ChannelOptionsMenu } from '../views/components/channel-options-menu.js';
 import { ChannelPreview, LinkPreview, PreviewError } from '../views/components/channel-preview.js';
 import type { LinkTarget, SavedLink } from '../../channels/channel-service.js';
@@ -218,10 +222,26 @@ export function channelsRoutes(deps: WebDeps): Hono {
     const channel = found(
       await deps.channels.setMediaProvider(intParam(c, 'id'), provider || null),
     );
-    return c.html(
-      <MediaProviderRow channel={channel} globalProvider={await globalMediaProvider()} />,
-    );
+    return mediaSettings(c, channel);
   });
+
+  app.post('/channels/:id/transcription', async (c) => {
+    const { transcription = '' } = await formFields(c);
+    if (!isTranscription(transcription))
+      throw new UserError(`"${transcription}" is not a transcription option`);
+    // Like the provider: analyses started from now on use it.
+    const channel = found(await deps.channels.setTranscription(intParam(c, 'id'), transcription));
+    return mediaSettings(c, channel);
+  });
+
+  const mediaSettings = async (c: Context, channel: Channel) =>
+    c.html(
+      <MediaProviderRow
+        channel={channel}
+        globalProvider={await globalMediaProvider()}
+        speech={hasSpeech(deps.sources.get(channel.provider).contentTypes)}
+      />,
+    );
 
   /** Syncs now and re-renders the (filtered) feed and the status dot, also when the sync fails. */
   app.post('/channels/:id/sync', async (c) => {

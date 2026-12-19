@@ -139,8 +139,17 @@ test('channel prompts and the media provider override global ones', async ({ pag
   const dialog = page.locator('#prompts-dialog');
   const provider = dialog.locator('#media-provider select');
   await expect(provider.locator('option:checked')).toHaveText('Global (Gemini)');
+  // Transcription is an agent provider's choice: hidden while Gemini analyzes the media.
+  await expect(dialog.locator('#transcription')).toHaveCount(0);
   await provider.selectOption('claude-code');
   await expect(dialog.locator('#media-provider option:checked')).toHaveText('Claude Code');
+  // The select arrives with the swap; htmx binds it once the swap settles.
+  await expect(dialog.locator('#transcription')).toBeVisible();
+  await expect(dialog.locator('.htmx-settling')).toHaveCount(0);
+  const transcriptionSaved = page.waitForResponse((r) => r.url().endsWith('/transcription'));
+  await dialog.locator('#transcription select').selectOption('codex');
+  expect((await transcriptionSaved).ok()).toBe(true);
+  await expect(dialog.locator('#transcription option:checked')).toHaveText('Codex audio (Astra)');
   const video = dialog.locator('details.prompt-row', { hasText: 'Video' });
   await expect(video).toContainText('Global');
   await savePrompt(dialog, 'Video', { prompt: 'Channel video prompt' });
@@ -153,12 +162,13 @@ test('channel prompts and the media provider override global ones', async ({ pag
   await post.getByRole('button', { name: 'Analyze' }).click();
   await expect(post.locator('.summary')).toBeVisible({ timeout: 15_000 });
   expect(await mediaPrompts(page)).toContain('Channel video prompt');
-  const requests: { path: string; body: { request?: { provider: string; prompt: string } } }[] =
-    await (await page.request.get(`${FAKE}/control/requests`)).json();
+  const requests: {
+    path: string;
+    body: { request?: { provider: string; prompt: string; speech?: string } };
+  }[] = await (await page.request.get(`${FAKE}/control/requests`)).json();
   expect(
-    requests.find((r) => r.body?.request?.prompt.includes('Channel video prompt'))?.body.request
-      ?.provider,
-  ).toBe('claude-code');
+    requests.find((r) => r.body?.request?.prompt.includes('Channel video prompt'))?.body.request,
+  ).toMatchObject({ provider: 'claude-code', speech: 'codex' });
 
   // Back to the default for the tests that follow.
   await page.goto('/admin');

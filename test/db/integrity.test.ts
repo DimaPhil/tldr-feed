@@ -428,3 +428,15 @@ describe('collections', () => {
     expect(await posts.moveTo(copy, course.id)).toBe(false);
   });
 });
+
+describe('channel options', () => {
+  it('defaults transcription to auto, stores codex and refuses anything else', async () => {
+    const created = await channel();
+    expect(created.transcription).toBe('auto');
+    expect((await channels.setTranscription(created.id, 'codex'))?.transcription).toBe('codex');
+    expect((await channels.get(created.id))?.transcription).toBe('codex');
+    await expect(
+      sql`update channels set transcription = 'local' where id = ${created.id}`,
+    ).rejects.toThrow(/channel_transcription/);
+  });
+});

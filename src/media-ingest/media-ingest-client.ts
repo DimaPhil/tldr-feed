@@ -5,12 +5,20 @@ import type { SettingsReader } from '../settings/settings-store.js';
 /** `article`: a structured article with video frames instead of free text (codex, claude-code). */
 export type MediaJobKind = 'understanding' | 'article';
 
+/**
+ * How Media Ingest turns speech into text for agent providers: `auto` (its default when omitted:
+ * original YouTube captions, else local), `local`, or `codex` (Codex's audio model).
+ * Gemini rejects it.
+ */
+export type MediaSpeech = 'auto' | 'local' | 'codex';
+
 export interface MediaJobRequest {
   kind: MediaJobKind;
   source: MediaSource;
   provider: string;
   prompt: string;
   force?: boolean;
+  speech?: MediaSpeech;
   idempotencyKey: string;
 }
 

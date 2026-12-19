@@ -29,7 +29,7 @@ import { invariant } from '../lib/invariant.js';
 import { logEvent } from '../lib/log.js';
 import type { SourceRegistry } from '../sources/source-registry.js';
 import { timestampPattern, youtubeWatchUrl } from '../sources/youtube/timestamps.js';
-import type { MediaJobKind } from '../media-ingest/media-ingest-client.js';
+import type { MediaJobKind, MediaSpeech } from '../media-ingest/media-ingest-client.js';
 import {
   articleCategoryInstruction,
   categoryInstruction,
@@ -37,7 +37,11 @@ import {
   splitCategories,
 } from './categories.js';
 import type { MediaAnalysisRequest, MediaAnalyzer } from './media-analyzer.js';
-import { type MediaProviderId, resolveMediaProvider } from '../media-ingest/media-providers.js';
+import {
+  type TranscriptionId,
+  isAgentProvider,
+  resolveMediaProvider,
+} from '../media-ingest/media-providers.js';
 import type { SettingsReader } from '../settings/settings-store.js';
 import { effectivePrompts } from './prompt-resolver.js';
 import type { TextAnalyzer } from './text-analyzer.js';
@@ -73,8 +77,6 @@ interface MediaOutcome {
   article?: PostArticle;
 }
 
-const ARTICLE_PROVIDERS: ReadonlySet<MediaProviderId> = new Set(['codex', 'claude-code']);
-
 /**
  * A video of a source that writes articles (YouTube, saved web pages) analyzed by an agent
  * provider becomes an article with frames; every other media item, and Gemini, gets a free-text
@@ -85,11 +87,25 @@ export function mediaJobKind(
   prompt: Pick<Prompt, 'provider'>,
   videoArticles: boolean,
 ): MediaJobKind {
-  return videoArticles &&
-    media.contentType === 'video' &&
-    ARTICLE_PROVIDERS.has(prompt.provider as MediaProviderId)
+  return videoArticles && media.contentType === 'video' && isAgentProvider(prompt.provider)
     ? 'article'
     : 'understanding';
+}
+
+/**
+ * The `speech` choice to send for one media item: only for speech (video, audio) on an agent
+ * provider, and nothing for `auto`, Media Ingest's default, so those requests stay as they were.
+ */
+export function mediaSpeech(
+  transcription: TranscriptionId,
+  media: Pick<PostMedia, 'contentType'>,
+  prompt: Pick<Prompt, 'provider'>,
+): MediaSpeech | undefined {
+  return transcription === 'codex' &&
+    media.contentType !== 'image' &&
+    isAgentProvider(prompt.provider)
+    ? transcription
+    : undefined;
 }
 
 /**
@@ -207,11 +223,13 @@ export class PostAnalyzer {
         const source = fresh.get(mediaKey(media.source)) ?? media.source;
         // A redo of a finished analysis must not get Media Ingest's retained answer.
         const force = post.forceFresh;
+        const speech = mediaSpeech(plan.channel.transcription, media, prompt);
         const request: MediaAnalysisRequest = {
           source,
           provider: prompt.provider,
           prompt: fullPrompt,
           ...(force ? { force } : {}),
+          ...(speech ? { speech } : {}),
           idempotencyKey: mediaJobKey(
             plan.channel,
             post,
@@ -220,6 +238,7 @@ export class PostAnalyzer {
             fullPrompt,
             force,
             kind,
+            speech,
           ),
           onJob: (jobId) => this.deps.posts.saveMediaResult(claim, media.id, { jobId }),
           ...(signal ? { signal } : {}),
@@ -334,7 +353,8 @@ export class PostAnalyzer {
  * Ingest replays a job only for the same media, prompt and analysis run. It covers everything
  * that is sent (the source actually submitted, `force`): Media Ingest rejects a known key sent
  * with a different request (`idempotency_conflict`), and a re-signed link is a different one.
- * The job kind is part of the request too; understanding keys stay as they always were.
+ * The job kind and `speech` are part of the request too; understanding keys, and any key without
+ * `speech`, stay as they always were.
  */
 export function mediaJobKey(
   channel: Channel,
@@ -344,11 +364,13 @@ export function mediaJobKey(
   prompt: string,
   force: boolean,
   kind: MediaJobKind,
+  speech?: MediaSpeech,
 ): string {
   const request = createHash('sha256')
     .update(`${channel.provider}\0${channel.externalId}\0${post.externalId}\0${source.uri}`)
     .update(`\0${provider}\0${prompt}${force ? '\0force' : ''}`)
     .update(kind === 'understanding' ? '' : `\0${kind}`)
+    .update(speech ? `\0speech:${speech}` : '')
     .digest('base64url')
     .slice(0, 32);
   return `tldr-feed:${request}:${post.analysisRun}`;

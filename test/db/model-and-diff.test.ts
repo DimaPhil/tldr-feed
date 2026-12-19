@@ -260,6 +260,7 @@ describe('model-based tests: stateful repo invariants against Postgres', () => {
               'section',
               'option',
               'mediaProvider',
+              'transcription',
               'cursor',
               'markChecked',
               'markSynced',
@@ -303,6 +304,9 @@ describe('model-based tests: stateful repo invariants against Postgres', () => {
               id,
               rng.pick([null, 'codex', 'claude-code', 'google-gemini']),
             );
+            break;
+          case 'transcription':
+            await repo.setTranscription(id, rng.pick(['auto', 'codex'] as const));
             break;
           case 'cursor':
             await repo.setHistoryCursor(id, rng.bool() ? `cur-${step}` : null);

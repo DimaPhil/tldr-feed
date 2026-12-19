@@ -63,6 +63,7 @@ const channel: Channel = {
   avatarUrl: null,
   reposts: false,
   mediaProvider: null,
+  transcription: 'auto',
   createdAt: new Date('2026-01-01T00:00:00Z'),
 };
 

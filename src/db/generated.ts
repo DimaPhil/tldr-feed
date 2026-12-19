@@ -5,6 +5,8 @@
 
 import type { ColumnType } from 'kysely';
 
+export type ChannelTranscription = 'auto' | 'codex';
+
 export type Generated<T> =
   T extends ColumnType<infer S, infer I, infer U>
     ? ColumnType<S, I | undefined, U>
@@ -46,6 +48,7 @@ export interface Channels {
   sectionId: number | null;
   syncedAt: Timestamp | null;
   title: string;
+  transcription: Generated<ChannelTranscription>;
   url: string;
 }
 

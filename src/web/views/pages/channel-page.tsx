@@ -4,7 +4,7 @@ import type { SourceProvider } from '../../../sources/source-provider.js';
 import { ChannelAvatar } from '../components/channel-avatar.js';
 import { CheckStatus } from '../components/check-status.js';
 import { ChannelOptionsMenu } from '../components/channel-options-menu.js';
-import { MediaProviderRow } from '../components/media-provider-row.js';
+import { MediaProviderRow, hasSpeech } from '../components/media-provider-row.js';
 import { FollowToggle } from '../components/follow-toggle.js';
 import { Icon } from '../components/icon.js';
 import { ChannelPosts } from '../components/post-list.js';
@@ -213,7 +213,11 @@ function PromptsDialog(props: Props) {
         </button>
       </header>
       {source.contentTypes.some((type) => type !== 'text') ? (
-        <MediaProviderRow channel={channel} globalProvider={props.mediaProvider} />
+        <MediaProviderRow
+          channel={channel}
+          globalProvider={props.mediaProvider}
+          speech={hasSpeech(source.contentTypes)}
+        />
       ) : null}
       {source.contentTypes.map((type) => (
         <PromptRow

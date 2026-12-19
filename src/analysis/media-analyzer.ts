@@ -8,6 +8,7 @@ import type {
   MediaIngestClient,
   MediaJob,
   MediaJobKind,
+  MediaSpeech,
 } from '../media-ingest/media-ingest-client.js';
 
 export interface MediaAnalysisRequest {
@@ -16,6 +17,8 @@ export interface MediaAnalysisRequest {
   prompt: string;
   /** Process from scratch instead of reusing Media Ingest's retained result for this media. */
   force?: boolean;
+  /** Omitted for Media Ingest's default; agent providers only. */
+  speech?: MediaSpeech;
   idempotencyKey: string;
   onJob?: (jobId: string) => Promise<void>;
   /** Aborted when the analysis is stopped: polling ends at its next turn. */

@@ -1,5 +1,6 @@
 import type { Article, PostFrame } from '../article/article.js';
 import type { TranscriptInfo } from '../article/transcript.js';
+import type { TranscriptionId } from '../media-ingest/media-providers.js';
 import type { ContentType, MediaContentType } from './content-type.js';
 
 export interface Channel {
@@ -23,6 +24,8 @@ export interface Channel {
   reposts: boolean;
   /** Media Ingest provider for this channel's media; null follows the global setting. */
   mediaProvider: string | null;
+  /** How Media Ingest transcribes speech when the media provider is an agent. */
+  transcription: TranscriptionId;
   createdAt: Date;
 }
 

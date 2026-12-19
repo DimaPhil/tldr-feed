@@ -31,5 +31,26 @@ export function resolveMediaProvider(
   );
 }
 
+/**
+ * How a channel's speech is transcribed for agent providers (`channels.transcription`): `auto`
+ * leaves it to Media Ingest (original YouTube captions, else local Parakeet); `codex` asks for
+ * Codex's audio model.
+ */
+export const TRANSCRIPTIONS = [
+  { id: 'auto', label: 'Default (captions, then local)' },
+  { id: 'codex', label: 'Codex audio (Astra)' },
+] as const;
+
+export type TranscriptionId = (typeof TRANSCRIPTIONS)[number]['id'];
+
+export function isTranscription(id: string): id is TranscriptionId {
+  return TRANSCRIPTIONS.some((transcription) => transcription.id === id);
+}
+
+/** Providers that write video articles and take a `speech` choice. */
+export function isAgentProvider(id: string): boolean {
+  return id === 'codex' || id === 'claude-code';
+}
+
 /** Stored in `prompts.provider` for media prompts, which do not choose a provider. */
 export const NO_PROMPT_PROVIDER = 'all';

@@ -1479,7 +1479,10 @@ details.menu {
   flex: 0 0 170px;
   font-size: 13px;
 }
-.media-provider {
+.media-settings {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
   margin-bottom: 12px;
 }
 .setting select {
