@@ -469,6 +469,23 @@ describe('article views', () => {
     );
   });
 
+  it('expands the article in place from the card, fetching its sections on first open', async () => {
+    const html = PostCard({ post }).toString();
+    expect(html).toMatch(
+      /<button type="button" class="read-article" aria-expanded="false" aria-controls="article-body-7" data-article-toggle="true" hx-get="\/posts\/7\/article\/body" hx-target="#article-body-7" hx-trigger="click once">/,
+    );
+    expect(html).toContain('<div id="article-body-7" class="article article-inline" hidden="">');
+    const response = await app.request('/posts/7/article/body');
+    expect(response.status).toBe(200);
+    const body = await response.text();
+    expect(body).not.toMatch(/^<!doctype/);
+    expect(body).toMatch(/^<section><h2>Why /);
+    expect(body).not.toContain('id="section-');
+    expect(body).toContain('<p>Use <code>pnpm check</code> often.</p>');
+    expect(body).toMatch(/<figure><img src="\/frames\/[0-9a-f]{64}\.webp"/);
+    expect((await app.request('/posts/8/article/body')).status).toBe(404);
+  });
+
   it('renders the article page escaped, with clickable table of contents, sections, figure and video link', async () => {
     const response = await app.request('/posts/7/article');
     expect(response.status).toBe(200);

@@ -94,7 +94,8 @@ export function PostView({ post, channel, sections, neighbors }: PostViewProps) 
             </a>
           ) : null}
           <div>
-            {post.text ? <div class="post-text">{post.text}</div> : null}
+            {/* As on the card: a long description opens on click, so the result stays in view. */}
+            {post.text ? <div class="post-text clamp">{post.text}</div> : null}
             <Links links={links} />
           </div>
         </section>

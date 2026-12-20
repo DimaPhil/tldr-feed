@@ -6,6 +6,7 @@ import { TranscriptPage } from '../views/pages/transcript-page.js';
 import type { WebDeps } from '../deps.js';
 import { HTTPException } from 'hono/http-exception';
 import { found, intParam, renderPage, requestOrigin } from '../http-helpers.js';
+import { ArticleSections } from '../views/components/article.js';
 import { PostCard } from '../views/components/post-card.js';
 import { ArticlePage } from '../views/pages/article-page.js';
 import { PostPage, PostView, type PostViewProps } from '../views/pages/post-page.js';
@@ -69,6 +70,12 @@ export function postsRoutes(deps: WebDeps): Hono {
       c,
       <ArticlePage post={post} article={article} channel={found(channel)} sections={sections} />,
     );
+  });
+
+  /** The article's sections alone, for a brief that expands them in place. */
+  app.get('/posts/:id/article/body', async (c) => {
+    const post = found(await deps.posts.get(intParam(c, 'id')));
+    return c.html(<ArticleSections post={post} article={found(post.article)} anchors={false} />);
   });
 
   const transcriptMd = async (c: Context) => {

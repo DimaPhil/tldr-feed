@@ -64,6 +64,14 @@ document.addEventListener('click', (event) => {
     event.target.close(); // click on the backdrop
     return;
   }
+  const articleToggle = event.target.closest('[data-article-toggle]');
+  if (articleToggle) {
+    // htmx fetches the sections on the first click; every click shows or hides them.
+    const body = document.getElementById(articleToggle.getAttribute('aria-controls'));
+    if (body) body.hidden = !body.hidden;
+    articleToggle.setAttribute('aria-expanded', String(Boolean(body && !body.hidden)));
+    return;
+  }
   const clamp = event.target.closest('.clamp');
   if (clamp && !window.getSelection()?.toString()) clamp.classList.toggle('open');
 });

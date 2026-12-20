@@ -1,7 +1,7 @@
 import { type Article, formatTimestamp } from '../../../article/article.js';
 import type { Channel, Post, Section } from '../../../domain/models.js';
 import { youtubeWatchUrl } from '../../../sources/youtube/timestamps.js';
-import { AtLink, FrameImage, Inline, Takeaways, articleUrl } from '../components/article.js';
+import { ArticleSections, Inline, Takeaways, articleUrl } from '../components/article.js';
 import { ArticleFooter, PostHeader } from '../components/article-frame.js';
 import { Layout } from '../layout.js';
 
@@ -46,27 +46,7 @@ export function ArticlePage({ post, article, channel, sections }: Props) {
             </ol>
           </nav>
         ) : null}
-        {article.sections.map((section, index) => (
-          <section id={`section-${index + 1}`}>
-            <h2>
-              {section.heading} <AtLink watchUrl={watchUrl} atMs={section.atMs} />
-            </h2>
-            {section.paragraphs.map((paragraph) => (
-              <p>
-                <Inline text={paragraph} />
-              </p>
-            ))}
-            {section.figure && post.frames.some((f) => f.frameId === section.figure!.frameId) ? (
-              <figure>
-                <FrameImage figure={section.figure} frames={post.frames} />
-                <figcaption>
-                  <Inline text={section.figure.caption} />{' '}
-                  <AtLink watchUrl={watchUrl} atMs={section.figure.atMs} />
-                </figcaption>
-              </figure>
-            ) : null}
-          </section>
-        ))}
+        <ArticleSections post={post} article={article} />
         {article.audience ? (
           <p class="audience">
             <Inline text={article.audience} />

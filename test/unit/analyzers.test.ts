@@ -9,6 +9,7 @@ import {
 import {
   PostAnalyzer,
   type PostAnalyzerDeps,
+  findingsInstruction,
   mediaJobKey,
   mediaJobKind,
   mediaSpeech,
@@ -509,7 +510,9 @@ describe('PostAnalyzer', () => {
     });
     await analyzer.analyze({ ...basePost, text: 'Hello' });
     expect(media.analyze).toHaveBeenCalledWith(
-      expect.objectContaining({ prompt: 'video prompt\n\nChannel section: AI news' }),
+      expect.objectContaining({
+        prompt: `video prompt\n\nChannel section: AI news\n\n${findingsInstruction('Hello')}`,
+      }),
     );
     expect(text.analyze).toHaveBeenCalledWith(
       expect.anything(),
@@ -517,6 +520,28 @@ describe('PostAnalyzer', () => {
       expect.stringMatching(/^Channel section: AI news\n\nPost:\nHello/),
       undefined,
     );
+  });
+
+  it('asks media whose findings feed a text summary for short findings, quoting the post', async () => {
+    const { analyzer, media } = setup([prompt('video', 'codex'), prompt('text', 'openai')]);
+    await analyzer.analyze({ ...basePost, text: '  Hello  ' });
+    const [[sent]] = media.analyze.mock.calls as unknown as [[{ prompt: string }]];
+    expect(sent.prompt).toMatch(/^video prompt\n\nThese findings are raw material/);
+    expect(sent.prompt).toMatch(/at most three sentences/);
+    expect(sent.prompt).toMatch(/<<<\nHello\n>>>$/);
+    expect(sent.prompt).not.toMatch(/Categories/);
+  });
+
+  it('quotes at most the start of a long post in a media prompt', () => {
+    const instruction = findingsInstruction('x'.repeat(5000));
+    expect(instruction).toContain(`<<<\n${'x'.repeat(4000)}…\n>>>`);
+  });
+
+  it('keeps the plain category instruction for media that is the summary', async () => {
+    const { analyzer, media } = setup([prompt('video', 'codex'), prompt('text', 'openai')]);
+    await analyzer.analyze(basePost);
+    const [[sent]] = media.analyze.mock.calls as unknown as [[{ prompt: string }]];
+    expect(sent.prompt).not.toMatch(/raw material/);
   });
 
   it('fails instead of storing an empty summary', async () => {

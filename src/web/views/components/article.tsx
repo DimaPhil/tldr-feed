@@ -45,7 +45,7 @@ export function Takeaways({
 }
 
 /** A figure's image; nothing when its frame was not stored. Sized up front, so text never jumps. */
-export function FrameImage({ figure, frames }: { figure: Figure; frames: PostFrame[] }) {
+function FrameImage({ figure, frames }: { figure: Figure; frames: PostFrame[] }) {
   const frame = frames.find((item) => item.frameId === figure.frameId);
   if (!frame) return null;
   return (
@@ -59,6 +59,49 @@ export function FrameImage({ figure, frames }: { figure: Figure; frames: PostFra
     />
   );
 }
+
+/**
+ * The article's sections with their figures. On the article page each section has an id for the
+ * table of contents; inline under a brief (`anchors: false`) ids would repeat across cards.
+ */
+export function ArticleSections({
+  post,
+  article,
+  anchors = true,
+}: {
+  post: Pick<Post, 'url' | 'frames'> & Parameters<typeof youtubeWatchUrl>[0];
+  article: Pick<Article, 'sections'>;
+  anchors?: boolean;
+}) {
+  const watchUrl = youtubeWatchUrl(post);
+  return (
+    <>
+      {article.sections.map((section, index) => (
+        <section id={anchors ? `section-${index + 1}` : undefined}>
+          <h2>
+            {section.heading} <AtLink watchUrl={watchUrl} atMs={section.atMs} />
+          </h2>
+          {section.paragraphs.map((paragraph) => (
+            <p>
+              <Inline text={paragraph} />
+            </p>
+          ))}
+          {section.figure && post.frames.some((f) => f.frameId === section.figure!.frameId) ? (
+            <figure>
+              <FrameImage figure={section.figure} frames={post.frames} />
+              <figcaption>
+                <Inline text={section.figure.caption} />{' '}
+                <AtLink watchUrl={watchUrl} atMs={section.figure.atMs} />
+              </figcaption>
+            </figure>
+          ) : null}
+        </section>
+      ))}
+    </>
+  );
+}
+
+const articleBodyUrl = (post: Pick<Post, 'id'>) => `/posts/${post.id}/article/body`;
 
 /** The article as shown on a feed card: what it says in brief, one frame, and the way in. */
 export function ArticleBrief({
@@ -87,9 +130,24 @@ export function ArticleBrief({
           </p>
         ) : null}
         <p class="brief-links">
-          <a class="read-article" href={articleUrl(post)}>
+          {/* Expands the sections in place, fetched on first open; the page stays a link away. */}
+          <button
+            type="button"
+            class="read-article"
+            aria-expanded="false"
+            aria-controls={`article-body-${post.id}`}
+            data-article-toggle
+            hx-get={articleBodyUrl(post)}
+            hx-target={`#article-body-${post.id}`}
+            hx-trigger="click once"
+          >
             <Icon name="text" size={14} />
-            Read article
+            <span class="when-closed">Read article</span>
+            <span class="when-open">Hide article</span>
+          </button>
+          <a class="read-article" href={articleUrl(post)} data-tip="Open the article as a page">
+            <Icon name="external" size={14} />
+            Page
           </a>
           {post.transcript ? (
             <a class="read-article" href={transcriptUrl(post)}>
@@ -103,6 +161,9 @@ export function ArticleBrief({
           <FrameImage figure={figure} frames={post.frames} />
         </a>
       ) : null}
+      <div id={`article-body-${post.id}`} class="article article-inline" hidden>
+        <span class="spinner"></span>
+      </div>
     </div>
   );
 }

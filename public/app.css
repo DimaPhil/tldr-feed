@@ -995,6 +995,43 @@ details.menu {
 .read-article:hover {
   text-decoration: underline;
 }
+button.read-article {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  cursor: pointer;
+}
+.read-article[aria-expanded='true'] .when-closed,
+.read-article[aria-expanded='false'] .when-open {
+  display: none;
+}
+/* The full article expanded under its brief, across the frame column too. */
+.article.article-inline {
+  grid-column: 1 / -1;
+  max-width: none;
+  margin: 4px 0 0;
+  padding-top: 8px;
+  border-top: 1px solid var(--border);
+  font-size: 15px;
+}
+.brief > .article-inline {
+  display: block;
+}
+.brief > .article-inline[hidden] {
+  display: none;
+}
+.article.article-inline h2 {
+  margin: 16px 0 4px;
+  font-size: 15px;
+}
+.article.article-inline section p {
+  margin: 0 0 8px;
+}
+.article.article-inline figure {
+  margin: 8px 0 12px;
+  max-width: 480px;
+}
 
 .article {
   max-width: 68ch;
