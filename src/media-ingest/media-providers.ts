@@ -71,3 +71,26 @@ export function isAgentProvider(id: string): boolean {
 
 /** Stored in `prompts.provider` for media prompts, which do not choose a provider. */
 export const NO_PROMPT_PROVIDER = 'all';
+
+export const WRITER_FALLBACKS = [
+  { id: 'off', label: 'Off' },
+  { id: 'claude-code', label: 'Claude Code' },
+  { id: 'codex', label: 'Codex' },
+] as const;
+export const TRANSCRIPTION_FALLBACKS = [
+  { id: 'off', label: 'Off' },
+  { id: 'auto', label: 'Captions or local Parakeet' },
+] as const;
+
+export type WriterFallback = (typeof WRITER_FALLBACKS)[number]['id'];
+export type TranscriptionFallback = (typeof TRANSCRIPTION_FALLBACKS)[number]['id'];
+
+/** Only null inherits. An explicit off or unknown target never authorizes another provider. */
+export function resolveWriterFallback(channel: string | null, global: string | null) {
+  const target = channel ?? global;
+  return target === 'codex' || target === 'claude-code' ? target : null;
+}
+
+export function resolveTranscriptionFallback(channel: string | null, global: string | null) {
+  return (channel ?? global) === 'auto' ? 'auto' : null;
+}

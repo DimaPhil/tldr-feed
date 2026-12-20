@@ -1,5 +1,9 @@
 import { type ExpressionBuilder, sql, type UpdateObject } from 'kysely';
-import type { TranscriptionId } from '../media-ingest/media-providers.js';
+import type {
+  TranscriptionId,
+  WriterFallback,
+  TranscriptionFallback,
+} from '../media-ingest/media-providers.js';
 import type { Channel, ChannelActivity, ChannelStats } from '../domain/models.js';
 import { database, type Sql } from './client.js';
 import type { DB } from './generated.js';
@@ -164,6 +168,17 @@ export class ChannelsRepo {
   /** Null follows the global media provider. */
   setMediaProvider(id: number, provider: string | null): Promise<Channel | null> {
     return this.update(id, { mediaProvider: provider });
+  }
+
+  setWriterFallback(id: number, writerFallback: WriterFallback | null): Promise<Channel | null> {
+    return this.update(id, { writerFallback });
+  }
+
+  setTranscriptionFallback(
+    id: number,
+    transcriptionFallback: TranscriptionFallback | null,
+  ): Promise<Channel | null> {
+    return this.update(id, { transcriptionFallback });
   }
 
   setTranscription(id: number, transcription: TranscriptionId | null): Promise<Channel | null> {

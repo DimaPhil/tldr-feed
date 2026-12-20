@@ -39,14 +39,14 @@ const MUTANTS = [
   {
     name: 'analysis-queue: drop claimToken ownership guard before analyze',
     file: 'src/analysis/analysis-queue.ts',
-    find: 'if (post && post.claimToken === claimToken)',
+    find: "if (post && post.claimToken === claimToken && post.status === 'running')",
     replace: 'if (false)',
     test: 'test/unit/analysis-queue.test.ts',
   },
   {
     name: 'post-analyzer: send Gemini YouTube videos as article jobs',
     file: 'src/analysis/post-analyzer.ts',
-    find: 'ARTICLE_PROVIDERS.has(prompt.provider as MediaProviderId)',
+    find: 'isAgentProvider(prompt.provider)',
     replace: 'true',
     test: 'test/unit/analyzers.test.ts',
   },

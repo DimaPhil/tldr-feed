@@ -1,7 +1,11 @@
 import { createHash } from 'node:crypto';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type ArticleResult, parseArticleResult, parseFrameId } from '../../src/article/article.js';
-import { type MediaAnalysisRequest, MediaAnalyzer } from '../../src/analysis/media-analyzer.js';
+import {
+  type MediaAnalysisRequest,
+  MediaAnalyzer,
+  SubscriptionQuotaError,
+} from '../../src/analysis/media-analyzer.js';
 import {
   PostAnalyzer,
   type PostAnalyzerDeps,
@@ -72,6 +76,43 @@ describe('MediaAnalyzer', () => {
     await expect(analyzer.analyze(request)).resolves.toBe('ok');
     expect(client.retry).toHaveBeenCalledWith('job-1');
   });
+
+  it('does not restart a terminal failure replayed by the idempotency key', async () => {
+    const client = fakeClient(failedJob(false));
+    const analyzer = new MediaAnalyzer(client as unknown as MediaIngestClient, options);
+    await expect(analyzer.analyze(request)).rejects.toThrow('proxy down');
+    expect(client.retry).not.toHaveBeenCalled();
+    expect(client.get).not.toHaveBeenCalled();
+  });
+
+  it.each(['transcribing', 'writing', 'resolving'])(
+    'never retries exhausted quota at %s, even on replay',
+    async (stage) => {
+      const failure = {
+        ...job('failed'),
+        error: {
+          code: 'subscription_quota_exhausted',
+          message: 'Limit reached',
+          retryable: true,
+          details: { stage },
+        },
+      };
+      for (const client of [fakeClient(failure), fakeClient(job('running'), failure)]) {
+        const analyzer = new MediaAnalyzer(
+          client as unknown as MediaIngestClient,
+          options,
+          async () => {},
+        );
+        const error = await analyzer.analyzeArticle(request).catch((caught: unknown) => caught);
+        expect(error).toBeInstanceOf(SubscriptionQuotaError);
+        expect(error).toMatchObject({
+          stage: stage === 'transcribing' ? 'transcription' : 'writer',
+        });
+        expect(isTransient(error)).toBe(false);
+        expect(client.retry).not.toHaveBeenCalled();
+      }
+    },
+  );
 
   it('rides out a few transient status-check failures', async () => {
     const client = fakeClient(job('running'), job('completed', 'done'));
@@ -346,6 +387,7 @@ describe('PostAnalyzer', () => {
     refreshMedia?: () => Promise<FetchedMedia[]>,
     globalProvider: string | null = null,
     globalTranscription: string | null = null,
+    fallbacks: Record<string, string> = {},
   ) {
     const source = {
       id: channelOverrides.provider ?? channel.provider,
@@ -378,7 +420,11 @@ describe('PostAnalyzer', () => {
       frames,
       settings: {
         get: async (key: string) =>
-          key === 'transcription' ? globalTranscription : globalProvider,
+          key === 'transcription'
+            ? globalTranscription
+            : key === 'media_provider'
+              ? globalProvider
+              : (fallbacks[key] ?? null),
       },
     } as unknown as PostAnalyzerDeps;
     return { analyzer: new PostAnalyzer(deps), posts, media, text, frames };
@@ -683,6 +729,77 @@ describe('PostAnalyzer', () => {
     const key = (kind: 'article' | 'understanding') =>
       mediaJobKey(channel, post, post.media[0]!.source, 'codex', 'p', false, kind);
     expect(key('article')).not.toBe(key('understanding'));
+  });
+
+  it('inherits both explicit targets and changes only the failed stage, with distinct job keys', async () => {
+    const { prompts, post, own } = youtube('codex');
+    const { analyzer, media, posts } = setup(prompts, own, undefined, null, 'codex', {
+      writer_fallback: 'claude-code',
+      transcription_fallback: 'auto',
+    });
+    media.analyzeArticle
+      .mockRejectedValueOnce(new SubscriptionQuotaError('writer empty', 'writer'))
+      .mockRejectedValueOnce(new SubscriptionQuotaError('audio empty', 'transcription'));
+    await analyzer.analyze(post);
+    const requests = (media.analyzeArticle.mock.calls as unknown as [MediaAnalysisRequest][]).map(
+      ([submitted]) => submitted,
+    );
+    expect(requests.map(({ provider, speech }) => [provider, speech])).toEqual([
+      ['codex', 'codex'],
+      ['claude-code', 'codex'],
+      ['claude-code', undefined],
+    ]);
+    expect(new Set(requests.map((r) => r.idempotencyKey)).size).toBe(3);
+    expect(new Set(requests.map((r) => r.prompt)).size).toBe(1);
+    expect(posts.complete).toHaveBeenCalledOnce();
+  });
+
+  it('honors a channel override and never switches back on a second quota failure', async () => {
+    const { prompts, post, own } = youtube('claude-code');
+    const { analyzer, media } = setup(
+      prompts,
+      { ...own, writerFallback: 'codex' },
+      undefined,
+      null,
+      null,
+      { writer_fallback: 'off' },
+    );
+    media.analyzeArticle.mockRejectedValue(new SubscriptionQuotaError('empty', 'writer'));
+    await expect(analyzer.analyze(post)).rejects.toThrow('empty');
+    expect(media.analyzeArticle).toHaveBeenCalledTimes(2);
+    expect(media.analyzeArticle).toHaveBeenLastCalledWith(
+      expect.objectContaining({ provider: 'codex' }),
+    );
+  });
+
+  it.each([
+    ['off', 'writer'],
+    ['codex', 'writer'],
+    ['claude-code', 'transcription'],
+  ] as const)(
+    'does not redirect %s on %s exhaustion when disabled or identical',
+    async (writerFallback, stage) => {
+      const { prompts, post, own } = youtube('codex');
+      const { analyzer, media } = setup(
+        prompts,
+        { ...own, writerFallback, transcriptionFallback: 'off' },
+        undefined,
+        null,
+        'codex',
+        { writer_fallback: 'claude-code', transcription_fallback: 'auto' },
+      );
+      media.analyzeArticle.mockRejectedValue(new SubscriptionQuotaError('empty', stage));
+      await expect(analyzer.analyze(post)).rejects.toThrow('empty');
+      expect(media.analyzeArticle).toHaveBeenCalledOnce();
+    },
+  );
+
+  it('does not switch providers for temporary failures', async () => {
+    const { prompts, post, own } = youtube('codex');
+    const { analyzer, media } = setup(prompts, { ...own, writerFallback: 'claude-code' });
+    media.analyzeArticle.mockRejectedValue(new TransientError('throttled'));
+    await expect(analyzer.analyze(post)).rejects.toBeInstanceOf(TransientError);
+    expect(media.analyzeArticle).toHaveBeenCalledOnce();
   });
 
   it('asks for Codex audio only for speech on an agent provider', () => {

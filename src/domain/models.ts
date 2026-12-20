@@ -1,6 +1,10 @@
 import type { Article, PostFrame } from '../article/article.js';
 import type { TranscriptInfo } from '../article/transcript.js';
-import type { TranscriptionId } from '../media-ingest/media-providers.js';
+import type {
+  TranscriptionId,
+  WriterFallback,
+  TranscriptionFallback,
+} from '../media-ingest/media-providers.js';
 import type { ContentType, MediaContentType } from './content-type.js';
 
 export interface Channel {
@@ -26,6 +30,8 @@ export interface Channel {
   mediaProvider: string | null;
   /** How Media Ingest transcribes speech when the media provider is an agent; null follows the global setting. */
   transcription: TranscriptionId | null;
+  writerFallback: WriterFallback | null;
+  transcriptionFallback: TranscriptionFallback | null;
   createdAt: Date;
 }
 

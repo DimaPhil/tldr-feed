@@ -13,6 +13,10 @@ import {
   isTranscription,
   resolveMediaProvider,
   resolveTranscription,
+  resolveWriterFallback,
+  resolveTranscriptionFallback,
+  WRITER_FALLBACKS,
+  TRANSCRIPTION_FALLBACKS,
 } from '../../media-ingest/media-providers.js';
 import {
   type GlobalMedia,
@@ -35,13 +39,17 @@ export function channelsRoutes(deps: WebDeps): Hono {
 
   /** The global media settings a channel follows unless it chooses its own. */
   const globalMedia = async (): Promise<GlobalMedia> => {
-    const [provider, transcription] = await Promise.all([
+    const [provider, transcription, writerFallback, transcriptionFallback] = await Promise.all([
       deps.settings.get('media_provider'),
       deps.settings.get('transcription'),
+      deps.settings.get('writer_fallback'),
+      deps.settings.get('transcription_fallback'),
     ]);
     return {
       provider: resolveMediaProvider(null, provider),
       transcription: resolveTranscription(null, transcription),
+      writerFallback: resolveWriterFallback(null, writerFallback) ?? 'off',
+      transcriptionFallback: resolveTranscriptionFallback(null, transcriptionFallback) ?? 'off',
     };
   };
 
@@ -247,6 +255,28 @@ export function channelsRoutes(deps: WebDeps): Hono {
       throw new UserError(`"${own}" is not a transcription option`);
     // Like the provider: analyses started from now on use it.
     const channel = found(await deps.channels.setTranscription(intParam(c, 'id'), own));
+    return mediaSettings(c, channel);
+  });
+
+  app.post('/channels/:id/writer-fallback', async (c) => {
+    const { writerFallback } = await formFields(c);
+    const own =
+      writerFallback === ''
+        ? null
+        : WRITER_FALLBACKS.find((option) => option.id === writerFallback)?.id;
+    if (own === undefined) throw new UserError('Invalid writer fallback');
+    const channel = found(await deps.channels.setWriterFallback(intParam(c, 'id'), own));
+    return mediaSettings(c, channel);
+  });
+
+  app.post('/channels/:id/transcription-fallback', async (c) => {
+    const { transcriptionFallback } = await formFields(c);
+    const own =
+      transcriptionFallback === ''
+        ? null
+        : TRANSCRIPTION_FALLBACKS.find((option) => option.id === transcriptionFallback)?.id;
+    if (own === undefined) throw new UserError('Invalid transcription fallback');
+    const channel = found(await deps.channels.setTranscriptionFallback(intParam(c, 'id'), own));
     return mediaSettings(c, channel);
   });
 

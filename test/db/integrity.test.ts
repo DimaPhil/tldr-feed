@@ -430,6 +430,26 @@ describe('collections', () => {
 });
 
 describe('channel options', () => {
+  it('keeps inheritance, explicit off and named fallbacks distinct', async () => {
+    const created = await channel();
+    expect(created).toMatchObject({ writerFallback: null, transcriptionFallback: null });
+    const { id } = created;
+    for (const target of ['off', 'codex', 'claude-code', null] as const) {
+      await channels.setWriterFallback(id, target);
+      expect((await channels.get(id))?.writerFallback).toBe(target);
+    }
+    for (const target of ['off', 'auto', null] as const) {
+      await channels.setTranscriptionFallback(id, target);
+      expect((await channels.get(id))?.transcriptionFallback).toBe(target);
+    }
+    await expect(
+      sql`update channels set writer_fallback = 'auto' where id = ${id}`,
+    ).rejects.toThrow(/channel_writer_fallback/);
+    await expect(
+      sql`update channels set transcription_fallback = 'codex' where id = ${id}`,
+    ).rejects.toThrow(/channel_transcription_fallback/);
+  });
+
   it('defaults transcription to the global setting, stores an override and refuses anything else', async () => {
     const created = await channel();
     expect(created.transcription).toBeNull();
