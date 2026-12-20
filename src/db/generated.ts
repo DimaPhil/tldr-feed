@@ -7,6 +7,10 @@ import type { ColumnType } from 'kysely';
 
 export type ChannelTranscription = 'auto' | 'codex';
 
+export type ChannelTranscriptionFallback = 'auto' | 'off';
+
+export type ChannelWriterFallback = 'claude-code' | 'codex' | 'off';
+
 export type Generated<T> =
   T extends ColumnType<infer S, infer I, infer U>
     ? ColumnType<S, I | undefined, U>
@@ -49,7 +53,9 @@ export interface Channels {
   syncedAt: Timestamp | null;
   title: string;
   transcription: ChannelTranscription | null;
+  transcriptionFallback: ChannelTranscriptionFallback | null;
   url: string;
+  writerFallback: ChannelWriterFallback | null;
 }
 
 export interface PostArticles {

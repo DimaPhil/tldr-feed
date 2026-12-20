@@ -36,12 +36,18 @@ import {
   knownCategories,
   splitCategories,
 } from './categories.js';
-import type { MediaAnalysisRequest, MediaAnalyzer } from './media-analyzer.js';
+import {
+  type MediaAnalysisRequest,
+  type MediaAnalyzer,
+  SubscriptionQuotaError,
+} from './media-analyzer.js';
 import {
   type TranscriptionId,
   isAgentProvider,
   resolveMediaProvider,
   resolveTranscription,
+  resolveTranscriptionFallback,
+  resolveWriterFallback,
 } from '../media-ingest/media-providers.js';
 import type { SettingsReader } from '../settings/settings-store.js';
 import { effectivePrompts } from './prompt-resolver.js';
@@ -70,6 +76,8 @@ interface Plan {
   videoArticles: boolean;
   /** The channel's transcription, else the global one. */
   transcription: TranscriptionId;
+  writerFallback: ReturnType<typeof resolveWriterFallback>;
+  transcriptionFallback: ReturnType<typeof resolveTranscriptionFallback>;
 }
 
 interface MediaOutcome {
@@ -176,6 +184,8 @@ export class PostAnalyzer {
       section,
       globalProvider,
       globalTranscription,
+      globalWriterFallback,
+      globalTranscriptionFallback,
     ] = await Promise.all([
       this.deps.prompts.list(null),
       this.deps.prompts.list(channel.id),
@@ -183,6 +193,8 @@ export class PostAnalyzer {
       channel.sectionId ? this.deps.sections.get(channel.sectionId) : null,
       this.deps.settings.get('media_provider'),
       this.deps.settings.get('transcription'),
+      this.deps.settings.get('writer_fallback'),
+      this.deps.settings.get('transcription_fallback'),
     ]);
     const prompts = effectivePrompts(
       globalPrompts,
@@ -198,6 +210,11 @@ export class PostAnalyzer {
       context,
       videoArticles: provider.videoArticles === true,
       transcription: resolveTranscription(channel.transcription, globalTranscription),
+      writerFallback: resolveWriterFallback(channel.writerFallback, globalWriterFallback),
+      transcriptionFallback: resolveTranscriptionFallback(
+        channel.transcriptionFallback,
+        globalTranscriptionFallback,
+      ),
     };
   }
 
@@ -235,30 +252,36 @@ export class PostAnalyzer {
         const source = fresh.get(mediaKey(media.source)) ?? media.source;
         // A redo of a finished analysis must not get Media Ingest's retained answer.
         const force = post.forceFresh;
-        const speech = mediaSpeech(plan.transcription, media, prompt);
-        const request: MediaAnalysisRequest = {
-          source,
-          provider: prompt.provider,
-          prompt: fullPrompt,
-          ...(force ? { force } : {}),
-          ...(speech ? { speech } : {}),
-          idempotencyKey: mediaJobKey(
-            plan.channel,
-            post,
-            source,
-            prompt.provider,
-            fullPrompt,
-            force,
-            kind,
-            speech,
-          ),
-          onJob: (jobId) => this.deps.posts.saveMediaResult(claim, media.id, { jobId }),
-          ...(signal ? { signal } : {}),
-        };
-        const result =
-          kind === 'article'
-            ? await this.article(request, plan.categories)
-            : await this.understanding(request, categorize ? plan.categories : null);
+        const result = await withFallback(
+          plan,
+          prompt.provider,
+          mediaSpeech(plan.transcription, media, prompt),
+          async (provider, speech) => {
+            signal?.throwIfAborted();
+            const request: MediaAnalysisRequest = {
+              source,
+              provider,
+              prompt: fullPrompt,
+              ...(force ? { force } : {}),
+              ...(speech ? { speech } : {}),
+              idempotencyKey: mediaJobKey(
+                plan.channel,
+                post,
+                source,
+                provider,
+                fullPrompt,
+                force,
+                kind,
+                speech,
+              ),
+              onJob: (jobId) => this.deps.posts.saveMediaResult(claim, media.id, { jobId }),
+              ...(signal ? { signal } : {}),
+            };
+            return kind === 'article'
+              ? this.article(request, plan.categories)
+              : this.understanding(request, categorize ? plan.categories : null);
+          },
+        );
         await this.deps.posts.saveMediaResult(claim, media.id, { analysis: result.text });
         outcomes.push({ media, ...result });
       } catch (error) {
@@ -267,6 +290,7 @@ export class PostAnalyzer {
         transient &&= isTransient(error);
         await this.deps.posts.saveMediaResult(claim, media.id, { error: errorMessage(error) });
         failures.push(`${media.contentType} #${media.position + 1}: ${errorMessage(error)}`);
+        if (error instanceof SubscriptionQuotaError) break;
       }
     }
     if (failures.length > 0) {
@@ -431,4 +455,33 @@ export function transcriptOf(result: ArticleResult): PostTranscript | null {
       .filter(Boolean)
       .join(' '),
   };
+}
+
+// Each transition changes one part of the request to its configured target. Neither can
+// switch back, even if the second subscription has also run out.
+async function withFallback<T>(
+  plan: Plan,
+  provider: string,
+  speech: MediaSpeech | undefined,
+  run: (provider: string, speech: MediaSpeech | undefined) => Promise<T>,
+): Promise<T> {
+  for (;;) {
+    try {
+      return await run(provider, speech);
+    } catch (error) {
+      if (!(error instanceof SubscriptionQuotaError) || !isAgentProvider(provider)) throw error;
+      if (error.stage === 'transcription') {
+        if (speech !== 'codex' || !plan.transcriptionFallback) throw error;
+        speech = undefined;
+      } else {
+        if (!plan.writerFallback || plan.writerFallback === provider) throw error;
+        provider = plan.writerFallback;
+      }
+      logEvent('info', 'media.fallback', {
+        stage: error.stage,
+        provider,
+        speech: speech ?? 'auto',
+      });
+    }
+  }
 }

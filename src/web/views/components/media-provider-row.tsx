@@ -2,6 +2,10 @@ import type { ContentType } from '../../../domain/content-type.js';
 import type { Channel } from '../../../domain/models.js';
 import {
   MEDIA_PROVIDERS,
+  WRITER_FALLBACKS,
+  TRANSCRIPTION_FALLBACKS,
+  type WriterFallback,
+  type TranscriptionFallback,
   type MediaProviderId,
   TRANSCRIPTIONS,
   type TranscriptionId,
@@ -22,6 +26,8 @@ export function hasSpeech(contentTypes: readonly ContentType[]): boolean {
 export interface GlobalMedia {
   provider: MediaProviderId;
   transcription: TranscriptionId;
+  writerFallback: WriterFallback;
+  transcriptionFallback: TranscriptionFallback;
 }
 
 /**
@@ -39,6 +45,8 @@ export function MediaProviderRow(props: {
     channel.mediaProvider && isMediaProvider(channel.mediaProvider) ? channel.mediaProvider : '';
   const ownTranscription =
     channel.transcription && isTranscription(channel.transcription) ? channel.transcription : '';
+  const provider = resolveMediaProvider(own || null, global.provider);
+  const agent = isAgentProvider(provider);
   const target = { 'hx-target': '#media-settings', 'hx-swap': 'outerHTML' };
   return (
     <div class="media-settings" id="media-settings">
@@ -52,14 +60,46 @@ export function MediaProviderRow(props: {
           <option value="" selected={!own}>
             Global ({mediaProviderLabel(global.provider)})
           </option>
-          {MEDIA_PROVIDERS.map((provider) => (
-            <option value={provider.id} selected={provider.id === own}>
-              {provider.label}
+          {MEDIA_PROVIDERS.map((option) => (
+            <option value={option.id} selected={option.id === own}>
+              {option.label}
             </option>
           ))}
         </select>
       </label>
-      {speech && isAgentProvider(resolveMediaProvider(own || null, global.provider)) ? (
+      {agent ? (
+        <label
+          class="row"
+          id="writer-fallback"
+          data-tip="Try this writer if the primary writer runs out of quota"
+        >
+          <span class="setting-label">Writer fallback</span>
+          <select
+            name="writerFallback"
+            hx-post={`/channels/${channel.id}/writer-fallback`}
+            {...target}
+          >
+            <option value="" selected={channel.writerFallback === null}>
+              Global (
+              {global.writerFallback === 'off' ? 'Off' : mediaProviderLabel(global.writerFallback)}
+              {global.writerFallback === provider ? ' · inactive' : ''})
+            </option>
+            {WRITER_FALLBACKS.filter(
+              (option) => option.id !== provider || option.id === channel.writerFallback,
+            ).map((option) => (
+              <option
+                value={option.id}
+                selected={option.id === channel.writerFallback}
+                disabled={option.id === provider}
+              >
+                {option.label}
+                {option.id === provider ? ' (inactive)' : ''}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : null}
+      {speech && agent ? (
         <label
           class="row"
           id="transcription"
@@ -77,6 +117,34 @@ export function MediaProviderRow(props: {
             {TRANSCRIPTIONS.map((transcription) => (
               <option value={transcription.id} selected={transcription.id === ownTranscription}>
                 {transcription.label}
+              </option>
+            ))}
+          </select>
+        </label>
+      ) : null}
+      {speech && agent && (ownTranscription || global.transcription) === 'codex' ? (
+        <label
+          class="row"
+          id="transcription-fallback"
+          data-tip="If Codex audio runs out of quota, use original YouTube captions when available or transcribe locally"
+        >
+          <span class="setting-label">Transcription fallback</span>
+          <select
+            name="transcriptionFallback"
+            hx-post={`/channels/${channel.id}/transcription-fallback`}
+            {...target}
+          >
+            <option value="" selected={channel.transcriptionFallback === null}>
+              Global (
+              {
+                TRANSCRIPTION_FALLBACKS.find((option) => option.id === global.transcriptionFallback)
+                  ?.label
+              }
+              )
+            </option>
+            {TRANSCRIPTION_FALLBACKS.map((option) => (
+              <option value={option.id} selected={option.id === channel.transcriptionFallback}>
+                {option.label}
               </option>
             ))}
           </select>

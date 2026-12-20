@@ -11,6 +11,19 @@ import type {
   MediaSpeech,
 } from '../media-ingest/media-ingest-client.js';
 
+export class SubscriptionQuotaError extends Error {
+  constructor(
+    message: string,
+    readonly stage: 'transcription' | 'writer',
+  ) {
+    super(message);
+  }
+}
+
+function exhausted(job: MediaJob) {
+  return job.error?.code === 'subscription_quota_exhausted';
+}
+
 export interface MediaAnalysisRequest {
   source: MediaSource;
   provider: string;
@@ -77,8 +90,8 @@ export class MediaAnalyzer {
     let polls = 0;
     try {
       signal?.throwIfAborted();
-      // The same idempotency key replays a previous job; give a failed one another chance.
-      if (job.status === 'failed') {
+      // The same idempotency key replays a previous job; respect a terminal failure.
+      if (job.status === 'failed' && job.error?.retryable !== false && !exhausted(job)) {
         logEvent('info', 'media.retry', fields);
         job = await this.client.retry(job.id);
       }
@@ -133,6 +146,13 @@ function completed(job: MediaJob): MediaJob & { result: NonNullable<MediaJob['re
     const stderr = job.error?.details?.stderr;
     const output = typeof stderr === 'string' && stderr.trim() ? ` — ${stderr.trim()}` : '';
     const message = `Media Ingest job ${job.id} failed${failureContext(job.error)}: ${job.error?.message ?? 'no result'}${output}`;
+    if (exhausted(job)) {
+      const stage = job.error?.details?.stage ?? job.stage;
+      throw new SubscriptionQuotaError(
+        message,
+        stage === 'transcribing' ? 'transcription' : 'writer',
+      );
+    }
     // A retryable failure (source or provider briefly unavailable) is retried later with the
     // same key, which replays and retries this job; anything else fails the post.
     throw job.error?.retryable ? new TransientError(message) : new Error(message);

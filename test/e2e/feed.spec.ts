@@ -129,9 +129,14 @@ test('channel prompts and the media provider override global ones', async ({ pag
   await page.goto('/admin');
   const setting = page.locator('form.setting', { has: page.locator('#media_provider') });
   await expect(setting.locator('select')).toHaveValue('codex');
-  await setting.locator('select').selectOption('google-gemini');
-  await setting.locator('button[type=submit]').click();
-  await expect(setting.getByRole('button', { name: 'Clear Provider' })).toBeVisible();
+  const writerFallback = page.locator('#writer_fallback');
+  const speechFallback = page.locator('#transcription_fallback');
+  await expect(writerFallback).toHaveValue('off');
+  await expect(writerFallback.locator('option[value=codex]')).toBeDisabled();
+  await expect(speechFallback).toBeHidden();
+  await writerFallback.selectOption('claude-code');
+  await page.getByRole('button', { name: 'Save Writer fallback' }).click();
+  await expect(page.getByRole('button', { name: 'Clear Writer fallback' })).toBeVisible();
   const globalTranscription = page.locator('form.setting', { has: page.locator('#transcription') });
   await expect(globalTranscription.locator('select')).toHaveValue('auto');
   await globalTranscription.locator('select').selectOption('codex');
@@ -140,6 +145,21 @@ test('channel prompts and the media provider override global ones', async ({ pag
     globalTranscription.getByRole('button', { name: 'Clear Transcription' }),
   ).toBeVisible();
 
+  await expect(speechFallback).toHaveValue('off');
+  await speechFallback.selectOption('auto');
+  await page.getByRole('button', { name: 'Save Transcription fallback' }).click();
+  await expect(page.getByRole('button', { name: 'Clear Transcription fallback' })).toBeVisible();
+  await setting.locator('select').selectOption('claude-code');
+  await setting.locator('button[type=submit]').click();
+  await expect(writerFallback.locator('option:checked')).toBeDisabled();
+  await expect(writerFallback).toHaveValue('claude-code');
+  await expect(writerFallback.locator('option[value=codex]')).toBeEnabled();
+  await expect(page.locator('.htmx-settling')).toHaveCount(0);
+  await setting.locator('select').selectOption('google-gemini');
+  await setting.locator('button[type=submit]').click();
+  await expect(setting.getByRole('button', { name: 'Clear Provider' })).toBeVisible();
+  await expect(writerFallback).toBeHidden();
+  await expect(speechFallback).toBeHidden();
   await page.goto('/');
   await page.getByRole('link', { name: /Demo Channel/ }).click();
   await page.getByRole('button', { name: 'Prompts' }).click();
@@ -148,11 +168,27 @@ test('channel prompts and the media provider override global ones', async ({ pag
   await expect(provider.locator('option:checked')).toHaveText('Global (Gemini)');
   // Transcription is an agent provider's choice: hidden while Gemini analyzes the media.
   await expect(dialog.locator('#transcription')).toHaveCount(0);
+  await expect(dialog.locator('#writer-fallback')).toHaveCount(0);
   await provider.selectOption('claude-code');
   await expect(dialog.locator('#media-provider option:checked')).toHaveText('Claude Code');
   // The select arrives with the swap; htmx binds it once the swap settles.
   await expect(dialog.locator('#transcription')).toBeVisible();
   await expect(dialog.locator('.htmx-settling')).toHaveCount(0);
+  const writer = dialog.locator('#writer-fallback select');
+  const speech = dialog.locator('#transcription-fallback select');
+  await expect(writer.locator('option:checked')).toHaveText('Global (Claude Code · inactive)');
+  await expect(writer.locator('option[value=claude-code]')).toHaveCount(0);
+  await expect(speech.locator('option:checked')).toHaveText('Global (Captions or local Parakeet)');
+  for (const [control, target] of [
+    [writer, 'codex'],
+    [speech, 'auto'],
+  ] as const) {
+    for (const value of [target, 'off', '']) {
+      await control.selectOption(value);
+      await expect(control.locator('option[selected]')).toHaveAttribute('value', value);
+      await expect(dialog.locator('.htmx-settling')).toHaveCount(0);
+    }
+  }
   const transcription = dialog.locator('#transcription option:checked');
   await expect(transcription).toHaveText('Global (Codex audio (Astra))');
   const chooseTranscription = async (value: string) => {
@@ -163,6 +199,7 @@ test('channel prompts and the media provider override global ones', async ({ pag
   };
   await chooseTranscription('auto');
   await expect(transcription).toHaveText('Parakeet (local)');
+  await expect(speech).toHaveCount(0);
   // Back to the global choice, which the analysis below must send.
   await chooseTranscription('');
   await expect(transcription).toHaveText('Global (Codex audio (Astra))');
@@ -190,6 +227,10 @@ test('channel prompts and the media provider override global ones', async ({ pag
   await page.goto('/admin');
   await setting.getByRole('button', { name: 'Clear Provider' }).click();
   await expect(setting.locator('select')).toHaveValue('codex');
+  await page.getByRole('button', { name: 'Clear Writer fallback' }).click();
+  await expect(writerFallback).toHaveValue('off');
+  await page.getByRole('button', { name: 'Clear Transcription fallback' }).click();
+  await expect(speechFallback).toHaveValue('off');
   await globalTranscription.getByRole('button', { name: 'Clear Transcription' }).click();
   await expect(globalTranscription.locator('select')).toHaveValue('auto');
 });

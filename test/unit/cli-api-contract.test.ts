@@ -64,6 +64,8 @@ const channel: Channel = {
   reposts: false,
   mediaProvider: null,
   transcription: null,
+  writerFallback: null,
+  transcriptionFallback: null,
   createdAt: new Date('2026-01-01T00:00:00Z'),
 };
 

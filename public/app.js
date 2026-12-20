@@ -203,11 +203,30 @@ document.addEventListener('click', (event) => {
   }
 });
 
+// Admin saves each setting separately. Only a saved primary changes the available fallbacks.
+function syncFallbackChoices() {
+  const writer = document.getElementById('writer_fallback');
+  if (!writer) return;
+  const provider = document.querySelector('#media_provider option[selected]')?.value;
+  const agent = provider === 'codex' || provider === 'claude-code';
+  writer.form.style.display = agent ? '' : 'none';
+  for (const option of writer.options) {
+    option.disabled = option.value === provider;
+    option.hidden = option.disabled && !option.selected;
+    option.label = option.disabled ? `${option.text} (inactive)` : option.text;
+  }
+  const speech = document.querySelector('#transcription option[selected]')?.value;
+  document.getElementById('transcription_fallback').form.style.display =
+    agent && speech === 'codex' ? '' : 'none';
+}
+
 document.addEventListener('DOMContentLoaded', () => {
+  syncFallbackChoices();
   formatTimes(document);
   applyCollapsed(document);
 });
 document.addEventListener('htmx:load', (event) => {
+  syncFallbackChoices();
   formatTimes(event.detail.elt);
   applyCollapsed(event.detail.elt.parentNode ?? event.detail.elt);
   // A dialog fetched on demand (Edit link) opens once added and is dropped when closed.

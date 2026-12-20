@@ -1,4 +1,9 @@
-import { MEDIA_PROVIDERS, TRANSCRIPTIONS } from '../media-ingest/media-providers.js';
+import {
+  MEDIA_PROVIDERS,
+  TRANSCRIPTIONS,
+  WRITER_FALLBACKS,
+  TRANSCRIPTION_FALLBACKS,
+} from '../media-ingest/media-providers.js';
 
 interface SettingBase {
   key: string;
@@ -35,12 +40,28 @@ export const SETTINGS = [
     options: MEDIA_PROVIDERS,
   },
   {
+    key: 'writer_fallback',
+    label: 'Writer fallback',
+    group: 'Media Ingest',
+    kind: 'select',
+    hint: 'Try this writer if the primary writer runs out of quota. Skipped when both are the same.',
+    options: WRITER_FALLBACKS,
+  },
+  {
     key: 'transcription',
     label: 'Transcription',
     group: 'Media Ingest',
     kind: 'select',
     hint: 'For Codex and Claude Code. Parakeet runs locally; Codex audio is slower and uses the Codex quota, better with mixed languages, names and jargon. Parakeet uses a YouTube video’s own captions when it has them; Codex audio always listens; a channel can choose its own',
     options: TRANSCRIPTIONS,
+  },
+  {
+    key: 'transcription_fallback',
+    label: 'Transcription fallback',
+    group: 'Media Ingest',
+    kind: 'select',
+    hint: 'If Codex audio runs out of quota, use original YouTube captions when available or transcribe locally.',
+    options: TRANSCRIPTION_FALLBACKS,
   },
   { key: 'telegram_proxy_url', label: 'URL', group: 'Telegram proxy', kind: 'url' },
   {

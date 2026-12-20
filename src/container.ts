@@ -42,6 +42,8 @@ export function createContainer(sql: Sql, box: SecretBox, config: Config): Conta
     telegram_proxy_url: config.TELEGRAM_PROXY_URL,
     media_provider: DEFAULT_MEDIA_PROVIDER,
     transcription: DEFAULT_TRANSCRIPTION,
+    writer_fallback: 'off',
+    transcription_fallback: 'off',
   });
 
   const dbRefreshMs = config.MONITOR_DB_REFRESH_SECONDS * 1000;
