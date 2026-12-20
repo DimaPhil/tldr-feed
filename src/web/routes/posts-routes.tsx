@@ -8,6 +8,7 @@ import { HTTPException } from 'hono/http-exception';
 import { found, intParam, renderPage, requestOrigin } from '../http-helpers.js';
 import { PostCard } from '../views/components/post-card.js';
 import { ArticlePage } from '../views/pages/article-page.js';
+import { PostPage, PostView, type PostViewProps } from '../views/pages/post-page.js';
 
 /** An `Accept` header that asks for Markdown (and does not rule it out with `q=0`). */
 const wantsMarkdown = (c: Context) =>
@@ -16,10 +17,34 @@ const wantsMarkdown = (c: Context) =>
 export function postsRoutes(deps: WebDeps): Hono {
   const app = new Hono();
 
-  app.get('/posts/:id', async (c) => {
-    const post = found(await deps.posts.preview(intParam(c, 'id')));
-    return c.html(<PostCard post={post} />);
-  });
+  /** A post's card; `channel=1` names its channel, as the feed lists cards of every channel. */
+  const card = async (c: Context, id: number) => {
+    const post = found(await deps.posts.preview(id));
+    const channel = c.req.query('channel') ? await deps.channels.get(post.channelId) : null;
+    return c.html(<PostCard post={post} channel={channel ?? undefined} />);
+  };
+
+  const view = async (id: number): Promise<PostViewProps> => {
+    const post = found(await deps.posts.get(id));
+    const [channel, sections, neighbors] = await Promise.all([
+      deps.channels.get(post.channelId),
+      deps.sections.list(),
+      deps.posts.neighbors(post),
+    ]);
+    return { post, channel: found(channel), sections, neighbors };
+  };
+
+  /** What an analyze or stop answers: the post page's view when sent from it, else the card. */
+  const updated = async (c: Context, id: number) =>
+    c.req.header('HX-Target') === 'post-view'
+      ? c.html(<PostView {...await view(id)} />)
+      : card(c, id);
+
+  app.get('/posts/:id', async (c) =>
+    renderPage(c, <PostPage {...await view(intParam(c, 'id'))} />),
+  );
+  app.get('/posts/:id/view', async (c) => c.html(<PostView {...await view(intParam(c, 'id'))} />));
+  app.get('/posts/:id/card', (c) => card(c, intParam(c, 'id')));
 
   /** The Markdown twin: the article, or any analysed post's summary, for agents. */
   const markdown = async (c: Context) => {
@@ -35,9 +60,15 @@ export function postsRoutes(deps: WebDeps): Hono {
     if (wantsMarkdown(c)) return markdown(c);
     const post = found(await deps.posts.get(intParam(c, 'id')));
     const article = found(post.article);
-    const channel = found(await deps.channels.get(post.channelId));
+    const [channel, sections] = await Promise.all([
+      deps.channels.get(post.channelId),
+      deps.sections.list(),
+    ]);
     c.header('Vary', 'Accept');
-    return renderPage(c, <ArticlePage post={post} article={article} channel={channel} />);
+    return renderPage(
+      c,
+      <ArticlePage post={post} article={article} channel={found(channel)} sections={sections} />,
+    );
   });
 
   const transcriptMd = async (c: Context) => {
@@ -53,12 +84,20 @@ export function postsRoutes(deps: WebDeps): Hono {
   app.get('/posts/:id/transcript', async (c) => {
     if (wantsMarkdown(c)) return transcriptMd(c);
     const post = found(await deps.posts.get(intParam(c, 'id')));
-    const transcript = found(await deps.posts.transcript(post));
-    const channel = found(await deps.channels.get(post.channelId));
+    const [transcript, channel, sections] = await Promise.all([
+      deps.posts.transcript(post),
+      deps.channels.get(post.channelId),
+      deps.sections.list(),
+    ]);
     c.header('Vary', 'Accept');
     return renderPage(
       c,
-      <TranscriptPage post={post} channel={channel} segments={transcript.segments} />,
+      <TranscriptPage
+        post={post}
+        channel={found(channel)}
+        sections={sections}
+        segments={found(transcript).segments}
+      />,
     );
   });
 
@@ -78,13 +117,13 @@ export function postsRoutes(deps: WebDeps): Hono {
   app.post('/posts/:id/stop', async (c) => {
     const id = intParam(c, 'id');
     await deps.queue.stopAnalysis({ postId: id });
-    return c.html(<PostCard post={found(await deps.posts.preview(id))} />);
+    return updated(c, id);
   });
 
   app.post('/posts/:id/analyze', async (c) => {
     const id = intParam(c, 'id');
     await deps.queue.enqueue(id);
-    return c.html(<PostCard post={found(await deps.posts.preview(id))} />);
+    return updated(c, id);
   });
 
   return app;

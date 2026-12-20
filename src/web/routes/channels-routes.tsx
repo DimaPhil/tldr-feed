@@ -5,6 +5,7 @@ import { COLLECTION_SOURCE, isUnsorted } from '../../lib/collections.js';
 import { UserError, errorMessage } from '../../lib/errors.js';
 import { errorFields, logEvent } from '../../lib/log.js';
 import type { WebDeps } from '../deps.js';
+import { CHANNEL_KEYS, feedQuery, withParams } from '../feed-filter.js';
 import { formFields, found, intParam, renderPage, toast } from '../http-helpers.js';
 import { llmOptions } from '../llm-options.js';
 import { findToggle } from '../../sources/channel-options.js';
@@ -53,7 +54,7 @@ export function channelsRoutes(deps: WebDeps): Hono {
     };
   };
 
-  app.get('/', async (c) => {
+  app.get('/channels', async (c) => {
     const [channels, sections] = await Promise.all([
       deps.channels.listWithStats(),
       deps.sections.list(),
@@ -124,16 +125,18 @@ export function channelsRoutes(deps: WebDeps): Hono {
 
   app.get('/channels/:id', async (c) => {
     const channel = found(await deps.channels.get(intParam(c, 'id')));
+    const { params, filter } = feedQuery(c.req.query(), CHANNEL_KEYS);
+    const filtered = Object.keys(params).length > 0;
     const [page, categories, sections, prompts, globalPrompts, llmProviders, media, sites] =
       await Promise.all([
-        deps.feed.page(channel, null),
+        deps.feed.page(channel, null, filter),
         deps.categories.list(),
         deps.sections.list(),
         deps.prompts.list(channel.id),
         deps.prompts.list(null),
         llmOptions(deps.llms),
         globalMedia(),
-        isUnsorted(channel) ? deps.posts.sites(channel.id) : null,
+        isUnsorted(channel) && !filtered ? deps.posts.sites(channel.id) : null,
       ]);
     return renderPage(
       c,
@@ -148,14 +151,19 @@ export function channelsRoutes(deps: WebDeps): Hono {
         llmProviders={llmProviders}
         globalMedia={media}
         sites={sites}
+        params={params}
       />,
     );
   });
 
   app.get('/channels/:id/posts', async (c) => {
     const channel = found(await deps.channels.get(intParam(c, 'id')));
-    const { q = '', category = '', site = '', cursor = null } = c.req.query();
-    return postList(c, channel, feedFilter(q, category, site), cursor);
+    const query = c.req.query();
+    const { params } = feedQuery(query, CHANNEL_KEYS);
+    // A filter change (not "load more") keeps the address in step, for reloads and bookmarks.
+    if (c.req.header('HX-Trigger') === 'filters')
+      c.header('HX-Replace-Url', withParams(`/channels/${channel.id}`, params));
+    return postList(c, channel, params, query.cursor ?? null);
   });
 
   /** From the collection's own page: its first page again, with the new link on top. */
@@ -292,7 +300,7 @@ export function channelsRoutes(deps: WebDeps): Hono {
   /** Syncs now and re-renders the (filtered) feed and the status dot, also when the sync fails. */
   app.post('/channels/:id/sync', async (c) => {
     const id = intParam(c, 'id');
-    const { q = '', category = '' } = await formFields(c);
+    const { params } = feedQuery(await formFields(c), CHANNEL_KEYS);
     const before = await synced(id);
     try {
       const added = await deps.monitor.check(before);
@@ -301,27 +309,24 @@ export function channelsRoutes(deps: WebDeps): Hono {
       toast(c, `Check failed: ${errorMessage(error)}`, true);
     }
     const channel = (await deps.channels.get(id)) ?? before;
-    return postList(c, channel, feedFilter(q, category), null, true);
+    return postList(c, channel, params, null, true);
   });
 
   const postList = async (
     c: Context,
     channel: Channel,
-    filter: Record<string, string>,
+    params: Record<string, string>,
     cursor: string | null,
     withStatus = false,
   ) => {
-    const page = await deps.feed.page(channel, cursor, {
-      query: filter.q,
-      category: filter.category,
-      site: filter.site,
-    });
+    const { filter } = feedQuery(params, CHANNEL_KEYS);
+    const page = await deps.feed.page(channel, cursor, filter);
     // Unsorted unfiltered from the top: grouped by site again.
-    const grouped = isUnsorted(channel) && cursor === null && Object.keys(filter).length === 0;
+    const grouped = isUnsorted(channel) && cursor === null && Object.keys(params).length === 0;
     const sites = grouped ? await deps.posts.sites(channel.id) : null;
     return c.html(
       <>
-        <ChannelPosts channelId={channel.id} page={page} filter={filter} sites={sites} />
+        <ChannelPosts channelId={channel.id} page={page} filter={params} sites={sites} />
         {withStatus ? <CheckStatus channel={channel} id="check-status" oob /> : null}
       </>,
     );
@@ -329,16 +334,9 @@ export function channelsRoutes(deps: WebDeps): Hono {
 
   app.delete('/channels/:id', async (c) => {
     await deps.channels.delete(intParam(c, 'id'));
-    c.header('HX-Redirect', '/');
+    c.header('HX-Redirect', '/channels');
     return c.body(null, 204);
   });
 
   return app;
-}
-
-/** Non-empty filter params, as the feed and "load more" links take them. */
-function feedFilter(q: string, category: string, site = ''): Record<string, string> {
-  return Object.fromEntries(
-    Object.entries({ q, category, site }).filter(([, value]) => value.trim()),
-  );
 }

@@ -9,6 +9,7 @@ import {
   storedSegments,
 } from '../article/article.js';
 import type { PostTranscript } from '../article/transcript.js';
+import type { ContentType } from '../domain/content-type.js';
 import {
   type FetchedPost,
   type Post,
@@ -45,6 +46,10 @@ export interface PostFilter {
   category?: string;
   /** Host of the post's link without `www.` (see `SITE`). */
   site?: string;
+  /** Any of these statuses. */
+  statuses?: PostStatus[];
+  /** Posts holding media of this type; `text`: posts with text. */
+  contentType?: ContentType;
 }
 
 /** A post's site: the host of its link, without `www.`. */
@@ -53,6 +58,8 @@ const SITE = sql<string>`coalesce(substring(posts.url from '^[a-zA-Z][a-zA-Z0-9+
 /** Filters across channels, as the read API takes them. */
 export interface PostListFilter extends PostFilter {
   channelId?: number;
+  /** Channels of this section. */
+  sectionId?: number;
   status?: PostStatus;
   /** Published at or after this time. */
   since?: Date;
@@ -61,6 +68,18 @@ export interface PostListFilter extends PostFilter {
 export interface PostPageCursor {
   publishedAt: Date;
   id: number;
+}
+
+/** Where a page of finished posts continues: after this post, by when its run ended. */
+export interface FinishedCursor {
+  finishedAt: Date;
+  id: number;
+}
+
+/** The posts published just before and after one in its channel. */
+export interface PostNeighbors {
+  newer: number | null;
+  older: number | null;
 }
 
 /** A post the jobs dashboard lists: its queue times besides the preview. */
@@ -478,8 +497,35 @@ export class PostsRepo {
       query = query.where(sql<boolean>`posts.categories @> array[${filter.category}]::text[]`);
     if (filter.site !== undefined) query = query.where(sql<boolean>`${SITE} = ${filter.site}`);
     if (filter.status) query = query.where('status', '=', filter.status);
+    if (filter.statuses?.length) query = query.where('status', 'in', filter.statuses);
     if (filter.since) query = query.where('publishedAt', '>=', filter.since);
+    if (filter.sectionId !== undefined)
+      query = query.where('channelId', 'in', (eb) =>
+        eb.selectFrom('channels').select('id').where('sectionId', '=', filter.sectionId!),
+      );
+    const type = filter.contentType;
+    if (type === 'text') query = query.where('text', '<>', '');
+    else if (type)
+      query = query.where(({ exists, selectFrom }) =>
+        exists(
+          selectFrom('postMedia as typed')
+            .select('typed.id')
+            .whereRef('typed.postId', '=', 'posts.id')
+            .where('typed.contentType', '=', type),
+        ),
+      );
     return (await query.limit(limit).execute()).map((row) => toPost(row, storedPreview));
+  }
+
+  /** The channel's posts published right after and right before this one, in one query. */
+  async neighbors(post: Pick<Post, 'id' | 'channelId' | 'publishedAt'>): Promise<PostNeighbors> {
+    const at = sql`(${post.publishedAt}::timestamptz, ${post.id}::integer)`;
+    const { rows } = await sql<PostNeighbors>`select
+        (select id from posts where channel_id = ${post.channelId} and (published_at, id) > ${at}
+          order by published_at, id limit 1) as newer,
+        (select id from posts where channel_id = ${post.channelId} and (published_at, id) < ${at}
+          order by published_at desc, id desc limit 1) as older`.execute(this.db);
+    return rows[0] ?? { newer: null, older: null };
   }
 
   /**
@@ -575,6 +621,37 @@ export class PostsRepo {
       .orderBy(sql`coalesce(claimed_at, retry_at, queued_at)`, 'asc')
       .orderBy('finishedAt', 'desc')
       .orderBy('id')
+      .limit(limit)
+      .execute();
+    return rows.map((row) => ({
+      ...toPost(row, storedPreview),
+      queuedAt: row.queuedAt,
+      startedAt: row.startedAt,
+      finishedAt: row.finishedAt,
+    }));
+  }
+
+  /**
+   * Done and failed posts newest first by when their last run ended, of every channel or one;
+   * the board's Finished tab. Pages by `(finished_at, id)` along `posts_finished_desc_idx`.
+   */
+  async finished(
+    limit: number,
+    before: FinishedCursor | null,
+    channelId?: number,
+  ): Promise<PostActivity[]> {
+    let query = selectPosts(this.db, true)
+      .clearOrderBy()
+      .select(['queuedAt', 'startedAt', 'finishedAt'])
+      // Literal, so the planner matches `posts_finished_desc_idx` without knowing parameters.
+      .where(sql<boolean>`status in ('done', 'failed')`)
+      .where('finishedAt', 'is not', null);
+    if (channelId !== undefined) query = query.where('channelId', '=', channelId);
+    if (before)
+      query = query.where(sql<boolean>`(finished_at, id) < (${before.finishedAt}, ${before.id})`);
+    const rows = await query
+      .orderBy('finishedAt', 'desc')
+      .orderBy('id', 'desc')
       .limit(limit)
       .execute();
     return rows.map((row) => ({

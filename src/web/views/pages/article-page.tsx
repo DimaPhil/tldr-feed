@@ -1,18 +1,19 @@
 import { type Article, formatTimestamp } from '../../../article/article.js';
-import type { Channel, Post } from '../../../domain/models.js';
+import type { Channel, Post, Section } from '../../../domain/models.js';
 import { youtubeWatchUrl } from '../../../sources/youtube/timestamps.js';
 import { AtLink, FrameImage, Inline, Takeaways, articleUrl } from '../components/article.js';
-import { ArticleFooter, ArticleHeader } from '../components/article-frame.js';
+import { ArticleFooter, PostHeader } from '../components/article-frame.js';
 import { Layout } from '../layout.js';
 
 interface Props {
   post: Post;
   article: Article;
   channel: Channel;
+  sections: Section[];
 }
 
 /** A video's analysis as a readable article: rendered from the stored JSON, never as markup. */
-export function ArticlePage({ post, article, channel }: Props) {
+export function ArticlePage({ post, article, channel, sections }: Props) {
   const watchUrl = youtubeWatchUrl(post);
   return (
     <Layout
@@ -24,7 +25,7 @@ export function ArticlePage({ post, article, channel }: Props) {
         class="article"
         lang={/^[a-z]{2,3}(-[a-z0-9]+)*$/i.test(article.language) ? article.language : undefined}
       >
-        <ArticleHeader post={post} channel={channel} current="article" />
+        <PostHeader post={post} channel={channel} sections={sections} current="article" />
         {article.dek ? (
           <p class="dek">
             <Inline text={article.dek} />

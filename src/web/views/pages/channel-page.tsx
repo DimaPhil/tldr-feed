@@ -11,7 +11,9 @@ import { ChannelPosts } from '../components/post-list.js';
 import { LinkTitleInput } from '../components/link-forms.js';
 import { SectionPicker } from '../components/section-picker.js';
 import { type ProviderOption, PromptRow } from '../components/prompt-row.js';
+import { type FeedKey, STATUS_OPTIONS, TYPE_OPTIONS } from '../../feed-filter.js';
 import { Layout } from '../layout.js';
+import { FilterSelect } from '../components/filter-select.js';
 
 interface Props {
   channel: Channel;
@@ -26,10 +28,12 @@ interface Props {
   globalMedia: GlobalMedia;
   /** Unsorted's sites, which group its links; null elsewhere. */
   sites: SiteCount[] | null;
+  /** The filters from the URL. */
+  params: Partial<Record<FeedKey, string>>;
 }
 
 export function ChannelPage(props: Props) {
-  const { channel, source, page, categories, sections } = props;
+  const { channel, source, page, categories, sections, params } = props;
   // A collection of saved links: links are added by hand, there is no source to check.
   const collection = Boolean(source.postFromLink);
   return (
@@ -110,7 +114,8 @@ export function ChannelPage(props: Props) {
         </div>
       </div>
       <form
-        class="filters"
+        id="filters"
+        class="filters wrap"
         hx-get={`/channels/${channel.id}/posts`}
         hx-trigger="input delay:400ms, change, submit"
         hx-target="#posts"
@@ -118,19 +123,37 @@ export function ChannelPage(props: Props) {
       >
         <label class="search">
           <Icon name="search" />
-          <input type="search" name="q" placeholder="Search" aria-label="Search posts" />
+          <input
+            type="search"
+            name="q"
+            value={params.q ?? ''}
+            placeholder="Search"
+            aria-label="Search posts"
+          />
         </label>
+        {params.site ? <input type="hidden" name="site" value={params.site} /> : null}
         {categories.length > 0 ? (
-          <select name="category" aria-label="Category">
-            <option value="">All categories</option>
-            {categories.map((category) => (
-              <option value={category.name}>{category.name}</option>
-            ))}
-          </select>
+          <FilterSelect
+            name="category"
+            label="Category"
+            value={params.category}
+            options={[['', 'All categories'], ...categories.map((c) => [c.name, c.name] as const)]}
+          />
+        ) : null}
+        <FilterSelect name="status" label="Status" value={params.status} options={STATUS_OPTIONS} />
+        {source.contentTypes.length > 1 ? (
+          <FilterSelect
+            name="type"
+            label="Content type"
+            value={params.type}
+            options={TYPE_OPTIONS.filter(
+              ([type]) => !type || (source.contentTypes as readonly string[]).includes(type),
+            )}
+          />
         ) : null}
       </form>
       <div id="posts" class="posts">
-        <ChannelPosts channelId={channel.id} page={page} filter={{}} sites={props.sites} />
+        <ChannelPosts channelId={channel.id} page={page} filter={params} sites={props.sites} />
       </div>
       <PromptsDialog {...props} />
       {collection ? (

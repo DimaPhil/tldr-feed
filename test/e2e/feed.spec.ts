@@ -74,7 +74,7 @@ test('admin configures integrations, categories and global prompts', async ({ pa
 });
 
 test('adding a channel previews its latest posts', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/channels');
   await page.getByRole('button', { name: 'Add' }).click();
   await page.getByLabel('Channel').fill('@nobody');
   await expect(page.locator('#preview .error')).toBeVisible();
@@ -99,8 +99,12 @@ test('adding a channel previews its latest posts', async ({ page }) => {
 });
 
 test('channel view pages through history and filters', async ({ page }) => {
-  await page.goto('/');
-  await page.getByRole('link', { name: /Demo Channel/ }).click();
+  await page.goto('/channels');
+  // The whole row opens the channel, not only its name.
+  await page
+    .locator('.channel-row', { hasText: 'Demo Channel' })
+    .click({ position: { x: 4, y: 4 } });
+  await expect(page).toHaveURL(/\/channels\/\d+$/);
   await expect(page.locator('article.post')).toHaveCount(20);
   await page.getByRole('button', { name: 'Load more' }).click();
   await expect(page.locator('article.post')).toHaveCount(25);
@@ -109,10 +113,15 @@ test('channel view pages through history and filters', async ({ page }) => {
   await page.getByLabel('Search posts').fill('widget 7');
   await expect(page.locator('article.post')).toHaveCount(1);
   await expect(page.locator('article.post')).toContainText('Widget update 7');
+  // The filter lives in the address: a reload keeps it.
+  await expect(page).toHaveURL(/\?q=widget\+7$/);
+  await page.reload();
+  await expect(page.getByLabel('Search posts')).toHaveValue('widget 7');
+  await expect(page.locator('article.post')).toHaveCount(1);
 });
 
 test('analyzing a post combines media and text analysis', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/channels');
   await page.getByRole('link', { name: /Demo Channel/ }).click();
   const post = page.locator('article.post', { hasText: 'Widget update 25' });
   await post.getByRole('button', { name: 'Analyze' }).click();
@@ -160,7 +169,7 @@ test('channel prompts and the media provider override global ones', async ({ pag
   await expect(setting.getByRole('button', { name: 'Clear Provider' })).toBeVisible();
   await expect(writerFallback).toBeHidden();
   await expect(speechFallback).toBeHidden();
-  await page.goto('/');
+  await page.goto('/channels');
   await page.getByRole('link', { name: /Demo Channel/ }).click();
   await page.getByRole('button', { name: 'Prompts' }).click();
   const dialog = page.locator('#prompts-dialog');
@@ -236,7 +245,7 @@ test('channel prompts and the media provider override global ones', async ({ pag
 });
 
 test('auto-follow analyzes new posts automatically', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/channels');
   const toggle = page.getByRole('switch', { name: 'Auto-follow' });
   await toggle.click();
   await expect(page.getByRole('switch', { name: 'Auto-follow' })).toHaveAttribute(
@@ -268,7 +277,7 @@ test('sync fills bursts larger than one page', async ({ page }) => {
   for (let i = 0; i < 25; i++) {
     await page.request.post(`${FAKE}/control/telegram/messages`, { data: { text: `Burst ${i}` } });
   }
-  await page.goto('/');
+  await page.goto('/channels');
   await page.goto((await page.getByRole('link', { name: /Demo Channel/ }).getAttribute('href'))!);
   await page.getByRole('button', { name: 'Check for new posts' }).click();
   await expect(page.locator('#toast')).toHaveText(/new post|No new posts/);
@@ -288,7 +297,7 @@ test('renaming a category retags analyzed posts', async ({ page }) => {
   await name.press('Tab');
   expect((await saved).ok()).toBe(true);
 
-  await page.goto('/');
+  await page.goto('/channels');
   await page.goto((await page.getByRole('link', { name: /Demo Channel/ }).getAttribute('href'))!);
   await page.getByLabel('Category').selectOption('Devices');
   await expect(page.locator('article.post').first().locator('.tag')).toHaveText('Devices');
@@ -299,7 +308,7 @@ test('channels are grouped into Slack-style sections', async ({ page }) => {
     page.locator('.channel-group', { has: page.locator('.group-name', { hasText: name }) });
   const names = page.locator('.channel-group .group-name');
 
-  await page.goto('/');
+  await page.goto('/channels');
   for (const name of ['Gadget news', 'Second']) {
     await page.getByRole('button', { name: 'New section' }).click();
     const dialog = page.locator('#new-section');
@@ -354,7 +363,7 @@ test('channels are grouped into Slack-style sections', async ({ page }) => {
   await expect(page.locator('#section-picker summary')).toHaveText('Gadget news');
   page.once('dialog', (dialog) => void dialog.accept());
   await page.getByRole('button', { name: 'Delete channel' }).click();
-  await expect(page).toHaveURL(/\/$/);
+  await expect(page).toHaveURL(/\/channels$/);
 
   // The section is analysis context and can be changed from the channel page.
   await page.goto((await page.getByRole('link', { name: /Demo Channel/ }).getAttribute('href'))!);
@@ -387,7 +396,7 @@ test('channels are grouped into Slack-style sections', async ({ page }) => {
 });
 
 test('favicons are served', async ({ page }) => {
-  await page.goto('/');
+  await page.goto('/channels');
   const hrefs = await page
     .locator('link[rel~=icon]')
     .evaluateAll((links) => links.map((link) => (link as HTMLLinkElement).href));
@@ -612,8 +621,41 @@ test('a YouTube video analyzed by Codex becomes an article with a frame', async 
   expect((await page.request.get(frameUrl)).headers()['content-type']).toBe('image/webp');
   await page.goto(pageUrl);
 
+  // The post's own page: its views, analysis and Media Ingest job, also after success.
+  await article.getByRole('link', { name: 'Post', exact: true }).click();
+  await expect(page).toHaveURL(/\/posts\/\d+$/);
+  const postView = page.locator('#post-view');
+  await expect(postView.locator('h1')).toHaveText('How the widget is built');
+  await expect(
+    postView.getByRole('link', { name: 'Media Ingest job', exact: true }),
+  ).toHaveAttribute('href', /^\/media-jobs\//);
+  await expect(postView.locator('.facts')).toContainText('Codex (fake)');
+  const postUrl = page.url();
+
+  // Jobs → Finished lists it and leads back to it.
+  await page.goto('/jobs');
+  await page.getByRole('link', { name: 'Finished', exact: true }).click();
+  await expect(page).toHaveURL(/\/jobs\/finished$/);
+  await page.locator('.job-title', { hasText: 'How the widget is built' }).first().click();
+  await expect(page).toHaveURL(postUrl);
+
+  // The feed lists the posts of every channel; its filters live in the address.
+  await page.goto('/');
+  await expect(page.locator('article.post .post-channel').first()).toBeVisible();
+  await page.getByLabel('Status').selectOption('done');
+  await expect(page).toHaveURL(/\?status=done$/);
+  await expect(page.locator('article.post').first()).toHaveAttribute('data-status', 'done');
+  await page.reload();
+  await expect(page.getByLabel('Status')).toHaveValue('done');
+  await expect(page.locator('.posts .day').first()).toBeVisible();
+
   // Readable measure on a phone: no horizontal scrolling.
+  await page.goto(pageUrl);
   await page.setViewportSize({ width: 375, height: 700 });
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+  await page.goto(postUrl);
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
+  await page.goto('/');
   expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(375);
 });
 
@@ -629,7 +671,7 @@ test('a saved web page lands in Unsorted or a new collection and becomes an arti
     ).filter((r) => r.path === '/mi/v1/jobs');
   const dialog = page.locator('#add-channel');
   const openWebTab = async () => {
-    await page.goto('/');
+    await page.goto('/channels');
     await page.getByRole('button', { name: 'Add', exact: true }).click();
     await dialog.getByText('Web', { exact: true }).click();
   };
@@ -710,7 +752,7 @@ test('a saved web page lands in Unsorted or a new collection and becomes an arti
   await expect(page.locator('h1')).toHaveText('Accent course');
 
   // Collections are listed with the channels, without a follow switch or a check status.
-  await page.goto('/');
+  await page.goto('/channels');
   for (const name of ['Unsorted', 'Accent course']) {
     const row = page.locator('.channel-row', { hasText: name });
     await expect(row.locator('.stats')).toHaveText(name === 'Unsorted' ? '1/1' : '2/2');
@@ -730,7 +772,7 @@ test('saved links are named, grouped by site in Unsorted, found by name and move
   page,
 }) => {
   const dialog = page.locator('#add-channel');
-  await page.goto('/');
+  await page.goto('/channels');
   await page.getByRole('button', { name: 'Add', exact: true }).click();
   await dialog.getByText('Web', { exact: true }).click();
   await dialog.getByLabel('Channel', { exact: true }).fill('pages.test/talk-1');
@@ -770,7 +812,7 @@ test('saved links are named, grouped by site in Unsorted, found by name and move
   await expect(page.locator('dialog[data-modal]')).toHaveCount(0);
   await expect(card).toHaveCount(0);
 
-  await page.goto('/');
+  await page.goto('/channels');
   await page.locator('.channel-row', { hasText: 'Speech course' }).click();
   await expect(page.locator('h1')).toHaveText('Speech course');
   await expect(card.locator('.post-title')).toHaveText('Intensive, day 1');
@@ -780,11 +822,12 @@ test('saved links are named, grouped by site in Unsorted, found by name and move
   await edit.getByLabel('Name', { exact: true }).fill('');
   await edit.getByRole('button', { name: 'Save' }).click();
   await expect(card).toHaveCount(1);
-  await expect(card.locator('.post-title')).toHaveCount(0);
+  // No given name: the card is headed by its article's title, if any.
+  await expect(card.locator('.post-title:not(.post-headline)')).toHaveCount(0);
   await expect(card.locator('.links')).toHaveText('pages.test/talk-1');
 
   // Unsorted, down to one site, lists its link without groups.
-  await page.goto('/');
+  await page.goto('/channels');
   await page.locator('.channel-row', { hasText: 'Unsorted' }).click();
   await expect(page.locator('.site-group')).toHaveCount(0);
   await expect(card.locator('.links')).toHaveText('other.test/clip.mp4');

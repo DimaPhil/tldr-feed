@@ -145,7 +145,14 @@ function SectionActions({ section }: { section: Section }) {
 function ChannelRow(props: { channel: ChannelWithStats; label: string; collection: boolean }) {
   const { channel, label, collection } = props;
   return (
-    <li class="channel-row" draggable="true" data-channel-id={channel.id}>
+    <li
+      class="channel-row"
+      draggable="true"
+      data-channel-id={channel.id}
+      data-provider={collection ? 'collection' : channel.provider}
+      data-failed={channel.failed > 0 ? 'true' : undefined}
+      data-name={`${channel.title} ${channel.handle}`.toLowerCase()}
+    >
       <a class="channel-link" href={`/channels/${channel.id}`}>
         <ChannelAvatar channel={channel} label={label} />
         <span class="title">{channel.title}</span>

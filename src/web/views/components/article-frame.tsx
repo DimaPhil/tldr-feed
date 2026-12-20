@@ -1,24 +1,46 @@
 import { formatDuration, languageName, readingMinutes } from '../../../article/transcript.js';
-import type { Channel, Post } from '../../../domain/models.js';
+import type { Channel, Post, Section } from '../../../domain/models.js';
 import { isHttpUrl } from '../../../lib/links.js';
 import { mediaProviderLabel } from '../../../media-ingest/media-providers.js';
 import { youtubeWatchUrl } from '../../../sources/youtube/timestamps.js';
 import { articleUrl, transcriptUrl } from './article.js';
 import { Icon } from './icon.js';
+import { finishedJobId, jobUrl, mediaJobId, postHeadline, postUrl } from './post-card.js';
 import { TimeAgo } from './time-ago.js';
 
-/** What the article and transcript pages share on top: where it is from, the title, the views. */
-export function ArticleHeader(props: {
+/**
+ * What the post, article and transcript pages share on top: where the post is from (its
+ * channel's section, which opens the feed of that section, and the channel), the title and the
+ * views of the post.
+ */
+export function PostHeader(props: {
   post: Post;
   channel: Channel;
-  current: 'article' | 'transcript';
+  sections: Section[];
+  current: 'post' | 'article' | 'transcript';
 }) {
-  const { post, channel, current } = props;
+  const { post, channel, sections, current } = props;
   const { article, transcript } = post;
+  const section = sections.find((item) => item.id === channel.sectionId);
+  const tab = (view: typeof current, url: string, label: string) => (
+    <a href={url} aria-current={current === view ? 'page' : undefined}>
+      {label}
+    </a>
+  );
   return (
     <>
       <p class="article-meta">
-        <a href={`/channels/${channel.id}`}>{channel.title}</a>
+        <span class="crumbs">
+          {section ? (
+            <>
+              <a href={`/?section=${section.id}`} data-tip="Posts of this section">
+                {section.name}
+              </a>
+              <span aria-hidden="true">›</span>
+            </>
+          ) : null}
+          <a href={`/channels/${channel.id}`}>{channel.title}</a>
+        </span>
         <TimeAgo date={post.publishedAt} />
         {article ? <span>{readingMinutes(article)} min read</span> : null}
         {transcript ? (
@@ -27,21 +49,17 @@ export function ArticleHeader(props: {
           </span>
         ) : null}
         {post.categories.map((category) => (
-          <span class="tag">{category}</span>
+          <a class="tag" href={`/?${new URLSearchParams({ category })}`}>
+            {category}
+          </a>
         ))}
       </p>
-      <h1>{article?.title ?? channel.title}</h1>
-      {article && transcript ? (
+      <h1>{current === 'post' ? postHeadline(post, 200) : (article?.title ?? channel.title)}</h1>
+      {article || transcript ? (
         <nav class="article-tabs" aria-label="Views">
-          <a href={articleUrl(post)} aria-current={current === 'article' ? 'page' : undefined}>
-            Article
-          </a>
-          <a
-            href={transcriptUrl(post)}
-            aria-current={current === 'transcript' ? 'page' : undefined}
-          >
-            Transcript
-          </a>
+          {tab('post', postUrl(post), 'Post')}
+          {article ? tab('article', articleUrl(post), 'Article') : null}
+          {transcript ? tab('transcript', transcriptUrl(post), 'Transcript') : null}
         </nav>
       ) : null}
     </>
@@ -51,6 +69,7 @@ export function ArticleHeader(props: {
 /** The way to the video and how the page was made. */
 export function ArticleFooter({ post }: { post: Post }) {
   const { transcript } = post;
+  const job = finishedJobId(post) ?? mediaJobId(post);
   const made = transcript
     ? [
         transcript.language ? `Spoken language: ${languageName(transcript.language)}` : '',
@@ -83,6 +102,12 @@ export function ArticleFooter({ post }: { post: Post }) {
             </>
           )}
         </a>
+        {job ? (
+          <a class="btn ghost" href={jobUrl(job)} target="_blank" rel="noopener">
+            <Icon name="job" />
+            Media Ingest job
+          </a>
+        ) : null}
         <a class="btn ghost" href={`${articleUrl(post)}.md`} data-tip="The article as Markdown">
           Markdown
         </a>

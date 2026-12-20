@@ -220,10 +220,83 @@ function syncFallbackChoices() {
     agent && speech === 'codex' ? '' : 'none';
 }
 
+// The Channels page filter narrows the rows in place; a section with no match hides.
+function filterChannels() {
+  const form = document.getElementById('channel-filter');
+  if (!form) return;
+  const q = form.elements.q.value.trim().toLowerCase();
+  const provider = form.elements.provider.value;
+  const state = form.elements.state.value;
+  const active = Boolean(q || provider || state);
+  for (const row of document.querySelectorAll('.channel-row')) {
+    const followed = row.querySelector('.switch')?.getAttribute('aria-checked') === 'true';
+    const show =
+      (!q || row.dataset.name.includes(q)) &&
+      (!provider || row.dataset.provider === provider) &&
+      (!state ||
+        (state === 'followed' && followed) ||
+        (state === 'unfollowed' && !followed && row.dataset.provider !== 'collection') ||
+        (state === 'failed' && row.dataset.failed === 'true') ||
+        (state === 'error' && Boolean(row.querySelector('.dot.error'))));
+    row.hidden = !show;
+  }
+  for (const group of document.querySelectorAll('.channel-group')) {
+    group.classList.toggle('filtered', active);
+    group.hidden = active && !group.querySelector('.channel-row:not([hidden])');
+  }
+}
+document.addEventListener('input', (event) => {
+  if (event.target.closest('#channel-filter')) filterChannels();
+});
+
+// The feed's cards under a heading per local day.
+const dayFormat = new Intl.DateTimeFormat(undefined, {
+  weekday: 'long',
+  month: 'long',
+  day: 'numeric',
+});
+function dayLabel(date) {
+  const today = new Date();
+  const yesterday = new Date(today);
+  yesterday.setDate(today.getDate() - 1);
+  if (date.toDateString() === today.toDateString()) return 'Today';
+  if (date.toDateString() === yesterday.toDateString()) return 'Yesterday';
+  const label = dayFormat.format(date);
+  return date.getFullYear() === today.getFullYear() ? label : `${label}, ${date.getFullYear()}`;
+}
+function markDays() {
+  for (const list of document.querySelectorAll('.posts.dated')) {
+    for (const heading of list.querySelectorAll(':scope > .day')) heading.remove();
+    let last = null;
+    for (const card of list.querySelectorAll(':scope > article.post')) {
+      const time = card.querySelector('.post-permalink time[datetime]');
+      if (!time) continue;
+      const date = new Date(time.getAttribute('datetime'));
+      if (date.toDateString() === last) continue;
+      last = date.toDateString();
+      const heading = document.createElement('h2');
+      heading.className = 'day';
+      heading.textContent = dayLabel(date);
+      card.before(heading);
+    }
+  }
+}
+
+// A dropdown that submits its form when changed (Jobs → Finished: the channel).
+document.addEventListener('change', (event) => {
+  if (event.target.matches('select[data-autosubmit]')) event.target.form.requestSubmit();
+});
+
 document.addEventListener('DOMContentLoaded', () => {
   syncFallbackChoices();
   formatTimes(document);
   applyCollapsed(document);
+  filterChannels();
+  markDays();
+});
+document.addEventListener('htmx:afterSettle', () => {
+  filterChannels();
+  markDays();
 });
 document.addEventListener('htmx:load', (event) => {
   syncFallbackChoices();

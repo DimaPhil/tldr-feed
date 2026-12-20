@@ -33,10 +33,44 @@ export function ChannelsPage({ channels, sections, sources }: Props) {
           </button>
         </div>
       </div>
+      {channels.length > 0 ? <ChannelFilter sources={sources} /> : null}
       <ChannelGroups sections={sections} channels={channels} sources={sources} />
       <NewSectionDialog />
       <AddChannelDialog sources={sources} sections={sections} />
     </Layout>
+  );
+}
+
+/** Narrows the rows in place (`app.js`): by name or handle, source, follow and failures. */
+function ChannelFilter({ sources }: { sources: SourceProvider[] }) {
+  return (
+    <form id="channel-filter" class="filters wrap" onsubmit="return false">
+      <label class="search">
+        <Icon name="search" />
+        <input
+          type="search"
+          name="q"
+          placeholder="Filter channels"
+          aria-label="Filter channels"
+          autocomplete="off"
+        />
+      </label>
+      <select name="provider" aria-label="Source">
+        <option value="">All sources</option>
+        {sources.map((source) => (
+          <option value={source.postFromLink ? 'collection' : source.id}>
+            {source.postFromLink ? 'Collections' : source.label}
+          </option>
+        ))}
+      </select>
+      <select name="state" aria-label="State">
+        <option value="">Any state</option>
+        <option value="followed">Auto-followed</option>
+        <option value="unfollowed">Not followed</option>
+        <option value="failed">With failed posts</option>
+        <option value="error">Last check failed</option>
+      </select>
+    </form>
   );
 }
 

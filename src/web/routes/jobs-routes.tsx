@@ -1,17 +1,34 @@
 import { type Context, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
-import type { PostScope } from '../../db/posts-repo.js';
+import type { FinishedCursor, PostScope } from '../../db/posts-repo.js';
 import { UserError } from '../../lib/errors.js';
 import { joinUrl } from '../../lib/http.js';
 import { logEvent } from '../../lib/log.js';
 import type { WebDeps } from '../deps.js';
 import { formFields, renderPage } from '../http-helpers.js';
 import {
+  type FinishedProps,
+  FinishedRows,
   type JobGroup,
   JobsBoard,
   type JobsBoardProps,
+  JobsFinishedPage,
   JobsPage,
 } from '../views/pages/jobs-page.js';
+
+/** Finished posts per page of the Finished tab. */
+const FINISHED_PAGE = 50;
+
+const encodeFinished = (post: { finishedAt: Date | null; id: number }) =>
+  `${post.finishedAt!.toISOString()}_${post.id}`;
+
+function decodeFinished(cursor: string | undefined): FinishedCursor | null {
+  const match = cursor ? /^(.+)_(\d+)$/.exec(cursor) : null;
+  const finishedAt = match ? new Date(match[1]!) : null;
+  return match && finishedAt && !Number.isNaN(finishedAt.getTime())
+    ? { finishedAt, id: Number(match[2]) }
+    : null;
+}
 
 /** Failed (and stopped) posts stay on the board this long. */
 const RECENT_HOURS = 24;
@@ -104,6 +121,25 @@ export function jobsRoutes(deps: WebDeps): Hono {
   });
 
   app.get('/jobs', async (c) => renderPage(c, <JobsPage {...await board()} />));
+
+  /** A page of finished posts, after `cursor`, of one channel (`channel`) or all. */
+  const finished = async (c: Context): Promise<FinishedProps> => {
+    const { channel = '', cursor } = c.req.query();
+    const channelId = Number(channel);
+    const scoped = Number.isSafeInteger(channelId) && channelId > 0 ? channelId : null;
+    const [rows, channels] = await Promise.all([
+      deps.posts.finished(FINISHED_PAGE + 1, decodeFinished(cursor), scoped ?? undefined),
+      deps.channels.list(),
+    ]);
+    const posts = rows.slice(0, FINISHED_PAGE);
+    const next = rows.length > FINISHED_PAGE ? encodeFinished(posts.at(-1)!) : null;
+    return { posts, next, channels, channelId: scoped };
+  };
+
+  app.get('/jobs/finished', async (c) =>
+    renderPage(c, <JobsFinishedPage {...await finished(c)} />),
+  );
+  app.get('/jobs/finished/rows', async (c) => c.html(<FinishedRows {...await finished(c)} />));
   app.get('/jobs/board', renderBoard);
 
   app.post('/jobs/stop', async (c) => {

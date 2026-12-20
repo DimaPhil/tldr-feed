@@ -130,3 +130,27 @@ describe('Retry badge', () => {
     );
   });
 });
+
+describe('card links', () => {
+  it('opens the post from its time and name, the feed of a category from its tag', () => {
+    const html = render({ categories: ['AI <x>'], title: 'Named' });
+    expect(html).toContain('<a class="post-permalink" href="/posts/1" data-tip="Open the post">');
+    expect(html).toContain('<a class="post-title" href="/posts/1">Named</a>');
+    expect(html).toContain('<a class="tag" href="/?category=AI+%3Cx%3E">AI &lt;x&gt;</a>');
+  });
+
+  it('keeps the Media Ingest job of a finished analysis one click away', () => {
+    const media = [{ ...video, jobId: 'job-9' }];
+    expect(render({ media })).toContain('href="/media-jobs/job-9"');
+    expect(render({ status: 'new', media })).not.toContain('/media-jobs/');
+  });
+
+  it('names the channel where posts of several are listed, and keeps naming it as it refreshes', () => {
+    const channel = { id: 5, title: 'News', provider: 'telegram', avatarUrl: null };
+    const html = PostCard({ post: { ...post, status: 'running' }, channel }).toString();
+    expect(html).toContain('<a class="post-channel" href="/channels/5">');
+    expect(html).toContain('hx-get="/posts/1/card?channel=1"');
+    expect(html).toContain('hx-post="/posts/1/stop?channel=1"');
+    expect(render({ status: 'running' })).toContain('hx-get="/posts/1/card"');
+  });
+});

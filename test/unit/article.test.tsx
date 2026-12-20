@@ -2,7 +2,7 @@ import { createHash } from 'node:crypto';
 import { mkdtemp, readdir } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import path from 'node:path';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
   type Article,
   type FrameId,
@@ -314,14 +314,28 @@ describe('article views', () => {
     7: post,
     8: { ...post, article: null },
     10: { ...post, article: null, summary: null },
+    13: { ...post, id: 13, status: 'failed', error: 'Bad <media>', article: null, summary: null },
+    14: {
+      ...post,
+      id: 14,
+      status: 'running',
+      media: [{ ...post.media[0]!, jobId: 'k', jobPending: true }],
+    },
   };
+  const queue = { enqueue: vi.fn(async () => {}), stopAnalysis: vi.fn(async () => 1) };
   const app = postsRoutes({
     posts: {
       get: async (id: number) => stored[id] ?? null,
+      preview: async (id: number) => stored[id] ?? null,
       transcript: async (p: Post) => (p.transcript ? { ...p.transcript, segments } : null),
+      neighbors: async () => ({ newer: 12, older: null }),
     },
-    channels: { get: async () => ({ id: 3, title: 'Fixture <channel>' }) as Channel },
+    channels: {
+      get: async () => ({ id: 3, title: 'Fixture <channel>', sectionId: 4 }) as Channel,
+    },
+    sections: { list: async () => [{ id: 4, name: 'AI <section>', position: 0 }] },
     frames: { read: async (id: string) => (id === FRAME ? new Uint8Array([9]) : null) },
+    queue,
     publicUrl: null,
   } as unknown as WebDeps);
 
@@ -477,6 +491,55 @@ describe('article views', () => {
     expect(html).toContain(`href="${post.url}"`);
     expect((await app.request('/posts/8/article')).status).toBe(404);
     expect((await app.request('/posts/9/article')).status).toBe(404);
+  });
+
+  it('gives every post a page: where it is from, its views, state, media jobs and neighbors', async () => {
+    const response = await app.request('/posts/7');
+    expect(response.status).toBe(200);
+    const html = await response.text();
+    expect(html).toMatch(/^<!doctype html>/);
+    expect(html).toContain(
+      '<a href="/?section=4" data-tip="Posts of this section">AI &lt;section&gt;</a>',
+    );
+    expect(html).toContain('<a href="/channels/3">Fixture &lt;channel&gt;</a>');
+    expect(html).toContain('<a class="tag" href="/?category=AI">AI</a>');
+    expect(html).toContain('<a href="/posts/7" aria-current="page">Post</a>');
+    expect(html).toContain('<a href="/posts/7/article">Article</a>');
+    // The job stays reachable after the analysis succeeded.
+    expect(html).toContain('href="/media-jobs/j"');
+    expect(html).toContain('<a href="/posts/12">← Newer</a>');
+    expect(html).not.toContain('Older →');
+    expect(html).not.toContain('hx-get="/posts/7/view"');
+
+    const failed = await (await app.request('/posts/13')).text();
+    expect(failed).toContain('<p class="post-error">Bad &lt;media&gt;</p>');
+    expect(failed).not.toContain('aria-label="Views"');
+
+    // Under way: the view refreshes itself and links the running job.
+    const running = await (await app.request('/posts/14/view')).text();
+    expect(running).toMatch(/^<article id="post-view"/);
+    expect(running).toContain('hx-get="/posts/14/view"');
+    expect(running).toContain('href="/media-jobs/k"');
+    expect((await app.request('/posts/99')).status).toBe(404);
+  });
+
+  it('answers an action with the view it came from: the post page or a card', async () => {
+    const card = await (await app.request('/posts/7/card')).text();
+    expect(card).toMatch(/^<article class="post" id="post-7"/);
+    expect(card).toContain('<a class="post-permalink" href="/posts/7"');
+
+    const analyze = (headers: Record<string, string>) =>
+      app.request('/posts/7/analyze', {
+        method: 'POST',
+        headers: { 'HX-Request': 'true', ...headers },
+      });
+    expect(await (await analyze({ 'HX-Target': 'post-view' })).text()).toMatch(
+      /^<article id="post-view"/,
+    );
+    expect(await (await analyze({ 'HX-Target': 'post-7' })).text()).toMatch(
+      /^<article class="post" id="post-7"/,
+    );
+    expect(queue.enqueue).toHaveBeenCalledTimes(2);
   });
 
   it('serves stored frames immutably and nothing for other names', async () => {

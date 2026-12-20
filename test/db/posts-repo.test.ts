@@ -36,6 +36,7 @@ beforeEach(async () => {
 
 const LEASE = 60_000;
 const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000);
+const published = (m: number) => ({ publishedAt: minutesAgo(m) });
 
 function post(id: string, fields: Partial<FetchedPost> = {}): FetchedPost {
   return {
@@ -527,6 +528,71 @@ describe('PostsRepo.list', () => {
     const [top] = await posts.list(1, null);
     expect(await ids(1, { publishedAt: top!.publishedAt, id: top!.id })).toEqual([mid]);
     expect((await channels.list()).map((c) => c.id)).toEqual([a, b]);
+  });
+
+  it('filters the feed by several statuses, content type and section', async () => {
+    const [a, b] = [await channel(), await channel()];
+    const [section] = await sql<{ id: number }[]>`
+      insert into sections (name, position) values (${`AI ${Math.random()}`}, 0) returning id`;
+    await sql`update channels set section_id = ${section!.id} where id = ${b}`;
+    const [photo, plain] = (
+      await posts.insertMany(a, [
+        post('photo', { ...published(1), text: '', media: [image('https://cdn.test/p.png')] }),
+        post('plain', published(2)),
+      ])
+    ).inserted.map((p) => p.id);
+    const [sectioned] = (await posts.insertMany(b, [post('b', published(3))])).inserted.map(
+      (p) => p.id,
+    );
+    await posts.enqueue(plain!);
+    await sql`update posts set status = 'failed', finished_at = now() where id = ${sectioned!}`;
+
+    const ids = async (filter: Parameters<PostsRepo['list']>[2]) =>
+      (await posts.list(10, null, filter)).map((p) => p.id);
+    expect(await ids({ statuses: ['queued', 'running'] })).toEqual([plain]);
+    expect(await ids({ statuses: ['queued', 'failed'] })).toEqual([plain, sectioned]);
+    expect(await ids({ contentType: 'image' })).toEqual([photo]);
+    expect(await ids({ contentType: 'video' })).toEqual([]);
+    expect(await ids({ contentType: 'text' })).toEqual([plain, sectioned]);
+    expect(await ids({ sectionId: section!.id })).toEqual([sectioned]);
+  });
+
+  it("finds a post's newer and older neighbours within its channel", async () => {
+    const [a, b] = [await channel(), await channel()];
+    const [newest, middle, oldest] = (
+      await posts.insertMany(a, [
+        post('1', published(1)),
+        post('2', published(5)),
+        post('3', published(9)),
+      ])
+    ).inserted;
+    await posts.insertMany(b, [post('other', published(3))]);
+    expect(await posts.neighbors(middle!)).toEqual({ newer: newest!.id, older: oldest!.id });
+    expect(await posts.neighbors(newest!)).toEqual({ newer: null, older: middle!.id });
+    expect(await posts.neighbors(oldest!)).toEqual({ newer: middle!.id, older: null });
+  });
+
+  it('pages finished posts by when their run ended, of all channels or one', async () => {
+    const [a, b] = [await channel(), await channel()];
+    const inserted = [
+      ...(await posts.insertMany(a, [post('1'), post('2'), post('3')])).inserted,
+      ...(await posts.insertMany(b, [post('4')])).inserted,
+    ].map((p) => p.id);
+    const [early, late, waiting, other] = inserted as [number, number, number, number];
+    await sql`update posts set status = 'done', finished_at = now() - interval '2 hours'
+      where id = ${early}`;
+    await sql`update posts set status = 'failed', error = 'x', finished_at = now() - interval '1 hour'
+      where id = ${late}`;
+    await sql`update posts set status = 'done', finished_at = now() where id = ${other}`;
+    await posts.enqueue(waiting);
+
+    const ids = async (...args: Parameters<PostsRepo['finished']>) =>
+      (await posts.finished(...args)).map((p) => p.id);
+    expect(await ids(10, null)).toEqual([other, late, early]);
+    expect(await ids(10, null, a)).toEqual([late, early]);
+    const [first] = await posts.finished(1, null);
+    expect(first!.finishedAt).toBeInstanceOf(Date);
+    expect(await ids(10, { finishedAt: first!.finishedAt!, id: first!.id })).toEqual([late, early]);
   });
 });
 

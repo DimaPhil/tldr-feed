@@ -1,5 +1,10 @@
 import type { Child } from 'hono/jsx';
-import { MAX_ATTEMPTS, type PostPreview, STOPPED_ERROR } from '../../../domain/models.js';
+import {
+  type Channel,
+  MAX_ATTEMPTS,
+  type PostPreview,
+  STOPPED_ERROR,
+} from '../../../domain/models.js';
 import { COLLECTION_SOURCE } from '../../../lib/collections.js';
 import { isHttpUrl } from '../../../lib/links.js';
 import {
@@ -8,33 +13,74 @@ import {
   youtubeWatchUrl,
 } from '../../../sources/youtube/timestamps.js';
 import { ArticleBrief } from './article.js';
+import { ChannelAvatar } from './channel-avatar.js';
 import { Icon } from './icon.js';
 import { TimeAgo } from './time-ago.js';
 import { TimestampLink } from './timestamp.js';
 
-const PENDING = new Set(['queued', 'running']);
+export const PENDING = new Set(['queued', 'running']);
 
 /** Source-provided links render only as http(s); anything else becomes inert. */
 export const href = (url: string) => (isHttpUrl(url) ? url : undefined);
 
-export function PostCard({ post }: { post: PostPreview }) {
-  // A post held back for a retry (queued with an error) waits minutes: poll it slowly.
-  const retrying = post.status === 'queued' && post.error !== null;
+/** A post's own page: its state, analysis, media and jobs. */
+export const postUrl = (post: Pick<PostPreview, 'id'>) => `/posts/${post.id}`;
+
+/** What a card names a channel by, where posts of several channels are listed (the feed). */
+export type CardChannel = Pick<Channel, 'id' | 'title' | 'provider' | 'avatarUrl'>;
+
+/** What a post is called: its given name, its article's title, else its first line of text. */
+export function postHeadline(
+  post: Pick<PostPreview, 'title' | 'text' | 'url' | 'article'>,
+  max = 100,
+) {
+  const title =
+    post.title ||
+    post.article?.title ||
+    post.text
+      .split('\n')
+      .map((line) => line.trim())
+      .find(Boolean) ||
+    post.url;
+  return title.length > max ? `${title.slice(0, max - 1)}…` : title;
+}
+
+/** Whether a post's polling should be slow: held back for a retry, it waits minutes. */
+export const isRetrying = (post: Pick<PostPreview, 'status' | 'error'>) =>
+  post.status === 'queued' && post.error !== null;
+
+export function PostCard({ post, channel }: { post: PostPreview; channel?: CardChannel }) {
   const polling = PENDING.has(post.status)
     ? {
-        'hx-get': `/posts/${post.id}`,
-        'hx-trigger': retrying ? 'every 30s' : 'every 3s',
+        'hx-get': `/posts/${post.id}/card${channel ? '?channel=1' : ''}`,
+        'hx-trigger': isRetrying(post) ? 'every 30s' : 'every 3s',
         'hx-swap': 'outerHTML',
       }
     : {};
   const thumbnail = post.media.find((item) => item.thumbnailUrl);
+  const doneJob = finishedJobId(post);
+  // The card that comes back from an action names its channel again.
+  const query = channel ? '?channel=1' : '';
   return (
     <article class="post" id={`post-${post.id}`} data-status={post.status} {...polling}>
       <header class="post-head">
-        <TimeAgo date={post.publishedAt} />
+        {channel ? (
+          <a class="post-channel" href={`/channels/${channel.id}`}>
+            <ChannelAvatar channel={channel} label={channel.title} size={20} />
+            <span>{channel.title}</span>
+          </a>
+        ) : null}
+        <a class="post-permalink" href={postUrl(post)} data-tip="Open the post">
+          <TimeAgo date={post.publishedAt} />
+        </a>
         <MediaChips media={post.media} />
         <span class="spacer"></span>
         <StatusBadge post={post} />
+        {doneJob ? (
+          <JobLink jobId={doneJob} icon>
+            <Icon name="job" />
+          </JobLink>
+        ) : null}
         {post.channelProvider === COLLECTION_SOURCE ? (
           <button
             type="button"
@@ -57,8 +103,8 @@ export function PostCard({ post }: { post: PostPreview }) {
         >
           <Icon name="external" />
         </a>
-        {PENDING.has(post.status) ? <StopButton post={post} /> : null}
-        <AnalyzeButton post={post} />
+        {PENDING.has(post.status) ? <StopButton post={post} query={query} /> : null}
+        <AnalyzeButton post={post} query={query} />
       </header>
       <div class={thumbnail ? 'post-body with-thumb' : 'post-body'}>
         {thumbnail ? (
@@ -67,7 +113,15 @@ export function PostCard({ post }: { post: PostPreview }) {
           </a>
         ) : null}
         <div>
-          {post.title ? <div class="post-title">{post.title}</div> : null}
+          {post.title ? (
+            <a class="post-title" href={postUrl(post)}>
+              {post.title}
+            </a>
+          ) : post.article?.title ? (
+            <a class="post-title post-headline" href={postUrl(post)}>
+              {post.article.title}
+            </a>
+          ) : null}
           {post.text ? <div class="post-text clamp">{post.text}</div> : null}
           {/* A post that is only a link (a saved web page) shows that link. */}
           <Links
@@ -82,8 +136,16 @@ export function PostCard({ post }: { post: PostPreview }) {
   );
 }
 
-function AnalyzeButton({ post }: { post: PostPreview }) {
-  const retrying = post.status === 'queued' && post.error !== null;
+interface ActionProps {
+  post: PostPreview;
+  /** What the response replaces: the card by default. */
+  target?: string;
+  /** Query string of the request, such as `?channel=1`. */
+  query?: string;
+}
+
+export function AnalyzeButton({ post, target, query = '' }: ActionProps) {
+  const retrying = isRetrying(post);
   const pending = PENDING.has(post.status) && !retrying;
   const again = post.status === 'done' || post.status === 'failed' || retrying;
   return (
@@ -103,8 +165,8 @@ function AnalyzeButton({ post }: { post: PostPreview }) {
       }
       aria-label={again ? 'Re-analyze' : 'Analyze'}
       disabled={pending}
-      hx-post={`/posts/${post.id}/analyze`}
-      hx-target={`#post-${post.id}`}
+      hx-post={`/posts/${post.id}/analyze${query}`}
+      hx-target={target ?? `#post-${post.id}`}
       hx-swap="outerHTML"
     >
       <Icon name={again ? 'refresh' : 'sparkles'} />
@@ -112,15 +174,15 @@ function AnalyzeButton({ post }: { post: PostPreview }) {
   );
 }
 
-function StopButton({ post }: { post: PostPreview }) {
+export function StopButton({ post, target, query = '' }: ActionProps) {
   return (
     <button
       type="button"
       class="icon-btn danger"
       data-tip="Stop analysis"
       aria-label="Stop analysis"
-      hx-post={`/posts/${post.id}/stop`}
-      hx-target={`#post-${post.id}`}
+      hx-post={`/posts/${post.id}/stop${query}`}
+      hx-target={target ?? `#post-${post.id}`}
       hx-swap="outerHTML"
     >
       <Icon name="stop" />
@@ -136,23 +198,36 @@ export function mediaJobId(post: Pick<PostPreview, 'media'>): string | null {
   return item?.jobId ?? null;
 }
 
-/** Opens a Media Ingest job's page (its timeline and error) through `/media-jobs/:id`. */
-export function JobLink({ jobId, children }: { jobId: string | null; children: Child }) {
+/** The Media Ingest job of a finished analysis: its last media item's, kept after success. */
+export function finishedJobId(post: Pick<PostPreview, 'media' | 'status'>): string | null {
+  if (post.status !== 'done') return null;
+  return post.media.findLast((media) => media.jobId)?.jobId ?? null;
+}
+
+export const jobUrl = (jobId: string) => `/media-jobs/${encodeURIComponent(jobId)}`;
+
+/**
+ * Opens a Media Ingest job's page (its timeline and error) through `/media-jobs/:id`; `icon`
+ * styles it as an icon button.
+ */
+export function JobLink(props: { jobId: string | null; icon?: boolean; children: Child }) {
+  const { jobId, icon = false, children } = props;
   if (!jobId) return <>{children}</>;
   return (
     <a
-      class="job-link"
-      href={`/media-jobs/${encodeURIComponent(jobId)}`}
+      class={icon ? 'icon-btn' : 'job-link'}
+      href={jobUrl(jobId)}
       target="_blank"
       rel="noopener"
       aria-label="Open the Media Ingest job"
+      {...(icon ? { 'data-tip': 'Media Ingest job' } : {})}
     >
       {children}
     </a>
   );
 }
 
-function StatusBadge({ post }: { post: PostPreview }) {
+export function StatusBadge({ post }: { post: PostPreview }) {
   const badge = statusBadge(post);
   return badge ? <JobLink jobId={mediaJobId(post)}>{badge}</JobLink> : null;
 }
@@ -220,7 +295,7 @@ function mediaTip(item: PostPreview['media'][number]): string {
   return item.analyzed || item.analysis ? `${label} · analyzed` : label;
 }
 
-function Links({ links }: { links: string[] }) {
+export function Links({ links }: { links: string[] }) {
   if (links.length === 0) return null;
   return (
     <div class="links">
@@ -265,18 +340,27 @@ function withTimestamps(text: string, watchUrl: string) {
   });
 }
 
-function Result({ post }: { post: PostPreview }) {
+/** Category chips, each opening the feed of its category. */
+function Tags({ categories }: { categories: string[] }) {
+  if (categories.length === 0) return null;
+  return (
+    <div class="tags">
+      {categories.map((category) => (
+        <a class="tag" href={`/?${new URLSearchParams({ category })}`}>
+          {category}
+        </a>
+      ))}
+    </div>
+  );
+}
+
+/** The analysis; `tags: false` where the page shows the categories already. */
+export function Result({ post, tags = true }: { post: PostPreview; tags?: boolean }) {
   const watchUrl = youtubeWatchUrl(post);
   const analyzed = post.media.filter((item) => item.analysis);
   return (
     <section class="result">
-      {post.categories.length > 0 ? (
-        <div class="tags">
-          {post.categories.map((category) => (
-            <span class="tag">{category}</span>
-          ))}
-        </div>
-      ) : null}
+      {tags ? <Tags categories={post.categories} /> : null}
       {post.article ? (
         <ArticleBrief post={post} article={post.article} />
       ) : (

@@ -1,8 +1,17 @@
 import type { ActivityCount, PostActivity } from '../../../db/posts-repo.js';
 import { type Channel, MAX_ATTEMPTS, STOPPED_ERROR } from '../../../domain/models.js';
+import { mediaProviderLabel } from '../../../media-ingest/media-providers.js';
 import { ChannelAvatar } from '../components/channel-avatar.js';
 import { Icon } from '../components/icon.js';
-import { JobLink, href, mediaJobId, retryTip } from '../components/post-card.js';
+import {
+  JobLink,
+  finishedJobId,
+  href,
+  mediaJobId,
+  postHeadline,
+  postUrl,
+  retryTip,
+} from '../components/post-card.js';
 import { TimeAgo } from '../components/time-ago.js';
 import { Layout } from '../layout.js';
 
@@ -53,6 +62,8 @@ export function JobsBoard({ groups, stages, recentHours }: JobsBoardProps) {
     >
       <div class="page-head">
         <h1>Jobs</h1>
+        <JobsTabs current="active" />
+        <span class="spacer"></span>
         <div class="toolbar">
           <Counts counts={total} />
           <BulkActions
@@ -184,13 +195,14 @@ function JobRow({ post, stage }: { post: PostActivity; stage: string | undefined
       <JobLink jobId={mediaJobId(post)}>
         <JobBadge post={post} stage={stage} />
       </JobLink>
-      <a class="job-title" href={href(post.url)} target="_blank" rel="noopener">
-        {postTitle(post)}
+      <a class="job-title" href={postUrl(post)}>
+        {postHeadline(post)}
       </a>
       <span class="spacer"></span>
       <span class="job-when muted">
         <JobTime post={post} />
       </span>
+      <OriginalLink post={post} />
       {retrying ? action('/jobs/hurry', 'Retry now', 'refresh', true) : null}
       {post.status === 'failed' ? action('/jobs/retry', 'Retry', 'refresh', true) : null}
       {active(post) ? action('/jobs/stop', 'Stop', 'stop') : null}
@@ -236,15 +248,158 @@ function JobTime({ post }: { post: PostActivity }) {
   return at ? <TimeAgo date={at} /> : null;
 }
 
-const MAX_TITLE = 100;
+/** The post at its source, beside its title (which opens the post's page). */
+function OriginalLink({ post }: { post: PostActivity }) {
+  return (
+    <a
+      class="icon-btn"
+      href={href(post.url)}
+      target="_blank"
+      rel="noopener"
+      data-tip="Open original"
+      aria-label="Open original"
+    >
+      <Icon name="external" size={14} />
+    </a>
+  );
+}
 
-function postTitle(post: PostActivity): string {
-  const title =
-    post.article?.title ||
-    post.text
-      .split('\n')
-      .map((line) => line.trim())
-      .find(Boolean) ||
-    post.url;
-  return title.length > MAX_TITLE ? `${title.slice(0, MAX_TITLE - 1)}…` : title;
+/** Active work (refreshing) and finished posts (paged, never refreshing). */
+function JobsTabs({ current }: { current: 'active' | 'finished' }) {
+  return (
+    <nav class="tabs" aria-label="Jobs">
+      <a href="/jobs" aria-current={current === 'active' ? 'page' : undefined}>
+        Active
+      </a>
+      <a href="/jobs/finished" aria-current={current === 'finished' ? 'page' : undefined}>
+        Finished
+      </a>
+    </nav>
+  );
+}
+
+export interface FinishedProps {
+  posts: PostActivity[];
+  /** Cursor of the next page; null at the end. */
+  next: string | null;
+  /** Every channel, to name each post's and to filter by one. */
+  channels: Channel[];
+  channelId: number | null;
+}
+
+/** Done and failed posts, newest first, filterable by channel. */
+export function JobsFinishedPage(props: FinishedProps) {
+  const { channels, channelId } = props;
+  return (
+    <Layout title="Finished jobs" section="jobs">
+      <div class="page-head">
+        <h1>Jobs</h1>
+        <JobsTabs current="finished" />
+        <span class="spacer"></span>
+        <form class="toolbar" method="get" action="/jobs/finished">
+          <select name="channel" aria-label="Channel" data-autosubmit>
+            <option value="">All channels</option>
+            {channels
+              .toSorted((a, b) => a.title.localeCompare(b.title))
+              .map((channel) => (
+                <option value={String(channel.id)} selected={channel.id === channelId}>
+                  {channel.title}
+                </option>
+              ))}
+          </select>
+        </form>
+      </div>
+      <section class="card">
+        <div class="rows">
+          {props.posts.length === 0 ? (
+            <p class="empty">Nothing finished yet</p>
+          ) : (
+            <FinishedRows {...props} />
+          )}
+        </div>
+      </section>
+    </Layout>
+  );
+}
+
+/** A page of finished posts and the button that loads the next one in its place. */
+export function FinishedRows({ posts, next, channels, channelId }: FinishedProps) {
+  const byId = new Map(channels.map((channel) => [channel.id, channel]));
+  const more =
+    next === null
+      ? null
+      : `/jobs/finished/rows?${new URLSearchParams({
+          cursor: next,
+          ...(channelId ? { channel: String(channelId) } : {}),
+        })}`;
+  return (
+    <>
+      {posts.map((post) => (
+        <FinishedRow post={post} channel={channelId ? undefined : byId.get(post.channelId)} />
+      ))}
+      {more ? (
+        <button
+          type="button"
+          class="load-more"
+          hx-get={more}
+          hx-target="this"
+          hx-swap="outerHTML"
+          hx-disabled-elt="this"
+        >
+          Load more
+        </button>
+      ) : null}
+    </>
+  );
+}
+
+function FinishedRow({ post, channel }: { post: PostActivity; channel: Channel | undefined }) {
+  const jobId = finishedJobId(post) ?? mediaJobId(post);
+  const took = duration(post.startedAt, post.finishedAt);
+  const { transcript } = post;
+  const made = transcript?.writer
+    ? `Written by ${mediaProviderLabel(transcript.writer)}${transcript.writerModel ? ` (${transcript.writerModel})` : ''}`
+    : '';
+  return (
+    <div class="job-row" data-status={post.status}>
+      <JobLink jobId={jobId}>
+        {post.status === 'done' ? (
+          <span class="badge ok">Done</span>
+        ) : post.error === STOPPED_ERROR ? (
+          <span class="badge">Stopped</span>
+        ) : (
+          <span class="badge danger" data-tip={post.error ?? 'Failed'}>
+            Failed
+          </span>
+        )}
+      </JobLink>
+      <a class="job-title" href={postUrl(post)}>
+        {postHeadline(post)}
+      </a>
+      <span class="spacer"></span>
+      {channel ? (
+        <a class="job-channel muted" href={`/channels/${channel.id}`}>
+          {channel.title}
+        </a>
+      ) : null}
+      <span
+        class="job-when muted"
+        data-tip={[took ? `Run took ${took}` : '', made].filter(Boolean).join(' · ') || undefined}
+      >
+        <TimeAgo date={post.finishedAt} />
+      </span>
+      <OriginalLink post={post} />
+    </div>
+  );
+}
+
+/** How long a run took, as `1h 2m`, `3m 5s` or `40s`; empty when unknown. */
+function duration(from: Date | null, to: Date | null): string {
+  if (!from || !to) return '';
+  const seconds = Math.round((to.getTime() - from.getTime()) / 1000);
+  if (seconds < 0) return '';
+  const h = Math.floor(seconds / 3600);
+  const m = Math.floor((seconds % 3600) / 60);
+  const s = seconds % 60;
+  return h ? `${h}h ${m}m` : m ? `${m}m ${s}s` : `${s}s`;
 }

@@ -28,7 +28,13 @@ export class PostFeed {
 
   async page(channel: Channel, cursor: string | null, filter: PostFilter = {}): Promise<FeedPage> {
     const before = decodeCursor(cursor);
-    const filtered = Boolean(filter.query || filter.category || filter.site);
+    const filtered = Boolean(
+      filter.query ||
+      filter.category ||
+      filter.site ||
+      filter.statuses?.length ||
+      filter.contentType,
+    );
     let rows = await this.posts.page(channel.id, FEED_PAGE_SIZE + 1, before, filter);
     let current = channel;
     // Storage cannot fill the page: pull a few older pages from the source (unfiltered views

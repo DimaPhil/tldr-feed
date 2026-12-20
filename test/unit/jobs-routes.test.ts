@@ -57,12 +57,28 @@ function setup() {
     { channelId: 2, running: 1, queued: 2, failed: 0 },
     { channelId: 1, running: 0, queued: 0, failed: 2 },
   ]);
+  const finishedRows = [
+    row({
+      id: 20,
+      status: 'done',
+      startedAt: new Date('2026-12-15T23:58:30Z'),
+      finishedAt: at,
+      text: 'Finished <talk>',
+      media: [
+        { jobId: 'job-20', jobPending: false, analyzed: true, error: null },
+      ] as PostActivity['media'],
+    }),
+    row({ id: 21, channelId: 1, status: 'failed', error: 'Bad', finishedAt: at, text: 'Broken' }),
+  ];
+  const finished = vi.fn(
+    async (_limit: number, _before: unknown, _channel?: number) => finishedRows,
+  );
   const mediaJobs = {
     get: vi.fn(async (id: string) => ({ id, status: 'running', stage: 'framing' })),
   };
   const app = createApp({
     settings: { get: async () => null },
-    posts: { activity, activityCounts },
+    posts: { activity, activityCounts, finished },
     channels: { list: async () => channels },
     queue,
     mediaJobs,
@@ -74,7 +90,7 @@ function setup() {
       headers: { 'HX-Request': 'true', 'content-type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams(body).toString(),
     });
-  return { app, queue, activity, activityCounts, mediaJobs, post };
+  return { app, queue, activity, activityCounts, finished, mediaJobs, post };
 }
 
 describe('jobs dashboard', () => {
@@ -88,7 +104,9 @@ describe('jobs dashboard', () => {
     expect(html).toContain('and 1 more not listed');
     expect(html).toContain('every 5s [document.visibilityState');
     expect(html).toContain('framing');
-    expect(html).toContain('A long video</a>');
+    // A row's title opens the post; the original is one icon further.
+    expect(html).toContain('<a class="job-title" href="/posts/10">A long video</a>');
+    expect(html).toContain('href="https://src.test/p" target="_blank"');
     expect(html).toContain('Retry 2/4');
     expect(html).toContain('>Stopped</span>');
     expect(html).toContain('data-tip="Bad media"');
@@ -155,6 +173,42 @@ describe('jobs dashboard', () => {
 
 const badge = (activity: ChannelActivity) =>
   ChannelActivityBadge({ channelId: 7, activity }).toString();
+
+describe('finished jobs', () => {
+  it('lists done and failed posts newest first, each opening its post, job and channel', async () => {
+    const { app, finished } = setup();
+    const html = await (await app.request('/jobs/finished')).text();
+    expect(finished).toHaveBeenCalledWith(51, null, undefined);
+    expect(html).toContain('<a href="/jobs/finished" aria-current="page">Finished</a>');
+    expect(html).toContain('<a class="job-title" href="/posts/20">Finished &lt;talk&gt;</a>');
+    expect(html).toContain('href="/media-jobs/job-20"');
+    expect(html).toContain('<span class="badge ok">Done</span>');
+    expect(html).toContain('data-tip="Run took 1m 30s"');
+    expect(html).toContain('<a class="job-channel muted" href="/channels/1">Quiet</a>');
+    // Never refreshes, unlike the active board.
+    expect(html).not.toContain('hx-trigger="every');
+    expect(html).not.toContain('load-more');
+  });
+
+  it('pages by when runs ended, within one channel when asked', async () => {
+    const { app, finished } = setup();
+    finished.mockResolvedValueOnce(
+      Array.from({ length: 51 }, (_, i) => row({ id: 100 - i, status: 'done', finishedAt: at })),
+    );
+    const html = await (await app.request('/jobs/finished?channel=2')).text();
+    expect(finished).toHaveBeenLastCalledWith(51, null, 2);
+    expect(html).toContain('<option value="2" selected="">Busy</option>');
+    expect(html).not.toContain('class="job-channel');
+    expect(html).toContain(
+      'hx-get="/jobs/finished/rows?cursor=2026-12-16T00%3A00%3A00.000Z_51&amp;channel=2"',
+    );
+    const rows = await (
+      await app.request('/jobs/finished/rows?cursor=2026-12-16T00:00:00.000Z_51&channel=2')
+    ).text();
+    expect(finished).toHaveBeenLastCalledWith(51, { finishedAt: at, id: 51 }, 2);
+    expect(rows).not.toContain('<html');
+  });
+});
 
 describe('channel activity badge', () => {
   it('shows running, queued and retrying posts in a slot a refresh can replace', () => {

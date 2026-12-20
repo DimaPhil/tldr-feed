@@ -1,17 +1,20 @@
 import type { Child } from 'hono/jsx';
 import { assetUrl } from '../assets.js';
+import { Icon } from './components/icon.js';
 
-export type Section = 'channels' | 'jobs' | 'admin';
+export type Section = 'feed' | 'channels' | 'jobs' | 'admin';
 
 interface LayoutProps {
   title: string;
   section: Section;
   /** Extra `<head>` elements. */
   head?: Child;
+  /** Whether the top bar offers search (all but the feed, which filters itself). */
+  search?: boolean;
   children: Child;
 }
 
-export function Layout({ title, section, head, children }: LayoutProps) {
+export function Layout({ title, section, head, search = true, children }: LayoutProps) {
   return (
     <html lang="en">
       <head>
@@ -32,7 +35,10 @@ export function Layout({ title, section, head, children }: LayoutProps) {
             tldr<span>feed</span>
           </a>
           <nav>
-            <a href="/" aria-current={section === 'channels' ? 'page' : undefined}>
+            <a href="/" aria-current={section === 'feed' ? 'page' : undefined}>
+              Feed
+            </a>
+            <a href="/channels" aria-current={section === 'channels' ? 'page' : undefined}>
               Channels
             </a>
             <a href="/jobs" aria-current={section === 'jobs' ? 'page' : undefined}>
@@ -42,6 +48,18 @@ export function Layout({ title, section, head, children }: LayoutProps) {
               Admin
             </a>
           </nav>
+          {/* The feed has its own search among its filters. */}
+          {search ? (
+            <form class="top-search search" method="get" action="/" role="search">
+              <Icon name="search" />
+              <input
+                type="search"
+                name="q"
+                placeholder="Search all posts"
+                aria-label="Search all posts"
+              />
+            </form>
+          ) : null}
         </header>
         <main>{children}</main>
         <div id="toast" role="status" aria-live="polite"></div>

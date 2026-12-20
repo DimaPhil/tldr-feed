@@ -1,26 +1,27 @@
 import type { FeedPage } from '../../../channels/post-feed.js';
 import type { SiteCount } from '../../../domain/models.js';
+import { withParams } from '../../feed-filter.js';
 import { Icon } from './icon.js';
-import { PostCard } from './post-card.js';
+import { type CardChannel, PostCard } from './post-card.js';
 
 interface PostListProps {
-  channelId: number;
+  /** Where the next page comes from, without its query. */
+  url: string;
   page: FeedPage;
   /** Active filter params, carried into "load more". */
   filter: Record<string, string>;
+  /** Each post's channel, named on its card, where posts of several channels are listed. */
+  channels?: Map<number, CardChannel>;
 }
 
 /** A page of posts followed by a "load more" (or retry) control that replaces itself. */
-function PostList({ channelId, page, filter }: PostListProps) {
+export function PostList({ url, page, filter, channels }: PostListProps) {
   if (page.posts.length === 0 && page.next === null) return <p class="empty">No posts</p>;
-  const next =
-    page.next === null
-      ? null
-      : `/channels/${channelId}/posts?${new URLSearchParams({ ...filter, cursor: page.next })}`;
+  const next = page.next === null ? null : withParams(url, { ...filter, cursor: page.next });
   return (
     <>
       {page.posts.map((post) => (
-        <PostCard post={post} />
+        <PostCard post={post} channel={channels?.get(post.channelId)} />
       ))}
       {next ? (
         <button
@@ -43,8 +44,14 @@ function PostList({ channelId, page, filter }: PostListProps) {
  * Unsorted's links under one heading per site, when they come from more than one; a group loads
  * its links the first time it is opened.
  */
-export function ChannelPosts(props: PostListProps & { sites: SiteCount[] | null }) {
-  const { sites, ...list } = props;
+export function ChannelPosts(props: {
+  channelId: number;
+  page: FeedPage;
+  filter: Record<string, string>;
+  sites: SiteCount[] | null;
+}) {
+  const { sites, channelId, ...rest } = props;
+  const list = { ...rest, url: `/channels/${channelId}/posts`, channelId };
   if (!sites || sites.length < 2) return <PostList {...list} />;
   return (
     <>
