@@ -132,6 +132,13 @@ test('channel prompts and the media provider override global ones', async ({ pag
   await setting.locator('select').selectOption('google-gemini');
   await setting.locator('button[type=submit]').click();
   await expect(setting.getByRole('button', { name: 'Clear Provider' })).toBeVisible();
+  const globalTranscription = page.locator('form.setting', { has: page.locator('#transcription') });
+  await expect(globalTranscription.locator('select')).toHaveValue('auto');
+  await globalTranscription.locator('select').selectOption('codex');
+  await globalTranscription.locator('button[type=submit]').click();
+  await expect(
+    globalTranscription.getByRole('button', { name: 'Clear Transcription' }),
+  ).toBeVisible();
 
   await page.goto('/');
   await page.getByRole('link', { name: /Demo Channel/ }).click();
@@ -146,10 +153,19 @@ test('channel prompts and the media provider override global ones', async ({ pag
   // The select arrives with the swap; htmx binds it once the swap settles.
   await expect(dialog.locator('#transcription')).toBeVisible();
   await expect(dialog.locator('.htmx-settling')).toHaveCount(0);
-  const transcriptionSaved = page.waitForResponse((r) => r.url().endsWith('/transcription'));
-  await dialog.locator('#transcription select').selectOption('codex');
-  expect((await transcriptionSaved).ok()).toBe(true);
-  await expect(dialog.locator('#transcription option:checked')).toHaveText('Codex audio (Astra)');
+  const transcription = dialog.locator('#transcription option:checked');
+  await expect(transcription).toHaveText('Global (Codex audio (Astra))');
+  const chooseTranscription = async (value: string) => {
+    const saved = page.waitForResponse((r) => r.url().endsWith('/transcription'));
+    await dialog.locator('#transcription select').selectOption(value);
+    expect((await saved).ok()).toBe(true);
+    await expect(dialog.locator('.htmx-settling')).toHaveCount(0);
+  };
+  await chooseTranscription('auto');
+  await expect(transcription).toHaveText('Captions, then Parakeet');
+  // Back to the global choice, which the analysis below must send.
+  await chooseTranscription('');
+  await expect(transcription).toHaveText('Global (Codex audio (Astra))');
   const video = dialog.locator('details.prompt-row', { hasText: 'Video' });
   await expect(video).toContainText('Global');
   await savePrompt(dialog, 'Video', { prompt: 'Channel video prompt' });
@@ -174,6 +190,8 @@ test('channel prompts and the media provider override global ones', async ({ pag
   await page.goto('/admin');
   await setting.getByRole('button', { name: 'Clear Provider' }).click();
   await expect(setting.locator('select')).toHaveValue('codex');
+  await globalTranscription.getByRole('button', { name: 'Clear Transcription' }).click();
+  await expect(globalTranscription.locator('select')).toHaveValue('auto');
 });
 
 test('auto-follow analyzes new posts automatically', async ({ page }) => {

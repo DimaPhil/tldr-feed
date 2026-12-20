@@ -345,6 +345,7 @@ describe('PostAnalyzer', () => {
     channelOverrides: Partial<Channel> = {},
     refreshMedia?: () => Promise<FetchedMedia[]>,
     globalProvider: string | null = null,
+    globalTranscription: string | null = null,
   ) {
     const source = {
       id: channelOverrides.provider ?? channel.provider,
@@ -375,7 +376,10 @@ describe('PostAnalyzer', () => {
       media,
       text,
       frames,
-      settings: { get: async () => globalProvider },
+      settings: {
+        get: async (key: string) =>
+          key === 'transcription' ? globalTranscription : globalProvider,
+      },
     } as unknown as PostAnalyzerDeps;
     return { analyzer: new PostAnalyzer(deps), posts, media, text, frames };
   }
@@ -712,6 +716,28 @@ describe('PostAnalyzer', () => {
     expect(codex.idempotencyKey).not.toBe(auto.idempotencyKey);
     expect(codex.prompt).toBe(auto.prompt);
   });
+
+  it.each([
+    [null, null, undefined],
+    [null, 'codex', 'codex'],
+    ['auto', 'codex', undefined],
+    ['codex', 'auto', 'codex'],
+  ] as const)(
+    'transcribes with channel %s over global %s: speech %s',
+    async (transcription, global, expected) => {
+      const { prompts, post, own } = youtube('codex');
+      const { analyzer, media } = setup(
+        prompts,
+        { ...own, transcription },
+        undefined,
+        null,
+        global,
+      );
+      await analyzer.analyze(post);
+      const [[submitted]] = media.analyzeArticle.mock.calls as unknown as [[MediaAnalysisRequest]];
+      expect(submitted.speech).toBe(expected);
+    },
+  );
 
   it('never sends speech to Gemini or for images, whatever the channel chose', async () => {
     const { prompts, post, own } = youtube('google-gemini');

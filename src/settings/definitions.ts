@@ -1,4 +1,4 @@
-import { MEDIA_PROVIDERS } from '../media-ingest/media-providers.js';
+import { MEDIA_PROVIDERS, TRANSCRIPTIONS } from '../media-ingest/media-providers.js';
 
 interface SettingBase {
   key: string;
@@ -33,6 +33,14 @@ export const SETTINGS = [
     kind: 'select',
     hint: 'Analyzes media and writes video articles (Gemini writes a plain summary); a channel can choose its own',
     options: MEDIA_PROVIDERS,
+  },
+  {
+    key: 'transcription',
+    label: 'Transcription',
+    group: 'Media Ingest',
+    kind: 'select',
+    hint: 'How speech becomes text for Codex and Claude Code; Codex audio is slower and uses the Codex quota; a channel can choose its own',
+    options: TRANSCRIPTIONS,
   },
   { key: 'telegram_proxy_url', label: 'URL', group: 'Telegram proxy', kind: 'url' },
   {

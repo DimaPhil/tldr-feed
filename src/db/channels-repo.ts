@@ -166,7 +166,7 @@ export class ChannelsRepo {
     return this.update(id, { mediaProvider: provider });
   }
 
-  setTranscription(id: number, transcription: TranscriptionId): Promise<Channel | null> {
+  setTranscription(id: number, transcription: TranscriptionId | null): Promise<Channel | null> {
     return this.update(id, { transcription });
   }
 

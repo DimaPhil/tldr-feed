@@ -48,7 +48,7 @@ export interface Channels {
   sectionId: number | null;
   syncedAt: Timestamp | null;
   title: string;
-  transcription: Generated<ChannelTranscription>;
+  transcription: ChannelTranscription | null;
   url: string;
 }
 

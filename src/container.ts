@@ -17,7 +17,7 @@ import { SectionsRepo } from './db/sections-repo.js';
 import { LlmRegistry } from './llm/llm-registry.js';
 import { AgentProvider } from './llm/agent-provider.js';
 import { MediaIngestClient } from './media-ingest/media-ingest-client.js';
-import { DEFAULT_MEDIA_PROVIDER } from './media-ingest/media-providers.js';
+import { DEFAULT_MEDIA_PROVIDER, DEFAULT_TRANSCRIPTION } from './media-ingest/media-providers.js';
 import { ChannelMonitor } from './monitor/channel-monitor.js';
 import type { SecretBox } from './settings/secret-box.js';
 import { SettingsStore } from './settings/settings-store.js';
@@ -41,6 +41,7 @@ export function createContainer(sql: Sql, box: SecretBox, config: Config): Conta
     media_ingest_url: config.MEDIA_INGEST_URL,
     telegram_proxy_url: config.TELEGRAM_PROXY_URL,
     media_provider: DEFAULT_MEDIA_PROVIDER,
+    transcription: DEFAULT_TRANSCRIPTION,
   });
 
   const dbRefreshMs = config.MONITOR_DB_REFRESH_SECONDS * 1000;

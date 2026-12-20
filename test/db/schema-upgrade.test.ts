@@ -346,3 +346,23 @@ it('moves text prompts to subscription agents and deletes the LLM API keys in 02
     expect(await sql`select key from settings order by key`).toEqual([{ key: 'api_token' }]);
   });
 });
+
+it('makes a default channel transcription follow the global setting in 026', async () => {
+  await upgradeFixture('026', async (sql, dir) => {
+    await sql`insert into channels(provider,external_id,handle,title,url)
+      values ('youtube','1','h','T','u'), ('youtube','2','h','T','u')`;
+    await sql`update channels set transcription = 'codex' where external_id = '2'`;
+    await addMigrations(dir, '026', '027');
+    expect(await migrate(sql, dir)).toEqual(['026_global_transcription.sql']);
+    expect(await sql`select external_id, transcription from channels order by external_id`).toEqual(
+      [
+        { externalId: '1', transcription: null },
+        { externalId: '2', transcription: 'codex' },
+      ],
+    );
+    await sql`insert into channels(provider,external_id,handle,title,url) values ('x','3','h','T','u')`;
+    expect(await sql`select transcription from channels where external_id = '3'`).toEqual([
+      { transcription: null },
+    ]);
+  });
+});

@@ -32,19 +32,36 @@ export function resolveMediaProvider(
 }
 
 /**
- * How a channel's speech is transcribed for agent providers (`channels.transcription`): `auto`
- * leaves it to Media Ingest (original YouTube captions, else local Parakeet); `codex` asks for
- * Codex's audio model.
+ * How speech is transcribed for agent providers (the `transcription` setting, overridden by
+ * `channels.transcription`): `auto` leaves it to Media Ingest (original YouTube captions, else
+ * local Parakeet); `codex` asks for Codex's audio model.
  */
 export const TRANSCRIPTIONS = [
-  { id: 'auto', label: 'Default (captions, then local)' },
+  { id: 'auto', label: 'Captions, then Parakeet' },
   { id: 'codex', label: 'Codex audio (Astra)' },
 ] as const;
 
 export type TranscriptionId = (typeof TRANSCRIPTIONS)[number]['id'];
 
+export const DEFAULT_TRANSCRIPTION: TranscriptionId = 'auto';
+
 export function isTranscription(id: string): id is TranscriptionId {
   return TRANSCRIPTIONS.some((transcription) => transcription.id === id);
+}
+
+export function transcriptionLabel(id: string): string {
+  return TRANSCRIPTIONS.find((transcription) => transcription.id === id)?.label ?? id;
+}
+
+/** A channel's transcription: its own choice, else the global setting, else `auto`. */
+export function resolveTranscription(
+  channel: string | null,
+  global: string | null,
+): TranscriptionId {
+  return (
+    [channel, global].find((id): id is TranscriptionId => id !== null && isTranscription(id)) ??
+    DEFAULT_TRANSCRIPTION
+  );
 }
 
 /** Providers that write video articles and take a `speech` choice. */

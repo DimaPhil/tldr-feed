@@ -306,7 +306,7 @@ describe('model-based tests: stateful repo invariants against Postgres', () => {
             );
             break;
           case 'transcription':
-            await repo.setTranscription(id, rng.pick(['auto', 'codex'] as const));
+            await repo.setTranscription(id, rng.pick(['auto', 'codex', null] as const));
             break;
           case 'cursor':
             await repo.setHistoryCursor(id, rng.bool() ? `cur-${step}` : null);

@@ -41,6 +41,7 @@ import {
   type TranscriptionId,
   isAgentProvider,
   resolveMediaProvider,
+  resolveTranscription,
 } from '../media-ingest/media-providers.js';
 import type { SettingsReader } from '../settings/settings-store.js';
 import { effectivePrompts } from './prompt-resolver.js';
@@ -67,6 +68,8 @@ interface Plan {
   context: string;
   /** The source's videos become articles (`SourceProvider.videoArticles`). */
   videoArticles: boolean;
+  /** The channel's transcription, else the global one. */
+  transcription: TranscriptionId;
 }
 
 interface MediaOutcome {
@@ -166,12 +169,20 @@ export class PostAnalyzer {
     const channel = await this.deps.channels.get(post.channelId);
     if (!channel) throw new Error(`Channel ${post.channelId} not found`);
     const provider = this.deps.sources.get(channel.provider);
-    const [globalPrompts, channelPrompts, categories, section, globalProvider] = await Promise.all([
+    const [
+      globalPrompts,
+      channelPrompts,
+      categories,
+      section,
+      globalProvider,
+      globalTranscription,
+    ] = await Promise.all([
       this.deps.prompts.list(null),
       this.deps.prompts.list(channel.id),
       this.deps.categories.list(),
       channel.sectionId ? this.deps.sections.get(channel.sectionId) : null,
       this.deps.settings.get('media_provider'),
+      this.deps.settings.get('transcription'),
     ]);
     const prompts = effectivePrompts(
       globalPrompts,
@@ -186,6 +197,7 @@ export class PostAnalyzer {
       categories,
       context,
       videoArticles: provider.videoArticles === true,
+      transcription: resolveTranscription(channel.transcription, globalTranscription),
     };
   }
 
@@ -223,7 +235,7 @@ export class PostAnalyzer {
         const source = fresh.get(mediaKey(media.source)) ?? media.source;
         // A redo of a finished analysis must not get Media Ingest's retained answer.
         const force = post.forceFresh;
-        const speech = mediaSpeech(plan.channel.transcription, media, prompt);
+        const speech = mediaSpeech(plan.transcription, media, prompt);
         const request: MediaAnalysisRequest = {
           source,
           provider: prompt.provider,

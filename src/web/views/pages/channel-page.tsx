@@ -4,7 +4,7 @@ import type { SourceProvider } from '../../../sources/source-provider.js';
 import { ChannelAvatar } from '../components/channel-avatar.js';
 import { CheckStatus } from '../components/check-status.js';
 import { ChannelOptionsMenu } from '../components/channel-options-menu.js';
-import { MediaProviderRow, hasSpeech } from '../components/media-provider-row.js';
+import { type GlobalMedia, MediaProviderRow, hasSpeech } from '../components/media-provider-row.js';
 import { FollowToggle } from '../components/follow-toggle.js';
 import { Icon } from '../components/icon.js';
 import { ChannelPosts } from '../components/post-list.js';
@@ -22,8 +22,8 @@ interface Props {
   prompts: Prompt[];
   globalPrompts: Prompt[];
   llmProviders: ProviderOption[];
-  /** The global media provider this channel follows unless it chooses its own. */
-  mediaProvider: string;
+  /** The global media settings this channel follows unless it chooses its own. */
+  globalMedia: GlobalMedia;
   /** Unsorted's sites, which group its links; null elsewhere. */
   sites: SiteCount[] | null;
 }
@@ -215,7 +215,7 @@ function PromptsDialog(props: Props) {
       {source.contentTypes.some((type) => type !== 'text') ? (
         <MediaProviderRow
           channel={channel}
-          globalProvider={props.mediaProvider}
+          global={props.globalMedia}
           speech={hasSpeech(source.contentTypes)}
         />
       ) : null}

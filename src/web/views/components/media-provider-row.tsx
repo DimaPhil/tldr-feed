@@ -2,11 +2,15 @@ import type { ContentType } from '../../../domain/content-type.js';
 import type { Channel } from '../../../domain/models.js';
 import {
   MEDIA_PROVIDERS,
+  type MediaProviderId,
   TRANSCRIPTIONS,
+  type TranscriptionId,
   isAgentProvider,
   isMediaProvider,
+  isTranscription,
   mediaProviderLabel,
   resolveMediaProvider,
+  transcriptionLabel,
 } from '../../../media-ingest/media-providers.js';
 
 /** The source produces media with speech (video, audio). */
@@ -14,19 +18,27 @@ export function hasSpeech(contentTypes: readonly ContentType[]): boolean {
   return contentTypes.some((type) => type === 'video' || type === 'audio');
 }
 
+/** The Admin media settings a channel follows unless it chooses its own. */
+export interface GlobalMedia {
+  provider: MediaProviderId;
+  transcription: TranscriptionId;
+}
+
 /**
- * The channel's media provider (the global one unless the channel chooses its own) and, when it
- * is an agent and the source has speech, how that speech is transcribed.
+ * The channel's media provider and, when it is an agent and the source has speech, how that
+ * speech is transcribed: each the global one unless the channel chooses its own.
  */
 export function MediaProviderRow(props: {
   channel: Channel;
-  globalProvider: string;
+  global: GlobalMedia;
   /** The source produces video or audio. */
   speech: boolean;
 }) {
-  const { channel, globalProvider, speech } = props;
+  const { channel, global, speech } = props;
   const own =
     channel.mediaProvider && isMediaProvider(channel.mediaProvider) ? channel.mediaProvider : '';
+  const ownTranscription =
+    channel.transcription && isTranscription(channel.transcription) ? channel.transcription : '';
   const target = { 'hx-target': '#media-settings', 'hx-swap': 'outerHTML' };
   return (
     <div class="media-settings" id="media-settings">
@@ -38,7 +50,7 @@ export function MediaProviderRow(props: {
         <span class="setting-label">Media provider</span>
         <select name="provider" hx-post={`/channels/${channel.id}/media-provider`} {...target}>
           <option value="" selected={!own}>
-            Global ({mediaProviderLabel(globalProvider)})
+            Global ({mediaProviderLabel(global.provider)})
           </option>
           {MEDIA_PROVIDERS.map((provider) => (
             <option value={provider.id} selected={provider.id === own}>
@@ -47,7 +59,7 @@ export function MediaProviderRow(props: {
           ))}
         </select>
       </label>
-      {speech && isAgentProvider(resolveMediaProvider(own || null, globalProvider)) ? (
+      {speech && isAgentProvider(resolveMediaProvider(own || null, global.provider)) ? (
         <label
           class="row"
           id="transcription"
@@ -59,11 +71,11 @@ export function MediaProviderRow(props: {
             hx-post={`/channels/${channel.id}/transcription`}
             {...target}
           >
+            <option value="" selected={!ownTranscription}>
+              Global ({transcriptionLabel(global.transcription)})
+            </option>
             {TRANSCRIPTIONS.map((transcription) => (
-              <option
-                value={transcription.id}
-                selected={transcription.id === channel.transcription}
-              >
+              <option value={transcription.id} selected={transcription.id === ownTranscription}>
                 {transcription.label}
               </option>
             ))}

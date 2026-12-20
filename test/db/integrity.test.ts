@@ -430,11 +430,12 @@ describe('collections', () => {
 });
 
 describe('channel options', () => {
-  it('defaults transcription to auto, stores codex and refuses anything else', async () => {
+  it('defaults transcription to the global setting, stores an override and refuses anything else', async () => {
     const created = await channel();
-    expect(created.transcription).toBe('auto');
+    expect(created.transcription).toBeNull();
     expect((await channels.setTranscription(created.id, 'codex'))?.transcription).toBe('codex');
     expect((await channels.get(created.id))?.transcription).toBe('codex');
+    expect((await channels.setTranscription(created.id, null))?.transcription).toBeNull();
     await expect(
       sql`update channels set transcription = 'local' where id = ${created.id}`,
     ).rejects.toThrow(/channel_transcription/);

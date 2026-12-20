@@ -12,8 +12,13 @@ import {
   isMediaProvider,
   isTranscription,
   resolveMediaProvider,
+  resolveTranscription,
 } from '../../media-ingest/media-providers.js';
-import { MediaProviderRow, hasSpeech } from '../views/components/media-provider-row.js';
+import {
+  type GlobalMedia,
+  MediaProviderRow,
+  hasSpeech,
+} from '../views/components/media-provider-row.js';
 import { ChannelOptionsMenu } from '../views/components/channel-options-menu.js';
 import { ChannelPreview, LinkPreview, PreviewError } from '../views/components/channel-preview.js';
 import type { LinkTarget, SavedLink } from '../../channels/channel-service.js';
@@ -28,8 +33,17 @@ import { ChannelsPage } from '../views/pages/channels-page.js';
 export function channelsRoutes(deps: WebDeps): Hono {
   const app = new Hono();
 
-  const globalMediaProvider = async () =>
-    resolveMediaProvider(null, await deps.settings.get('media_provider'));
+  /** The global media settings a channel follows unless it chooses its own. */
+  const globalMedia = async (): Promise<GlobalMedia> => {
+    const [provider, transcription] = await Promise.all([
+      deps.settings.get('media_provider'),
+      deps.settings.get('transcription'),
+    ]);
+    return {
+      provider: resolveMediaProvider(null, provider),
+      transcription: resolveTranscription(null, transcription),
+    };
+  };
 
   app.get('/', async (c) => {
     const [channels, sections] = await Promise.all([
@@ -102,7 +116,7 @@ export function channelsRoutes(deps: WebDeps): Hono {
 
   app.get('/channels/:id', async (c) => {
     const channel = found(await deps.channels.get(intParam(c, 'id')));
-    const [page, categories, sections, prompts, globalPrompts, llmProviders, mediaProvider, sites] =
+    const [page, categories, sections, prompts, globalPrompts, llmProviders, media, sites] =
       await Promise.all([
         deps.feed.page(channel, null),
         deps.categories.list(),
@@ -110,7 +124,7 @@ export function channelsRoutes(deps: WebDeps): Hono {
         deps.prompts.list(channel.id),
         deps.prompts.list(null),
         llmOptions(deps.llms),
-        globalMediaProvider(),
+        globalMedia(),
         isUnsorted(channel) ? deps.posts.sites(channel.id) : null,
       ]);
     return renderPage(
@@ -124,7 +138,7 @@ export function channelsRoutes(deps: WebDeps): Hono {
         prompts={prompts}
         globalPrompts={globalPrompts}
         llmProviders={llmProviders}
-        mediaProvider={mediaProvider}
+        globalMedia={media}
         sites={sites}
       />,
     );
@@ -227,10 +241,12 @@ export function channelsRoutes(deps: WebDeps): Hono {
 
   app.post('/channels/:id/transcription', async (c) => {
     const { transcription = '' } = await formFields(c);
-    if (!isTranscription(transcription))
-      throw new UserError(`"${transcription}" is not a transcription option`);
+    // Empty follows the global setting.
+    const own = transcription || null;
+    if (own !== null && !isTranscription(own))
+      throw new UserError(`"${own}" is not a transcription option`);
     // Like the provider: analyses started from now on use it.
-    const channel = found(await deps.channels.setTranscription(intParam(c, 'id'), transcription));
+    const channel = found(await deps.channels.setTranscription(intParam(c, 'id'), own));
     return mediaSettings(c, channel);
   });
 
@@ -238,7 +254,7 @@ export function channelsRoutes(deps: WebDeps): Hono {
     c.html(
       <MediaProviderRow
         channel={channel}
-        globalProvider={await globalMediaProvider()}
+        global={await globalMedia()}
         speech={hasSpeech(deps.sources.get(channel.provider).contentTypes)}
       />,
     );

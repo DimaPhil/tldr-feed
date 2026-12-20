@@ -24,8 +24,8 @@ export interface Channel {
   reposts: boolean;
   /** Media Ingest provider for this channel's media; null follows the global setting. */
   mediaProvider: string | null;
-  /** How Media Ingest transcribes speech when the media provider is an agent. */
-  transcription: TranscriptionId;
+  /** How Media Ingest transcribes speech when the media provider is an agent; null follows the global setting. */
+  transcription: TranscriptionId | null;
   createdAt: Date;
 }
 

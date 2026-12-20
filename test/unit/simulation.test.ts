@@ -417,7 +417,7 @@ describe('deterministic simulation testing (DST) & record-and-replay', () => {
       avatarUrl: null,
       reposts: false,
       mediaProvider: null,
-      transcription: 'auto',
+      transcription: null,
       createdAt: new Date(clock.now() - 3600_000),
     };
 
