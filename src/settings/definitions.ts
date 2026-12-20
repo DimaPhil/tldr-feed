@@ -39,7 +39,7 @@ export const SETTINGS = [
     label: 'Transcription',
     group: 'Media Ingest',
     kind: 'select',
-    hint: 'How speech becomes text for Codex and Claude Code; Codex audio is slower and uses the Codex quota; a channel can choose its own',
+    hint: 'For Codex and Claude Code. Parakeet runs locally; Codex audio is slower and uses the Codex quota, better with mixed languages, names and jargon. Parakeet uses a YouTube video’s own captions when it has them; Codex audio always listens; a channel can choose its own',
     options: TRANSCRIPTIONS,
   },
   { key: 'telegram_proxy_url', label: 'URL', group: 'Telegram proxy', kind: 'url' },

@@ -162,7 +162,7 @@ test('channel prompts and the media provider override global ones', async ({ pag
     await expect(dialog.locator('.htmx-settling')).toHaveCount(0);
   };
   await chooseTranscription('auto');
-  await expect(transcription).toHaveText('Captions, then Parakeet');
+  await expect(transcription).toHaveText('Parakeet (local)');
   // Back to the global choice, which the analysis below must send.
   await chooseTranscription('');
   await expect(transcription).toHaveText('Global (Codex audio (Astra))');

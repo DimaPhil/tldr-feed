@@ -63,7 +63,7 @@ export function MediaProviderRow(props: {
         <label
           class="row"
           id="transcription"
-          data-tip="Codex audio listens to the speech itself: slower and uses the Codex quota, better with mixed languages, names and jargon"
+          data-tip="Parakeet runs locally; Codex audio is slower and uses the Codex quota, better with mixed languages, names and jargon. Parakeet uses a YouTube video’s own captions when it has them; Codex audio always listens"
         >
           <span class="setting-label">Transcription</span>
           <select

@@ -37,7 +37,7 @@ export function resolveMediaProvider(
  * local Parakeet); `codex` asks for Codex's audio model.
  */
 export const TRANSCRIPTIONS = [
-  { id: 'auto', label: 'Captions, then Parakeet' },
+  { id: 'auto', label: 'Parakeet (local)' },
   { id: 'codex', label: 'Codex audio (Astra)' },
 ] as const;
 
