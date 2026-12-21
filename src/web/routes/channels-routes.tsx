@@ -130,7 +130,10 @@ export function channelsRoutes(deps: WebDeps): Hono {
     const channel = found(await deps.channels.get(intParam(c, 'id')));
     const { params, filter } = feedQuery(c.req.query(), channelKeys(channel));
     const filtered = Object.keys(params).length > 0;
-    const [page, categories, sections, prompts, globalPrompts, llmProviders, media, sites] =
+    const telegram = channel.provider === 'telegram';
+    // A short initial page can import older posts, changing the counts.
+    const stableCounts = channel.historyExhausted || filtered;
+    const [page, categories, sections, prompts, globalPrompts, llmProviders, media, sites, topics] =
       await Promise.all([
         deps.feed.page(channel, null, filter),
         deps.categories.list(),
@@ -140,6 +143,7 @@ export function channelsRoutes(deps: WebDeps): Hono {
         llmOptions(deps.llms),
         globalMedia(),
         isUnsorted(channel) && !filtered ? deps.posts.sites(channel.id) : null,
+        telegram && stableCounts ? deps.posts.topics(channel.id) : null,
       ]);
     return renderPage(
       c,
@@ -153,7 +157,7 @@ export function channelsRoutes(deps: WebDeps): Hono {
         globalPrompts={globalPrompts}
         llmProviders={llmProviders}
         globalMedia={media}
-        topics={channel.provider === 'telegram' ? await deps.posts.topics(channel.id) : []}
+        topics={topics ?? (telegram ? await deps.posts.topics(channel.id) : [])}
         sites={sites}
         params={params}
       />,
@@ -332,7 +336,9 @@ export function channelsRoutes(deps: WebDeps): Hono {
       <>
         <ChannelPosts channelId={channel.id} page={page} filter={params} sites={sites} />
         {channel.provider === 'telegram' &&
-        (withStatus || cursor !== null || Object.keys(params).length === 0) ? (
+        (withStatus ||
+          cursor !== null ||
+          (!channel.historyExhausted && Object.keys(params).length === 0)) ? (
           <TopicPicker topics={await deps.posts.topics(channel.id)} selected={params.topic} oob />
         ) : null}
         {withStatus ? <CheckStatus channel={channel} id="check-status" oob /> : null}

@@ -159,7 +159,7 @@ describe('Telegram channel topics', () => {
     const params = 'q=widgets&status=done&topic=7';
     const filter = { query: 'widgets', statuses: ['done'], topicId: 7 };
     const html = await (await app.request(`/channels/1?${params}`)).text();
-    expect(html).toContain('name="topic" value=""');
+    expect(html).toContain('name="topic" id="topic-all" value=""');
     expect(html).toContain('name="topic" value="7" checked');
     expect(html).toContain('<span>Q&amp;A</span><small>22</small>');
     expect(html).toContain('href="/channels/1?q=widgets&amp;status=done&amp;topic=7"');

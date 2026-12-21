@@ -68,7 +68,7 @@ export class TelegramProvider implements SourceProvider {
     const topics = chat.forum ? await this.listTopics(path) : null;
     for (const [id, entry] of this.directories)
       if (entry.expires <= Date.now()) this.directories.delete(id);
-    this.directories.set(chatId, { topics, expires: Date.now() + 15 * 60_000 });
+    this.directories.set(chatId, { topics, expires: Date.now() + (topics ? 30_000 : 15 * 60_000) });
     return topics;
   }
 
@@ -98,9 +98,13 @@ export class TelegramProvider implements SourceProvider {
     const { data, meta } = await this.get<TelegramMessage[]>(
       `/chats/${encodeURIComponent(channel.externalId)}/messages?${params}`,
     );
+    // A new topic can appear before the negative chat cache expires.
+    const cached = this.directories.get(channel.externalId);
+    if (cached?.topics === null && data.some((m) => m.telegram_raw?.reply_to?.forum_topic))
+      this.directories.delete(channel.externalId);
     const topics = await this.topics(channel.externalId);
     return {
-      ...(topics ? { topics } : {}),
+      topics: topics ?? [],
       posts: telegramPosts(data, {
         chatId: channel.externalId,
         url: channel.url,

@@ -256,7 +256,7 @@ export class ChannelService {
       for (let pages = 0; pages < MAX_SYNC_PAGES && !complete; pages++) {
         const page = await this.fetchSyncPage(provider, channel, cursor, pages);
         fetched.push(...page.posts);
-        topics ??= page.topics;
+        topics = page.topics ?? topics;
         // The oldest post decides: a known post above it (pinned, bumped thread) proves nothing.
         const boundary =
           page.boundary === undefined ? page.posts.at(-1)?.externalId : page.boundary;

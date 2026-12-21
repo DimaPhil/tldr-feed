@@ -82,6 +82,7 @@ export function PostCard({
         {post.topic ? (
           <a
             class="post-topic"
+            title={post.topic.title}
             href={withParams(`/channels/${post.channelId}`, {
               ...channelFilters,
               topic: String(post.topic.id),

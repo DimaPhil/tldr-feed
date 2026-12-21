@@ -52,18 +52,24 @@ export function TopicPicker({
       hx-swap-oob={oob ? 'outerHTML' : undefined}
     >
       <label>
-        <input type="radio" name="topic" value="" checked={!selected} />
+        <input type="radio" name="topic" id="topic-all" value="" checked={!selected} />
         All
       </label>
       {topics.map(({ id, title, count }) => (
-        <label>
-          <input type="radio" name="topic" value={id} checked={String(id) === selected} />
+        <label title={title}>
+          <input
+            type="radio"
+            id={`topic-${id}`}
+            name="topic"
+            value={id}
+            checked={String(id) === selected}
+          />
           <span>{title}</span>
           <small>{count}</small>
         </label>
       ))}
       {missing ? (
-        <label>
+        <label class="archived-topic">
           <input type="radio" name="topic" value={selected} checked />
           Topic #{selected}
         </label>

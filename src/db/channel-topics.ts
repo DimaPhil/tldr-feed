@@ -23,14 +23,16 @@ export async function storeTopics(
   await sql`
     with incoming as (
       select * from jsonb_to_recordset(${JSON.stringify(rows)}::text::jsonb) as t(topic_id integer,title text)
-    ), archived as (
-      update channel_topics set visible=false
+    ), directory as (
+      select * from incoming
+      union all
+      select topic_id, null::text from channel_topics
       where channel_id=${channelId} and visible and ${topics !== undefined}::boolean
         and topic_id not in (select topic_id from incoming)
     )
     insert into channel_topics(channel_id,topic_id,title,visible)
     select ${channelId}, topic_id, coalesce(title, case when topic_id=1 then 'General' else 'Topic ' || topic_id end), title is not null
-    from incoming order by topic_id
+    from directory order by topic_id
     on conflict(channel_id,topic_id) do update set
       title=case when excluded.visible then excluded.title else channel_topics.title end,
       visible=excluded.visible

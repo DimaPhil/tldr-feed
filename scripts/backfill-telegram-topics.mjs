@@ -21,17 +21,26 @@ try {
   const stats = { chats: chats.length, forums: 0, matched: 0, unavailable: 0, failedChats: 0 };
   for (const chat of chats) {
     try {
-      const topics = await provider.topics(chat.externalId);
+      let topics = await provider.topics(chat.externalId);
       if (!topics) continue;
       stats.forums++;
       const missing = new Set(chat.ids);
       const matches = [];
-      let cursor = chat.newest ? String(Number(chat.newest) + 1) : null;
+      // An album URL points at its first message. Include its later siblings.
+      let cursor = chat.newest ? String(Number(chat.newest) + 11) : null;
       while (missing.size) {
         const page = await provider.fetchPage(chat, cursor, 20);
+        topics = page.topics ?? topics;
         for (const post of page.posts) {
           if (post.topicId && missing.delete(post.externalId))
             matches.push({ externalId: post.externalId, topicId: post.topicId });
+        }
+        if (matches.length >= 500) {
+          await database(sql)
+            .transaction()
+            .execute((tx) => storeTopics(tx, chat.id, topics, matches));
+          stats.matched += matches.length;
+          matches.length = 0;
         }
         if (!page.nextCursor || Number(page.nextCursor) <= Number(chat.oldest)) break;
         if (cursor && Number(page.nextCursor) >= Number(cursor))

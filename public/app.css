@@ -1694,6 +1694,9 @@ button.read-article {
   cursor: pointer;
   margin: 0;
 }
+#topics .archived-topic:not(:has(:checked)) {
+  display: none;
+}
 #topics label:hover {
   background: var(--surface-2);
 }

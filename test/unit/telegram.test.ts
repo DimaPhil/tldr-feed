@@ -136,6 +136,40 @@ function setup(...responses: unknown[]) {
 
 describe('Telegram forum directory', () => {
   afterEach(() => vi.unstubAllGlobals());
+  it('refreshes a plain chat when a forum reply arrives and retires topics when disabled', async () => {
+    const channel = { externalId: '1', url: CHANNEL.url, handle: 'demo' };
+    const messages = {
+      data: [
+        message(9, {
+          text: 'reply',
+          telegram_raw: { reply_to: { forum_topic: true, reply_to_msg_id: 7 } },
+        }),
+      ],
+      meta: {},
+    };
+    const { provider } = setup(
+      { data: { forum: false } },
+      messages,
+      { data: { forum: true } },
+      { data: [{ id: '7', title: 'New' }], meta: { total: 1 } },
+      messages,
+      { data: { forum: false } },
+    );
+    expect(await provider.topics('1')).toBeNull();
+    expect(await provider.fetchPage(channel, null, 20)).toMatchObject({
+      topics: [{ id: 7, title: 'New' }],
+      posts: [{ topicId: 7 }],
+    });
+    const now = Date.now();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(now + 31000);
+    try {
+      const plain = await provider.fetchPage(channel, null, 20);
+      expect(plain.topics).toEqual([]);
+      expect(plain.posts[0]?.topicId).toBeUndefined();
+    } finally {
+      clock.mockRestore();
+    }
+  });
   it('requires an upgraded proxy and refuses partial topic directories', async () => {
     const { provider } = setup(
       { data: {} },

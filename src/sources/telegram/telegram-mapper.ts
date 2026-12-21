@@ -58,7 +58,7 @@ function toPost(messages: TelegramMessage[], chat: TelegramChat): FetchedPost {
   const reply = messages.map((m) => m.telegram_raw?.reply_to).find((r) => r?.forum_topic);
   const topicId = reply?.reply_to_top_id ?? reply?.reply_to_msg_id ?? 1;
   return {
-    ...(chat.forum || reply ? { topicId } : {}),
+    ...(chat.forum ? { topicId } : {}),
     externalId,
     publishedAt: new Date(first.date ?? Date.now()),
     text,
