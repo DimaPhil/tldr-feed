@@ -1,3 +1,4 @@
+import { html } from 'hono/html';
 import type { FeedPage } from '../../../channels/post-feed.js';
 import type { Category, Channel, Prompt, Section, SiteCount } from '../../../domain/models.js';
 import type { SourceProvider } from '../../../sources/source-provider.js';
@@ -43,38 +44,38 @@ export function TopicPicker({
   oob?: boolean;
 }) {
   const missing = selected && !topics.some((topic) => String(topic.id) === selected);
+  const empty = topics.filter(({ count }) => !count);
+  const option = ({ id, title, count }: Props['topics'][number]) => (
+    <option value={String(id)} selected={String(id) === selected}>
+      <span>{title}</span>
+      {count ? (
+        <small>
+          <span> · </span>
+          {count}
+        </small>
+      ) : null}
+    </option>
+  );
   return (
-    <div
+    <select
       id="topics"
-      role="radiogroup"
-      aria-label="Topics"
+      name="topic"
+      aria-label="Topic"
       hidden={!topics.length && !selected}
       hx-swap-oob={oob ? 'outerHTML' : undefined}
     >
-      <label>
-        <input type="radio" name="topic" id="topic-all" value="" checked={!selected} />
-        All
-      </label>
-      {topics.map(({ id, title, count }) => (
-        <label title={title}>
-          <input
-            type="radio"
-            id={`topic-${id}`}
-            name="topic"
-            value={id}
-            checked={String(id) === selected}
-          />
-          <span>{title}</span>
-          <small>{count}</small>
-        </label>
-      ))}
+      {html`<button type="button"><selectedcontent></selectedcontent></button>`}
+      <option value="" selected={!selected}>
+        All topics
+      </option>
+      {topics.filter(({ count }) => count).map(option)}
       {missing ? (
-        <label class="archived-topic">
-          <input type="radio" name="topic" value={selected} checked />
+        <option value={selected} selected>
           Topic #{selected}
-        </label>
+        </option>
       ) : null}
-    </div>
+      {empty.length ? <optgroup label="No posts yet">{empty.map(option)}</optgroup> : null}
+    </select>
   );
 }
 
@@ -167,9 +168,6 @@ export function ChannelPage(props: Props) {
         hx-target="#posts"
         hx-sync="this:replace"
       >
-        {channel.provider === 'telegram' ? (
-          <TopicPicker topics={props.topics} selected={params.topic} />
-        ) : null}
         <label class="search">
           <Icon name="search" />
           <input
@@ -180,6 +178,9 @@ export function ChannelPage(props: Props) {
             aria-label="Search posts"
           />
         </label>
+        {channel.provider === 'telegram' ? (
+          <TopicPicker topics={props.topics} selected={params.topic} />
+        ) : null}
         {params.site ? <input type="hidden" name="site" value={params.site} /> : null}
         {categories.length > 0 ? (
           <FilterSelect

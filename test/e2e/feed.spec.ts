@@ -126,23 +126,32 @@ test('channel view pages through history and filters', async ({ page }) => {
 test('forum navigation preserves the topic on search, reload, and sync', async ({ page }) => {
   await page.goto('/channels');
   await page.locator('.channel-row', { hasText: 'Demo Channel' }).click();
-  const topics = page.getByRole('radiogroup', { name: 'Topics' });
-  await topics.getByRole('radio', { name: /Hardware/ }).check();
+  const topics = page.getByRole('combobox', { name: 'Topic' });
+  await expect(topics).toBeVisible();
+  await expect(page.locator('.htmx-settling')).toHaveCount(0);
+  await expect(topics.locator('optgroup[label="No posts yet"] option')).toHaveText(/Методички/);
+  await expect(topics.locator('option[value="42"]')).toHaveText('Hardware · 13');
+  await topics.selectOption('42');
   await expect(page).toHaveURL(/topic=42/);
   await expect(page.locator('article.post')).toHaveCount(13);
   await page.getByLabel('Search posts').fill('widget 7');
   await expect(page.locator('article.post')).toHaveCount(1);
   await page.reload();
-  await expect(topics.getByRole('radio', { name: /Hardware/ })).toBeChecked();
+  await expect(topics).toHaveValue('42');
   await Promise.all([
     page.waitForResponse((r) => r.url().endsWith('/sync') && r.ok()),
     page.getByRole('button', { name: 'Check for new posts' }).click(),
   ]);
-  await expect(topics.getByRole('radio', { name: /Hardware/ })).toBeChecked();
+  await expect(topics).toHaveValue('42');
   await expect(page.locator('article.post .post-topic')).toHaveText('Hardware');
-  await topics.getByRole('radio', { name: /General/ }).check();
+  await topics.selectOption('1');
   await expect(page.locator('article.post')).toHaveCount(0);
-  await topics.getByRole('radio', { name: 'All' }).check();
+  await page.setViewportSize({ width: 360, height: 740 });
+  await topics.selectOption('73');
+  await expect(page).toHaveURL(/topic=73/);
+  await expect(topics).toHaveValue('73');
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+  await topics.selectOption('');
   await expect(page.locator('article.post')).toHaveCount(1);
 });
 

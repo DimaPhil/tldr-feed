@@ -1664,61 +1664,110 @@ button.read-article {
 .filters.wrap {
   flex-wrap: wrap;
 }
-#topics:not([hidden]) {
-  position: relative;
-  display: flex;
-  flex: 0 0 100%;
-  min-width: 0;
-  gap: 4px;
-  overflow-x: auto;
-  scrollbar-width: thin;
+#topics {
+  max-width: 24ch;
+  text-overflow: ellipsis;
 }
-#topics label {
-  position: relative;
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 6px;
-  padding: 0 12px;
-  min-height: 40px;
-  border-radius: 20px;
-  cursor: pointer;
-  color: var(--muted);
-}
-#topics input {
-  position: absolute;
-  inset: 0;
-  width: 100%;
-  height: 100%;
-  opacity: 0;
-  cursor: pointer;
-  margin: 0;
-}
-#topics .archived-topic:not(:has(:checked)) {
-  display: none;
-}
-#topics label:hover {
-  background: var(--surface-2);
-}
-#topics label:has(:checked) {
-  background: var(--accent-soft);
+#topics:has(option:checked:not([value=''])) {
+  border-color: var(--accent);
   color: var(--accent);
-  font-weight: 600;
+  background-color: var(--accent-soft);
 }
-#topics label:has(:focus-visible) {
-  box-shadow: inset 0 0 0 2px var(--accent);
+#topics option {
+  color: var(--text);
+  background-color: var(--surface);
 }
-#topics small {
-  font-variant-numeric: tabular-nums;
+/* Use the platform picker on touch devices and in browsers without customizable selects. */
+@supports (appearance: base-select) {
+  @media (pointer: fine) {
+    #topics,
+    #topics::picker(select) {
+      appearance: base-select;
+    }
+    #topics {
+      align-items: center;
+      min-width: 130px;
+      white-space: nowrap;
+      overflow: hidden;
+    }
+    #topics button {
+      min-width: 0;
+    }
+    #topics selectedcontent {
+      white-space: nowrap;
+      display: block;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+    #topics selectedcontent small,
+    #topics::picker-icon {
+      display: none;
+    }
+    #topics::picker(select) {
+      width: min(380px, 100vw - 32px);
+      max-height: min(420px, 60dvh);
+      margin-top: 5px;
+      padding: 5px;
+      background: var(--surface);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      box-shadow: 0 8px 28px rgb(0 0 0 / 18%);
+      overscroll-behavior: contain;
+    }
+    #topics option {
+      gap: 10px;
+      padding: 9px 10px;
+      line-height: 1.35;
+      white-space: normal;
+      overflow-wrap: anywhere;
+      border-radius: 6px;
+    }
+    #topics option:hover {
+      background: var(--surface-2);
+    }
+    #topics option:checked {
+      background: var(--accent-soft);
+      color: var(--accent);
+    }
+    #topics small {
+      margin-left: auto;
+      font-variant-numeric: tabular-nums;
+      color: var(--muted);
+    }
+    #topics small span {
+      display: none;
+    }
+    #topics optgroup {
+      margin-top: 5px;
+      padding-top: 5px;
+      border-top: 1px solid var(--border);
+      color: var(--muted);
+      font-size: 12px;
+    }
+    #topics optgroup option {
+      font-size: 14px;
+    }
+  }
 }
-#topics span,
+.filters:has(#topics:not([hidden])) select {
+  height: 34px;
+}
+@media (max-width: 640px) {
+  .filters:has(#topics:not([hidden])) .search,
+  #topics {
+    flex: 1 1 100%;
+    max-width: 100%;
+  }
+  .filters:has(#topics:not([hidden])) select {
+    flex-grow: 1;
+    height: 40px;
+  }
+}
 .post-topic {
   max-width: min(26ch, 60vw);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
-}
-.post-topic {
   color: var(--accent);
 }
 .post-head:has(.post-topic),

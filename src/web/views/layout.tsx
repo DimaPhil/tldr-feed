@@ -1,5 +1,5 @@
 import type { Child } from 'hono/jsx';
-import { assetUrl } from '../assets.js';
+import { ASSET_VERSION, assetUrl } from '../assets.js';
 import { Icon } from './components/icon.js';
 
 export type Section = 'feed' | 'channels' | 'jobs' | 'admin';
@@ -29,7 +29,7 @@ export function Layout({ title, section, head, search = true, children }: Layout
         <script src={assetUrl('/static/app.js')} defer></script>
         {head}
       </head>
-      <body hx-boost="true">
+      <body hx-boost="true" hx-headers={JSON.stringify({ 'X-Asset-Version': ASSET_VERSION })}>
         <header class="topbar">
           <a class="brand" href="/">
             tldr<span>feed</span>

@@ -308,11 +308,6 @@ document.addEventListener('htmx:afterSettle', () => {
 });
 document.addEventListener('htmx:load', (event) => {
   syncFallbackChoices();
-  const topics = event.detail.elt.matches('#topics')
-    ? event.detail.elt
-    : event.detail.elt.querySelector('#topics');
-  const active = topics?.querySelector('input:checked');
-  if (active) topics.scrollLeft = active.parentElement.offsetLeft;
   formatTimes(event.detail.elt);
   applyCollapsed(event.detail.elt.parentNode ?? event.detail.elt);
   // A dialog fetched on demand (Edit link) opens once added and is dropped when closed.

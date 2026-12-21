@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import type { PostListFilter } from '../../src/db/posts-repo.js';
 import type { Channel, PostPreview } from '../../src/domain/models.js';
 import { createApp } from '../../src/web/app.js';
+import { ASSET_VERSION } from '../../src/web/assets.js';
 import type { WebDeps } from '../../src/web/deps.js';
 import { CHANNEL_KEYS, FEED_KEYS, feedQuery, withParams } from '../../src/web/feed-filter.js';
 
@@ -158,10 +159,17 @@ describe('Telegram channel topics', () => {
     } as unknown as WebDeps);
     const params = 'q=widgets&status=done&topic=7';
     const filter = { query: 'widgets', statuses: ['done'], topicId: 7 };
-    const html = await (await app.request(`/channels/1?${params}`)).text();
-    expect(html).toContain('name="topic" id="topic-all" value=""');
-    expect(html).toContain('name="topic" value="7" checked');
-    expect(html).toContain('<span>Q&amp;A</span><small>22</small>');
+    const path = `/channels/1?${params}`;
+    const stale = await app.request(path, { headers: { 'HX-Boosted': 'true' } });
+    expect(stale.headers.get('HX-Redirect')).toBe(path);
+    const html = await (
+      await app.request(path, {
+        headers: { 'HX-Boosted': 'true', 'X-Asset-Version': ASSET_VERSION },
+      })
+    ).text();
+    expect(html).toContain('<option value="">All topics</option>');
+    expect(html).toContain('value="7" selected');
+    expect(html).toContain('<span>Q&amp;A</span><small><span> · </span>22</small>');
     expect(html).toContain('href="/channels/1?q=widgets&amp;status=done&amp;topic=7"');
     const polled = await app.request('/posts/2/card', {
       headers: { 'HX-Current-URL': 'https://example.com/channels/1?q=widgets' },
@@ -184,7 +192,7 @@ describe('Telegram channel topics', () => {
       body: new URLSearchParams(params),
     });
     expect(page).toHaveBeenLastCalledWith(channel, null, filter);
-    expect(await synced.text()).toContain('name="topic" value="7" checked');
+    expect(await synced.text()).toContain('value="7" selected');
     await app.request('/channels/1/posts?q=widgets&topic=');
     expect(page).toHaveBeenLastCalledWith(channel, null, { query: 'widgets' });
   });

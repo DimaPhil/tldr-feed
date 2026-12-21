@@ -11,10 +11,10 @@ const VERSIONED = ['app.css', 'app.js', 'favicon.ico', 'favicon.svg', 'apple-tou
 const hash = createHash('sha256');
 for (const file of [...VERSIONED.map((name) => path.join(PUBLIC_DIR, name)), HTMX_FILE])
   hash.update(readFileSync(file));
-const VERSION = hash.digest('base64url').slice(0, 10);
+export const ASSET_VERSION = hash.digest('base64url').slice(0, 10);
 
 export function assetUrl(urlPath: string): string {
-  return `${urlPath}?v=${VERSION}`;
+  return `${urlPath}?v=${ASSET_VERSION}`;
 }
 
 /** Versioned URLs never change content; unversioned ones must be revalidated. */

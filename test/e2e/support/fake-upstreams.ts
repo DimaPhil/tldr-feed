@@ -118,8 +118,9 @@ function telegram(url: URL, req: IncomingMessage, res: ServerResponse) {
       data: [
         { id: '1', title: 'General' },
         { id: '42', title: 'Hardware' },
+        { id: '73', title: 'Методички, гайды и полезные материалы для начинающих участников' },
       ],
-      meta: { total: 2 },
+      meta: { total: 3 },
     });
   const join = /^\/tg\/chats\/(-?\d+)\/join$/.exec(url.pathname);
   if (req.method === 'POST' && join) {

@@ -1,9 +1,16 @@
 import type { Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import type { JSX } from 'hono/jsx/jsx-runtime';
+import { ASSET_VERSION } from './assets.js';
 
 /** Full HTML document response. */
 export async function renderPage(c: Context, node: JSX.Element): Promise<Response> {
+  // Boosted navigation replaces only the body. Reload the document when its CSS and JS changed.
+  if (c.req.header('HX-Boosted') === 'true' && c.req.header('X-Asset-Version') !== ASSET_VERSION) {
+    const url = new URL(c.req.url);
+    c.header('HX-Redirect', url.pathname + url.search);
+    return c.body(null, 204);
+  }
   return c.html(`<!doctype html>${await node}`);
 }
 
