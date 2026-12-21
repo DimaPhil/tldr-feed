@@ -73,7 +73,14 @@ const segmentSchema = z.object({
 
 const ordered = ({ startMs, endMs }: { startMs: number; endMs: number }) => endMs >= startMs;
 export const storedSegments = z.array(
-  segmentSchema.extend({ startMs: storedMs, endMs: storedMs }).strict().refine(ordered),
+  segmentSchema
+    .extend({
+      startMs: storedMs,
+      endMs: storedMs,
+      videoNumber: z.number().int().positive().optional(),
+    })
+    .strict()
+    .refine(ordered),
 );
 
 /**

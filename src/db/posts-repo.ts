@@ -244,7 +244,7 @@ function selectPosts(db: ReturnType<typeof database>, preview: boolean) {
                 analysis: preview
                   ? sql<
                       string | null
-                    >`case when article.post_id is null then post_media.analysis end`
+                    >`case when article.post_id is null or post_media.content_type <> 'video' then post_media.analysis end`
                   : ref('analysis'),
                 ...(preview
                   ? { analyzed: sql<boolean>`coalesce(post_media.analysis <> '', false)` }
@@ -998,6 +998,7 @@ export class PostsRepo {
             position,
             ...segment,
             speaker: segment.speaker ?? null,
+            videoNumber: segment.videoNumber ?? null,
           })),
         ))
           await tx.insertInto('postTranscriptSegments').values(rows).execute();
@@ -1022,6 +1023,7 @@ export class PostsRepo {
                   endMs: ref('endMs'),
                   text: ref('text'),
                   speaker: ref('speaker'),
+                  videoNumber: ref('videoNumber'),
                 }),
               )
               .orderBy('position')
@@ -1036,9 +1038,11 @@ export class PostsRepo {
     return {
       ...info,
       segments: storedSegments.parse(
-        (segments ?? []).map(({ speaker, ...segment }) =>
-          speaker === null ? segment : { ...segment, speaker },
-        ),
+        (segments ?? []).map(({ speaker, videoNumber, ...segment }) => ({
+          ...segment,
+          ...(speaker === null ? {} : { speaker }),
+          ...(videoNumber === null ? {} : { videoNumber }),
+        })),
       ),
     };
   }

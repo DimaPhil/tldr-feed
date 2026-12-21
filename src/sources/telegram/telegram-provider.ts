@@ -32,6 +32,7 @@ interface Peer {
 export class TelegramProvider implements SourceProvider {
   readonly id = 'telegram';
   readonly label = 'Telegram';
+  readonly videoArticles = true;
   readonly contentTypes = CONTENT_TYPES;
   readonly inputHint = '@channel or t.me/channel';
 
@@ -95,9 +96,24 @@ export class TelegramProvider implements SourceProvider {
   async fetchPage(channel: ChannelRef, cursor: string | null, limit: number): Promise<PostPage> {
     const params = new URLSearchParams({ page_size: String(limit), include_raw: 'true' });
     if (cursor) params.set('before_id', cursor);
-    const { data, meta } = await this.get<TelegramMessage[]>(
-      `/chats/${encodeURIComponent(channel.externalId)}/messages?${params}`,
-    );
+    const path = `/chats/${encodeURIComponent(channel.externalId)}/messages`;
+    const { data, meta } = await this.get<TelegramMessage[]>(`${path}?${params}`);
+    let nextCursor = data.length && meta.next_before_id ? String(meta.next_before_id) : null;
+    // Telegram albums have at most ten items. Finish a split album before its
+    // caption and attachments can be analyzed, leaving unrelated older posts for the next page.
+    const album = data.at(-1)?.grouped_id;
+    if (album && nextCursor) {
+      const older = await this.get<TelegramMessage[]>(
+        `${path}?page_size=10&include_raw=true&before_id=${nextCursor}`,
+      );
+      for (const message of older.data) {
+        if (message.grouped_id !== album) break;
+        data.push(message);
+        nextCursor = message.id;
+      }
+      if (!older.meta.next_before_id && older.data.every((message) => message.grouped_id === album))
+        nextCursor = null;
+    }
     // A new topic can appear before the negative chat cache expires.
     const cached = this.directories.get(channel.externalId);
     if (cached?.topics === null && data.some((m) => m.telegram_raw?.reply_to?.forum_topic))
@@ -110,7 +126,7 @@ export class TelegramProvider implements SourceProvider {
         url: channel.url,
         forum: topics !== null,
       }),
-      nextCursor: data.length > 0 && meta.next_before_id ? String(meta.next_before_id) : null,
+      nextCursor,
     };
   }
 

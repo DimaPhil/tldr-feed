@@ -136,6 +136,28 @@ function setup(...responses: unknown[]) {
 
 describe('Telegram forum directory', () => {
   afterEach(() => vi.unstubAllGlobals());
+  it('finishes a split album and advances only past its own attachments', async () => {
+    const album = (id: number) =>
+      message(id, {
+        grouped_id: 'g',
+        text: id === 8 ? 'Caption' : null,
+        telegram_raw: { media: { _: 'MessageMediaPhoto' } },
+      });
+    const { provider } = setup(
+      { data: [album(10)], meta: { next_before_id: 10 } },
+      { data: [album(9), album(8), message(7, { text: 'older' })], meta: {} },
+      { data: { forum: false } },
+    );
+    const page = await provider.fetchPage(
+      { externalId: '1', url: CHANNEL.url, handle: 'demo' },
+      null,
+      1,
+    );
+    expect(page.nextCursor).toBe('8');
+    expect(page.posts).toMatchObject([{ text: 'Caption', externalId: 'album:g' }]);
+    expect(page.posts[0]?.media).toHaveLength(3);
+  });
+
   it('refreshes a plain chat when a forum reply arrives and retires topics when disabled', async () => {
     const channel = { externalId: '1', url: CHANNEL.url, handle: 'demo' };
     const messages = {

@@ -156,9 +156,15 @@ test('analyzing a post combines media and text analysis', async ({ page }) => {
   });
   await expect(post.locator('.tag')).toHaveText('Gadgets');
   await expect(post.locator('.chip.done')).toHaveCount(1);
-  expect((await mediaPrompts(page)).at(-1)).toMatch(
-    /^Describe the video\n\nThese findings are raw material/,
+  expect((await mediaPrompts(page)).at(-1)).toMatch(/^Describe the video\n\nAssign the content/);
+  await post.locator('.post-permalink').click();
+  const views = page.getByRole('navigation', { name: 'Views' });
+  await views.getByRole('link', { name: 'Article', exact: true }).click();
+  await expect(page.locator('article.article .dek')).toHaveText(
+    'TLDR: Widget update 25 with video.',
   );
+  await views.getByRole('link', { name: 'Transcript', exact: true }).click();
+  await expect(page.locator('article.transcript section p').first()).toBeVisible();
 });
 
 test('channel prompts and the media provider override global ones', async ({ page }) => {
@@ -251,9 +257,7 @@ test('channel prompts and the media provider override global ones', async ({ pag
   const post = page.locator('article.post', { hasText: 'Widget update 20' });
   await post.getByRole('button', { name: 'Analyze' }).click();
   await expect(post.locator('.summary')).toBeVisible({ timeout: 15_000 });
-  expect((await mediaPrompts(page)).at(-1)).toMatch(
-    /^Channel video prompt\n\nThese findings are raw material/,
-  );
+  expect((await mediaPrompts(page)).at(-1)).toMatch(/^Channel video prompt\n\nAssign the content/);
   const requests: {
     path: string;
     body: { request?: { provider: string; prompt: string; speech?: string } };
@@ -872,4 +876,60 @@ test('cross-site writes are rejected', async ({ page }) => {
     form: { value: 'https://evil.example' },
   });
   expect(response.status()).toBe(403);
+});
+
+test('Telegram mixed album keeps image findings and separates both video clocks', async ({
+  page,
+}) => {
+  await page.goto('/admin');
+  await savePrompt(page.locator('section.card').first(), 'Image', { prompt: 'Read the chart' });
+  const url =
+    process.env.TEST_DATABASE_URL ?? 'postgres://postgres:test-only@127.0.0.1:54331/tldr_test';
+  if (!/^\/\w*_test$/.test(new URL(url).pathname)) throw new Error('Expected test database');
+  const sql = createSql(url);
+  try {
+    const channels = new ChannelsRepo(sql);
+    const channel = await channels.create({
+      provider: 'telegram',
+      externalId: '-100123456',
+      handle: '@album',
+      title: 'Album',
+      url: 'https://t.me/album',
+      sectionId: null,
+    });
+    await channels.setHistoryCursor(channel.id, null);
+    const { inserted } = await new PostsRepo(sql).insertMany(channel.id, [
+      {
+        externalId: 'album:123',
+        text: 'Album caption',
+        publishedAt: new Date(),
+        links: [],
+        url: channel.url + '/1',
+        media: (['video', 'image', 'video'] as const).map((contentType, i) => ({
+          contentType,
+          url: channel.url + '/' + (i + 1),
+          source: { kind: 'telegram', uri: `tg://chat/-100123456/${i + 1}` },
+        })),
+      },
+    ]);
+    await page.goto('/channels/' + channel.id);
+    const card = page.locator('article.post');
+    await card.getByRole('button', { name: 'Analyze' }).click();
+    await expect(card.locator('.summary')).toHaveText('TLDR: Album caption with video.', {
+      timeout: 15000,
+    });
+    await card.getByText('Media analysis', { exact: true }).click();
+    await expect(card.locator('.media-item')).toHaveCount(1);
+    await page.goto('/posts/' + inserted[0]!.id + '/article');
+    await expect(page.locator('article.article h2')).toHaveCount(4);
+    await expect(page.getByRole('link', { name: /Video [12] job/ })).toHaveCount(2);
+    await page.getByRole('navigation', { name: 'Views' }).getByText('Transcript').click();
+    await expect(page.locator('article.transcript h2')).toHaveText([
+      'Video 1 [0:00]',
+      'Video 2 [0:00]',
+    ]);
+    await expect(page.locator('article.transcript section')).toHaveCount(2);
+  } finally {
+    await sql.end();
+  }
 });

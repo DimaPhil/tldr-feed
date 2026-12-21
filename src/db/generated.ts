@@ -164,6 +164,7 @@ export interface PostTranscriptSegments {
   speaker: string | null;
   startMs: number;
   text: string;
+  videoNumber: number | null;
 }
 
 export interface Prompts {

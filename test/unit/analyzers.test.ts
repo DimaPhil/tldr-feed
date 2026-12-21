@@ -393,7 +393,9 @@ describe('PostAnalyzer', () => {
     const source = {
       id: channelOverrides.provider ?? channel.provider,
       contentTypes: ['text', 'video', 'image'],
-      videoArticles: ['youtube', 'web'].includes(channelOverrides.provider ?? channel.provider),
+      videoArticles: ['youtube', 'web', 'telegram'].includes(
+        channelOverrides.provider ?? channel.provider,
+      ),
       ...(refreshMedia ? { refreshMedia } : {}),
     } as unknown as SourceProvider;
     const posts = { saveMediaResult: vi.fn(async () => {}), complete: vi.fn(async () => {}) };
@@ -645,6 +647,96 @@ describe('PostAnalyzer', () => {
     expect(mediaJobKind({ ...video, contentType: 'audio' }, { provider: 'codex' }, true)).toBe(
       'understanding',
     );
+  });
+
+  it('summarizes Telegram text with embedded links without scheduling media jobs', async () => {
+    const { analyzer, text, media, posts } = setup([prompt('text', 'codex')], {
+      provider: 'telegram',
+    });
+    await analyzer.analyze({
+      ...basePost,
+      channelProvider: 'telegram',
+      text: 'Read the report',
+      links: ['https://example.com/report'],
+      media: [],
+    });
+    expect(media.analyze).not.toHaveBeenCalled();
+    expect(media.analyzeArticle).not.toHaveBeenCalled();
+    expect(text.analyze).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: 'codex' }),
+      expect.stringContaining('Categories:'),
+      expect.stringContaining('Read the report\n\nLinks in the post:\nhttps://example.com/report'),
+      undefined,
+    );
+    expect(posts.complete).toHaveBeenCalledWith(5, 'Post summary', [2], null, 7);
+  });
+
+  it.each(['Caption', ''])(
+    'combines Telegram images and every video with caption "%s"',
+    async (caption) => {
+      const { analyzer, media, text, posts } = setup(
+        [prompt('text', 'codex'), prompt('video', 'codex'), prompt('image', 'codex')],
+        { provider: 'telegram' },
+      );
+      const video = basePost.media[0]!;
+      await analyzer.analyze({
+        ...basePost,
+        text: caption,
+        channelProvider: 'telegram',
+        media: [
+          video,
+          {
+            ...video,
+            id: 10,
+            position: 1,
+            contentType: 'image',
+            source: { kind: 'telegram', uri: 'tg://chat/1/3' },
+          },
+          { ...video, id: 11, position: 2, source: { kind: 'telegram', uri: 'tg://chat/1/4' } },
+        ],
+      });
+      expect(media.analyzeArticle).toHaveBeenCalledTimes(2);
+      expect(media.analyze).toHaveBeenCalledTimes(1);
+      expect(text.analyze).toHaveBeenCalledTimes(1);
+      expect(text.analyze).toHaveBeenCalledWith(
+        expect.anything(),
+        expect.stringContaining('entire Telegram post'),
+        expect.stringMatching(
+          /Video 1[\s\S]*Title[\s\S]*First\.[\s\S]*A slide[\s\S]*\[2\] image[\s\S]*Video findings[\s\S]*Video 2[\s\S]*First\./,
+        ),
+        undefined,
+      );
+      expect(posts.complete).toHaveBeenCalledWith(
+        5,
+        'Post summary',
+        [2],
+        expect.objectContaining({
+          article: expect.objectContaining({
+            dek: 'Post summary',
+            sections: [
+              expect.objectContaining({ heading: expect.stringContaining('Video 1') }),
+              expect.objectContaining({ heading: expect.stringContaining('Video 2') }),
+            ],
+          }),
+          frames: [expect.objectContaining({ frameId: FRAME })],
+          transcript: expect.objectContaining({
+            durationMs: 14000,
+            segments: [
+              ...TRANSCRIPT.segments.map((segment) => ({ ...segment, videoNumber: 1 })),
+              ...TRANSCRIPT.segments.map((segment) => ({ ...segment, videoNumber: 2 })),
+            ],
+          }),
+        }),
+        7,
+      );
+    },
+  );
+  it('does not silently summarize a Telegram caption without processing a video', async () => {
+    const { analyzer, posts } = setup([prompt('text', 'codex')], { provider: 'telegram' });
+    await expect(analyzer.analyze({ ...basePost, text: 'caption' })).rejects.toThrow(
+      /video prompt/,
+    );
+    expect(posts.complete).not.toHaveBeenCalled();
   });
 
   it('writes a saved web page’s video up as an article', async () => {

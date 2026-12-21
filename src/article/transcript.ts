@@ -4,7 +4,9 @@ import { youtubeWatchUrl } from '../sources/youtube/timestamps.js';
 import { postTitle } from './article-markdown.js';
 import { type Article, type ArticleResult, formatTimestamp } from './article.js';
 
-export type TranscriptSegment = ArticleResult['segments'][number];
+export type TranscriptSegment = ArticleResult['segments'][number] & {
+  videoNumber?: number | undefined;
+};
 
 /** What is known about a stored transcript without loading its segments. */
 export interface TranscriptInfo {
@@ -80,6 +82,14 @@ export function transcriptChapters(
   segments: readonly TranscriptSegment[],
   article: Pick<Article, 'sections'> | null,
 ): TranscriptChapter[] {
+  // Albums have independent clocks. A silent video may leave a gap in the numbering.
+  if (segments.some((segment) => segment.videoNumber !== undefined)) {
+    return [...Map.groupBy(segments, (segment) => segment.videoNumber)].map(([number, items]) => ({
+      heading: number === undefined ? null : `Video ${number}`,
+      atMs: 0,
+      paragraphs: transcriptParagraphs(items),
+    }));
+  }
   let latest = 0;
   const starts = (article?.sections ?? []).flatMap(({ heading, atMs }) => {
     if (atMs < latest) return [];

@@ -117,6 +117,7 @@ export function PostView({ post, channel, sections, neighbors }: PostViewProps) 
 /** Each media item: what it is, where it lives, how its analysis went and its job. */
 function MediaList({ post }: { post: Post }) {
   if (post.media.length === 0) return null;
+  const videos = post.media.filter((item) => item.contentType === 'video');
   return (
     <section class="post-section">
       <h2>Media</h2>
@@ -125,6 +126,9 @@ function MediaList({ post }: { post: Post }) {
           <li>
             <Icon name={item.contentType} size={14} />
             <a href={href(item.url)} target="_blank" rel="noopener" data-tip={item.url}>
+              {videos.length > 1 && item.contentType === 'video'
+                ? `Video ${videos.indexOf(item) + 1} · `
+                : ''}
               {linkLabel(item.url)}
             </a>
             <span class="spacer"></span>

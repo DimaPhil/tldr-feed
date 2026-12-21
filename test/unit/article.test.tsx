@@ -366,6 +366,20 @@ describe('article views', () => {
     expect((await app.request('/posts/9/article.md')).status).toBe(404);
   });
 
+  it('keeps independent video clocks, including a gap for a silent video', () => {
+    const chapters = transcriptChapters(
+      [1, 3].map((videoNumber) => ({ videoNumber, startMs: 0, endMs: 1000, text: 'hello' })),
+      article,
+    );
+    expect(chapters).toEqual(
+      [1, 3].map((n) => ({
+        heading: `Video ${n}`,
+        atMs: 0,
+        paragraphs: [{ atMs: 0, text: 'hello' }],
+      })),
+    );
+  });
+
   it('groups the transcript under the article sections and into paragraphs', () => {
     expect(transcriptChapters(segments, article)).toEqual([
       {

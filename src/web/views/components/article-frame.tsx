@@ -75,7 +75,10 @@ export function PostHeader(props: {
 /** The way to the video and how the page was made. */
 export function ArticleFooter({ post }: { post: Post }) {
   const { transcript } = post;
-  const job = finishedJobId(post) ?? mediaJobId(post);
+  const jobs =
+    post.channelProvider === 'telegram'
+      ? post.media.filter((item) => item.contentType === 'video').map((item) => item.jobId)
+      : [finishedJobId(post) ?? mediaJobId(post)];
   const made = transcript
     ? [
         transcript.language ? `Spoken language: ${languageName(transcript.language)}` : '',
@@ -108,12 +111,14 @@ export function ArticleFooter({ post }: { post: Post }) {
             </>
           )}
         </a>
-        {job ? (
-          <a class="btn ghost" href={jobUrl(job)} target="_blank" rel="noopener">
-            <Icon name="job" />
-            Media Ingest job
-          </a>
-        ) : null}
+        {jobs.map((job, index) =>
+          job ? (
+            <a class="btn ghost" href={jobUrl(job)} target="_blank" rel="noopener">
+              <Icon name="job" />
+              {jobs.length > 1 ? `Video ${index + 1} job` : 'Media Ingest job'}
+            </a>
+          ) : null,
+        )}
         <a class="btn ghost" href={`${articleUrl(post)}.md`} data-tip="The article as Markdown">
           Markdown
         </a>

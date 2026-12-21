@@ -378,7 +378,9 @@ function Tags({ categories }: { categories: string[] }) {
 /** The analysis; `tags: false` where the page shows the categories already. */
 export function Result({ post, tags = true }: { post: PostPreview; tags?: boolean }) {
   const watchUrl = youtubeWatchUrl(post);
-  const analyzed = post.media.filter((item) => item.analysis);
+  const analyzed = post.media.filter(
+    (item) => item.analysis && (!post.article || item.contentType !== 'video'),
+  );
   return (
     <section class="result">
       {tags ? <Tags categories={post.categories} /> : null}
@@ -388,7 +390,7 @@ export function Result({ post, tags = true }: { post: PostPreview; tags?: boolea
         <div class="summary">{analysisText(post.summary, watchUrl)}</div>
       )}
       {/* An article is the media analysis: no second copy of it below. */}
-      {analyzed.length > 0 && !post.article ? (
+      {analyzed.length > 0 ? (
         <details class="media-analysis">
           <summary>
             {analyzed.length === 1 ? 'Media analysis' : `Media analysis (${analyzed.length})`}

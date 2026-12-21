@@ -119,7 +119,7 @@ export function ArticleBrief({
     <div class={figure ? 'brief with-frame' : 'brief'}>
       <div>
         {article.dek ? (
-          <p class="dek">
+          <p class={post.channelProvider === 'telegram' ? 'dek summary' : 'dek'}>
             <Inline text={article.dek} />
           </p>
         ) : null}

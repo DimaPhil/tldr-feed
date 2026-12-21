@@ -773,11 +773,21 @@ describe('PostsRepo articles', () => {
   });
 
   it('stores an article with its frames in order and finds it by its summary', async () => {
-    const [video] = (await posts.insertMany(await channel(), [signed('first')])).inserted;
+    const [video] = (
+      await posts.insertMany(await channel(), [
+        post('1', {
+          media: [
+            { ...image('https://src.test/v.mp4'), contentType: 'video' },
+            image('https://src.test/image'),
+          ],
+        }),
+      ])
+    ).inserted;
     const id = video!.id;
     await posts.enqueue(id);
     const claim = (await posts.claimNext())!;
     await posts.saveMediaResult(claim, video!.media[0]!.id, { analysis: 'full analysis' });
+    await posts.saveMediaResult(claim, video!.media[1]!.id, { analysis: 'image facts' });
     const stored = {
       article: article('First', 'b'.repeat(64)),
       frames: [frame('b', 2000), frame('a', 9000)],
@@ -808,6 +818,7 @@ describe('PostsRepo articles', () => {
     for (const preview of [found, listed, await posts.preview(id)]) {
       expect(preview?.summary).toBeNull();
       expect(preview?.media[0]).toMatchObject({ analysis: null, analyzed: true });
+      expect(preview?.media[1]).toMatchObject({ analysis: 'image facts', analyzed: true });
       expect(preview?.article).toEqual({
         title,
         dek,
@@ -879,11 +890,17 @@ describe('PostsRepo articles', () => {
     await finish(id, 's', {
       article: article('Second'),
       frames: [],
-      transcript: { ...transcript, language: null, segments: [segments[0]!] },
+      transcript: {
+        ...transcript,
+        language: null,
+        segments: [{ ...segments[0]!, videoNumber: 2 }],
+      },
     });
     const second = (await posts.get(id))!;
     expect(second.transcript).toMatchObject({ language: null });
-    expect((await posts.transcript(second))?.segments).toEqual([segments[0]]);
+    expect((await posts.transcript(second))?.segments).toEqual([
+      { ...segments[0], videoNumber: 2 },
+    ]);
     await again();
     await finish(id, 's', { article: article('Third'), frames: [] });
     const third = (await posts.get(id))!;
