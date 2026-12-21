@@ -121,6 +121,7 @@ export interface PostMedia {
 export interface Posts {
   analysisRun: Generated<number>;
   analyzedAt: Timestamp | null;
+  articleSearch: string | null;
   attempts: Generated<number>;
   categories: Generated<string[]>;
   channelId: number;

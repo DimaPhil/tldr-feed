@@ -79,12 +79,15 @@ export function postMarkdown(
         ]),
         article.audience,
       ]
-    : [
-        '## Summary',
-        watchUrl ? linkTimestamps(post.summary!, watchUrl) : post.summary!,
-        post.text.trim() ? '## Original text' : '',
-        post.text,
-      ];
+    : ['## Summary', watchUrl ? linkTimestamps(post.summary!, watchUrl) : post.summary!];
+  if (article && post.channelProvider === 'telegram') {
+    for (const item of post.media) {
+      if (item.contentType !== 'video' && item.analysis?.trim())
+        body.push(`## Attachment ${item.position + 1} (${item.contentType})`, item.analysis);
+    }
+  }
+  if ((!article || post.channelProvider === 'telegram') && post.text.trim())
+    body.push('## Original text', post.text);
   return `${[...head, ...body]
     .map((block) => block.trim())
     .filter(Boolean)

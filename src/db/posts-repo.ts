@@ -8,6 +8,7 @@ import {
   storedPreview,
   storedSegments,
 } from '../article/article.js';
+import { articleText } from '../article/article-text.js';
 import type { PostTranscript } from '../article/transcript.js';
 import type { ContentType } from '../domain/content-type.js';
 import {
@@ -518,7 +519,9 @@ export class PostsRepo {
       query = query.where(sql<boolean>`(published_at,id) < (${before.publishedAt},${before.id})`);
     if (filter.topicId !== undefined) query = query.where('posts.topicId', '=', filter.topicId);
     if (filter.query)
-      query = query.where(sql<boolean>`search @@ websearch_to_tsquery('simple', ${filter.query})`);
+      query = query.where(
+        sql<boolean>`(search || coalesce(article_search, ''::tsvector)) @@ websearch_to_tsquery('simple', ${filter.query})`,
+      );
     if (filter.category)
       query = query.where(sql<boolean>`posts.categories @> array[${filter.category}]::text[]`);
     if (filter.site !== undefined) query = query.where(sql<boolean>`${SITE} = ${filter.site}`);
@@ -920,6 +923,10 @@ export class PostsRepo {
       const stored = await this.running(id, claimToken, tx)
         .set({
           summary,
+          articleSearch:
+            article && article.article.dek === summary
+              ? sql<string>`to_tsvector('simple', ${article.article.title + ' ' + articleText({ ...article.article, dek: '' })}::text)`
+              : null,
           categories: ids.flatMap((categoryId) => names.get(categoryId) ?? []),
           error: null,
           claimedAt: null,

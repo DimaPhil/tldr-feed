@@ -27,7 +27,7 @@ export function ArticlePage({ post, article, channel, sections }: Props) {
       >
         <PostHeader post={post} channel={channel} sections={sections} current="article" />
         {article.dek ? (
-          <p class="dek">
+          <p class={post.channelProvider === 'telegram' ? 'dek summary' : 'dek'}>
             <Inline text={article.dek} />
           </p>
         ) : null}

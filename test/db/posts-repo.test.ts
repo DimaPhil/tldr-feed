@@ -792,7 +792,12 @@ describe('PostsRepo articles', () => {
       article: article('First', 'b'.repeat(64)),
       frames: [frame('b', 2000), frame('a', 9000)],
     };
-    stored.article.sections.push({ heading: 'End', atMs: 9000, paragraphs: ['Full text'] });
+    stored.article.dek = 'Dek about widgets';
+    stored.article.sections.push({
+      heading: 'End',
+      atMs: 9000,
+      paragraphs: ['Full text on qubits'],
+    });
     const [ai] = await sql<
       { id: number }[]
     >`insert into categories (name) values ('AI') returning id`;
@@ -813,6 +818,8 @@ describe('PostsRepo articles', () => {
     expect(read.media[0]?.analysis).toBe('full analysis');
     const [found] = await posts.page(read.channelId, 10, null, { query: 'widgets' });
     expect(found?.frames).toEqual(stored.frames);
+    expect(await posts.list(10, null, { query: 'widgets qubits' })).toMatchObject([{ id }]);
+    expect(await posts.list(10, null, { query: 'widgets -qubits' })).toEqual([]);
     const { title, dek, takeaways, audience, sections } = stored.article;
     const [listed] = await posts.list(10, null);
     for (const preview of [found, listed, await posts.preview(id)]) {
@@ -837,6 +844,7 @@ describe('PostsRepo articles', () => {
       summary: 'Fallback',
       article: { sections: [] },
     });
+    expect(await posts.list(10, null, { query: 'qubits' })).toEqual([]);
     // Posts without an article read as before.
     const [plain] = (await posts.insertMany(read.channelId, [post('2')])).inserted;
     expect(plain).toMatchObject({ article: null, frames: [] });

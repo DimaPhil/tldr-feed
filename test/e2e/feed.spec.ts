@@ -624,8 +624,14 @@ test('a YouTube video analyzed by Codex becomes an article with a frame', async 
   expect(listed.status()).toBe(200);
   const list = (await listed.json()) as { posts: Record<string, unknown>[]; nextCursor: unknown };
   expect(list.nextCursor).toBeNull();
-  expect(list.posts).toHaveLength(1);
-  expect(list.posts[0]).toMatchObject({
+  // Both captioned Telegram articles have the same takeaway as the YouTube article.
+  expect(list.posts.map((item) => item.url)).toEqual([
+    'https://t.me/demo/25',
+    'https://t.me/demo/20',
+    watchUrl,
+  ]);
+  const youtube = list.posts[2]!;
+  expect(youtube).toMatchObject({
     channel: { id: channel.id, title: 'articles', provider: 'youtube' },
     url: watchUrl,
     status: 'done',
@@ -635,12 +641,12 @@ test('a YouTube video analyzed by Codex becomes an article with a frame', async 
     hasArticle: true,
     links: { html: pageUrl, markdown: `${pageUrl}.md` },
   });
-  const detail = (await (await api(`/posts/${list.posts[0]!.id}`, 'agent-token')).json()) as {
+  const detail = (await (await api(`/posts/${youtube.id}`, 'agent-token')).json()) as {
     markdown: string;
     article: { sections: { figure?: { frameUrl: string } }[] };
   };
   expect(detail.markdown).toBe(markdown);
-  const stored = await api(`/posts/${list.posts[0]!.id}/transcript`, 'agent-token');
+  const stored = await api(`/posts/${youtube.id}/transcript`, 'agent-token');
   expect(await stored.json()).toMatchObject({
     engine: 'YouTube manual captions',
     language: 'en',
@@ -922,6 +928,13 @@ test('Telegram mixed album keeps image findings and separates both video clocks'
     await expect(card.locator('.media-item')).toHaveCount(1);
     await page.goto('/posts/' + inserted[0]!.id + '/article');
     await expect(page.locator('article.article h2')).toHaveCount(4);
+    await expect(page.locator('article.article .dek')).toHaveCSS('white-space', 'pre-wrap');
+    const markdown = await (
+      await page.request.get('/posts/' + inserted[0]!.id + '/article.md')
+    ).text();
+    expect(markdown).toContain('## Original text\n\nAlbum caption');
+    expect(markdown).toContain('## Attachment 2 (image)\n\nVideo shows a widget demo.');
+    expect(markdown).not.toContain('## Attachment 1');
     await expect(page.getByRole('link', { name: /Video [12] job/ })).toHaveCount(2);
     await page.getByRole('navigation', { name: 'Views' }).getByText('Transcript').click();
     await expect(page.locator('article.transcript h2')).toHaveText([
