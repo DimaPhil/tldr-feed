@@ -130,7 +130,9 @@ test('analyzing a post combines media and text analysis', async ({ page }) => {
   });
   await expect(post.locator('.tag')).toHaveText('Gadgets');
   await expect(post.locator('.chip.done')).toHaveCount(1);
-  expect(await mediaPrompts(page)).toContain('Describe the video');
+  expect((await mediaPrompts(page)).at(-1)).toMatch(
+    /^Describe the video\n\nThese findings are raw material/,
+  );
 });
 
 test('channel prompts and the media provider override global ones', async ({ page }) => {
@@ -223,7 +225,9 @@ test('channel prompts and the media provider override global ones', async ({ pag
   const post = page.locator('article.post', { hasText: 'Widget update 20' });
   await post.getByRole('button', { name: 'Analyze' }).click();
   await expect(post.locator('.summary')).toBeVisible({ timeout: 15_000 });
-  expect(await mediaPrompts(page)).toContain('Channel video prompt');
+  expect((await mediaPrompts(page)).at(-1)).toMatch(
+    /^Channel video prompt\n\nThese findings are raw material/,
+  );
   const requests: {
     path: string;
     body: { request?: { provider: string; prompt: string; speech?: string } };
@@ -517,7 +521,7 @@ test('a YouTube video analyzed by Codex becomes an article with a frame', async 
   expect((await page.request.post(`${FAKE}/control/media`, { data: { offline: true } })).ok()).toBe(
     true,
   );
-  await brief.getByRole('link', { name: 'Read article' }).click();
+  await brief.getByRole('link', { name: 'Page', exact: true }).click();
   await expect(page).toHaveURL(/\/posts\/\d+\/article$/);
   const article = page.locator('article.article');
   await expect(article.locator('h1')).toHaveText('How the widget is built');
@@ -703,7 +707,7 @@ test('a saved web page lands in Unsorted or a new collection and becomes an arti
     kind: 'article',
     source: { kind: 'http', uri: 'https://pages.test/talk-1' },
   });
-  await card.locator('.brief').getByRole('link', { name: 'Read article' }).click();
+  await card.locator('.brief').getByRole('link', { name: 'Page', exact: true }).click();
   await expect(page.getByRole('link', { name: 'Open the original' })).toHaveAttribute(
     'href',
     'https://pages.test/talk-1',
