@@ -131,3 +131,61 @@ describe('feed', () => {
     expect(changed.headers.get('HX-Replace-Url')).toBe('/?q=agents');
   });
 });
+
+describe('Telegram channel topics', () => {
+  it('keeps the topic and search through filter changes, pagination and sync', async () => {
+    const channel = { id: 1, title: 'Forum', provider: 'telegram', sectionId: null };
+    const topic = { id: 7, title: 'Q&A' };
+    const item = { ...post(2, 1), topic };
+    const page = vi.fn(async () => ({ posts: [item], next: 'older' }));
+    const empty = { list: async () => [] };
+    const app = createApp({
+      channels: { get: async () => channel },
+      sources: { get: () => ({ label: 'Telegram', contentTypes: ['text'] }) },
+      feed: { page },
+      monitor: { check: async () => 1 },
+      posts: {
+        topics: async () => [{ ...topic, count: 22 }],
+        get: async () => item,
+        preview: async () => item,
+        neighbors: async () => ({ newer: null, older: null }),
+      },
+      sections: empty,
+      categories: empty,
+      prompts: empty,
+      llms: { list: () => [] },
+      settings: { get: async () => null },
+    } as unknown as WebDeps);
+    const params = 'q=widgets&status=done&topic=7';
+    const filter = { query: 'widgets', statuses: ['done'], topicId: 7 };
+    const html = await (await app.request(`/channels/1?${params}`)).text();
+    expect(html).toContain('name="topic" value=""');
+    expect(html).toContain('name="topic" value="7" checked');
+    expect(html).toContain('<span>Q&amp;A</span><small>22</small>');
+    expect(html).toContain('href="/channels/1?q=widgets&amp;status=done&amp;topic=7"');
+    const polled = await app.request('/posts/2/card', {
+      headers: { 'HX-Current-URL': 'https://example.com/channels/1?q=widgets' },
+    });
+    expect(await polled.text()).toContain('href="/channels/1?q=widgets&amp;topic=7"');
+    const detail = await (await app.request('/posts/2')).text();
+    expect(detail).toContain('href="/channels/1?topic=7">Q&amp;A</a>');
+    const changed = await app.request(`/channels/1/posts?${params}`, {
+      headers: { 'HX-Trigger': 'filters' },
+    });
+    expect(changed.headers.get('HX-Replace-Url')).toBe(`/channels/1?${params}`);
+    expect(await changed.text()).toContain(
+      'q=widgets&amp;status=done&amp;topic=7&amp;cursor=older',
+    );
+    await app.request(`/channels/1/posts?${params}&cursor=older`);
+    expect(page).toHaveBeenLastCalledWith(channel, 'older', filter);
+    const synced = await app.request('/channels/1/sync', {
+      method: 'POST',
+      headers: { 'HX-Request': 'true' },
+      body: new URLSearchParams(params),
+    });
+    expect(page).toHaveBeenLastCalledWith(channel, null, filter);
+    expect(await synced.text()).toContain('name="topic" value="7" checked');
+    await app.request('/channels/1/posts?q=widgets&topic=');
+    expect(page).toHaveBeenLastCalledWith(channel, null, { query: 'widgets' });
+  });
+});

@@ -1,3 +1,4 @@
+import type { ChannelTopic } from '../../domain/models.js';
 import { CONTENT_TYPES } from '../../domain/content-type.js';
 import { UserError } from '../../lib/errors.js';
 import { HttpError, fetchJson, joinUrl } from '../../lib/http.js';
@@ -9,7 +10,7 @@ import { type TelegramMessage, telegramPosts } from './telegram-mapper.js';
 
 interface Envelope<T> {
   data: T;
-  meta: { next_before_id?: number | null };
+  meta: { total?: number; next_before_id?: number | null };
 }
 
 interface ChatLatest {
@@ -34,6 +35,11 @@ export class TelegramProvider implements SourceProvider {
   readonly contentTypes = CONTENT_TYPES;
   readonly inputHint = '@channel or t.me/channel';
 
+  private readonly directories = new Map<
+    string,
+    { expires: number; topics: ChannelTopic[] | null }
+  >();
+
   constructor(private readonly settings: SettingsReader) {}
 
   async resolve(input: string): Promise<ResolvedChannel> {
@@ -51,14 +57,55 @@ export class TelegramProvider implements SourceProvider {
     };
   }
 
+  /** Null distinguishes a plain chat from a forum with no visible topics. */
+  async topics(chatId: string): Promise<ChannelTopic[] | null> {
+    const cached = this.directories.get(chatId);
+    if (cached && cached.expires > Date.now()) return cached.topics;
+    const path = `/chats/${encodeURIComponent(chatId)}`;
+    const { data: chat } = await this.get<{ forum: boolean }>(path);
+    if (typeof chat.forum !== 'boolean')
+      throw new UserError('Update Telegram Proxy to a version with forum support');
+    const topics = chat.forum ? await this.listTopics(path) : null;
+    for (const [id, entry] of this.directories)
+      if (entry.expires <= Date.now()) this.directories.delete(id);
+    this.directories.set(chatId, { topics, expires: Date.now() + 15 * 60_000 });
+    return topics;
+  }
+
+  private async listTopics(path: string) {
+    const topics = new Map<number, ChannelTopic>();
+    const seen = new Set<number>();
+    for (let page = 1; ; page++) {
+      const { data, meta } = await this.get<{ id: string; title: string; hidden: boolean }[]>(
+        `${path}/topics?page=${page}&page_size=20`,
+      );
+      for (const topic of data) {
+        const id = Number(topic.id);
+        if (!Number.isInteger(id) || id < 1 || id > 2147483647 || seen.has(id))
+          throw new UserError('Invalid or repeated Telegram topic');
+        seen.add(id);
+        if (!topic.hidden) topics.set(id, { id, title: topic.title });
+      }
+      if (seen.size === meta.total) return [...topics.values()];
+      if (meta.total === undefined || data.length < 20 || seen.size > meta.total)
+        throw new UserError('Incomplete Telegram topic directory');
+    }
+  }
+
   async fetchPage(channel: ChannelRef, cursor: string | null, limit: number): Promise<PostPage> {
     const params = new URLSearchParams({ page_size: String(limit), include_raw: 'true' });
     if (cursor) params.set('before_id', cursor);
     const { data, meta } = await this.get<TelegramMessage[]>(
       `/chats/${encodeURIComponent(channel.externalId)}/messages?${params}`,
     );
+    const topics = await this.topics(channel.externalId);
     return {
-      posts: telegramPosts(data, { chatId: channel.externalId, url: channel.url }),
+      ...(topics ? { topics } : {}),
+      posts: telegramPosts(data, {
+        chatId: channel.externalId,
+        url: channel.url,
+        forum: topics !== null,
+      }),
       nextCursor: data.length > 0 && meta.next_before_id ? String(meta.next_before_id) : null,
     };
   }
@@ -140,8 +187,9 @@ export class TelegramProvider implements SourceProvider {
 }
 
 const USERNAME = /^@?([a-z]\w{3,31})$/i;
-const PUBLIC_LINK = /^(?:https?:\/\/)?(?:t|telegram)\.me\/(?:s\/)?([a-z]\w{3,31})(?:\/\d+)?\/?$/i;
-const PRIVATE_LINK = /^(?:https?:\/\/)?(?:t|telegram)\.me\/c\/(\d+)(?:\/\d+)?\/?$/i;
+const PUBLIC_LINK =
+  /^(?:https?:\/\/)?(?:t|telegram)\.me\/(?:s\/)?([a-z]\w{3,31})(?:\/\d+){0,2}\/?$/i;
+const PRIVATE_LINK = /^(?:https?:\/\/)?(?:t|telegram)\.me\/c\/(\d+)(?:\/\d+){0,2}\/?$/i;
 
 /** Accepts `@name`, `name`, `t.me/name`, `t.me/s/name`, `t.me/c/<id>`, post links and numeric ids. */
 export function peerValue(input: string): string {

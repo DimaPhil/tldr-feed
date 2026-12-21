@@ -39,7 +39,10 @@ export class PostFeed {
     let current = channel;
     // Storage cannot fill the page: pull a few older pages from the source (unfiltered views
     // only). A full page is served from storage alone; the next "Load more" fetches if needed.
-    let attempts = filtered ? 0 : MAX_HISTORY_FETCHES;
+    // Selecting a sparse topic should be instant. Only an explicit Load more
+    // walks older chat history looking for further posts in that topic.
+    const openingTopic = filter.topicId !== undefined && cursor === null;
+    let attempts = filtered || openingTopic ? 0 : MAX_HISTORY_FETCHES;
     let error: string | undefined;
     while (attempts-- > 0 && rows.length < FEED_PAGE_SIZE && !current.historyExhausted) {
       try {

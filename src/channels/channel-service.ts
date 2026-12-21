@@ -26,6 +26,7 @@ export interface ChannelPreview {
   provider: string;
   channel: ResolvedChannel;
   posts: FetchedPost[];
+  topics?: PostPage['topics'];
   existing: Channel | null;
 }
 
@@ -80,6 +81,7 @@ export class ChannelService {
       provider: provider.id,
       channel,
       posts: page.posts.slice(0, PREVIEW_SIZE),
+      topics: page.topics,
       existing: found && (await this.reconcile(found, channel)),
     };
   }
@@ -114,7 +116,7 @@ export class ChannelService {
     }
     await Promise.all([
       this.posts
-        .insertMany(channel.id, page.posts)
+        .insertMany(channel.id, page.posts, page.topics)
         .then(() => this.channels.setHistoryCursor(channel.id, page.nextCursor)),
       this.avatars.refresh(channel, avatarUrl),
     ]);
@@ -248,11 +250,13 @@ export class ChannelService {
     const provider = this.sources.get(channel.provider);
     try {
       const fetched: FetchedPost[] = [];
+      let topics: PostPage['topics'];
       let cursor: string | null = null;
       let complete = false;
       for (let pages = 0; pages < MAX_SYNC_PAGES && !complete; pages++) {
         const page = await this.fetchSyncPage(provider, channel, cursor, pages);
         fetched.push(...page.posts);
+        topics ??= page.topics;
         // The oldest post decides: a known post above it (pinned, bumped thread) proves nothing.
         const boundary =
           page.boundary === undefined ? page.posts.at(-1)?.externalId : page.boundary;
@@ -263,7 +267,7 @@ export class ChannelService {
             (await this.posts.has(channel.id, boundary)));
         cursor = page.nextCursor;
       }
-      const result = await this.posts.insertMany(channel.id, fetched);
+      const result = await this.posts.insertMany(channel.id, fetched, topics);
       const gap = complete
         ? null
         : `More than ${MAX_SYNC_PAGES * SYNC_SIZE} new posts since the last sync; older ones were skipped`;
@@ -302,7 +306,7 @@ export class ChannelService {
     try {
       const provider = this.sources.get(channel.provider);
       const page = await provider.fetchPage(channel, channel.historyCursor, HISTORY_SIZE);
-      await this.posts.insertMany(channel.id, page.posts);
+      await this.posts.insertMany(channel.id, page.posts, page.topics);
       await this.channels.setHistoryCursor(channel.id, page.nextCursor);
     } catch (error) {
       await this.channels.markChecked(channel.id, errorMessage(error));

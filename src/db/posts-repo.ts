@@ -12,6 +12,7 @@ import type { PostTranscript } from '../article/transcript.js';
 import type { ContentType } from '../domain/content-type.js';
 import {
   type FetchedPost,
+  type ChannelTopic,
   type Post,
   type PostPreview,
   type PostStatus,
@@ -20,6 +21,7 @@ import {
   type SiteCount,
 } from '../domain/models.js';
 import { logEvent } from '../lib/log.js';
+import { storeTopics } from './channel-topics.js';
 import { database, type Sql } from './client.js';
 import type { DB } from './generated.js';
 
@@ -42,6 +44,7 @@ export interface PostArticle {
 }
 
 export interface PostFilter {
+  topicId?: number;
   query?: string;
   category?: string;
   /** Host of the post's link without `www.` (see `SITE`). */
@@ -120,6 +123,9 @@ function selectPosts(db: ReturnType<typeof database>, preview: boolean) {
     .select([
       'id',
       'channelId',
+      sql<ChannelTopic | null>`(select json_build_object('id',t.topic_id,'title',t.title) from channel_topics t where t.channel_id=posts.channel_id and t.topic_id=posts.topic_id)`.as(
+        'topic',
+      ),
       'externalId',
       'publishedAt',
       'posts.title',
@@ -317,20 +323,38 @@ export class PostsRepo {
     this.db = database(client);
   }
 
+  async topics(channelId: number) {
+    const { rows } = await sql<ChannelTopic & { count: number }>`
+      select t.topic_id as id,t.title,count(p.id)::int as count
+      from channel_topics t left join posts p using(channel_id,topic_id)
+      where t.channel_id=${channelId} and t.visible
+      group by t.channel_id,t.topic_id
+      order by max(p.published_at) desc nulls last,t.topic_id
+    `.execute(this.db);
+    return rows;
+  }
+
   /**
    * Stores posts. A post that already exists (an album split across pages, a self-thread that
    * grew) gains new text with its links, and any media it is missing; only such real changes
    * are written. They are reported and flagged (`content_changed`) in the same transaction, so
    * the post is analyzed again even if the process stops right after.
    */
-  async insertMany(channelId: number, posts: FetchedPost[]): Promise<InsertResult> {
+  async insertMany(
+    channelId: number,
+    posts: FetchedPost[],
+    topics?: ChannelTopic[],
+  ): Promise<InsertResult> {
     // Sources list newest first; inserting oldest first makes ids follow publication order, which
     // breaks ties between posts sharing a timestamp (Telegram dates have 1 s precision). The
     // (stable) sort also makes concurrent syncs of one channel lock its posts in the same order.
     const batch = mergeDuplicates(posts.filter(hasValidDate))
       .toReversed()
       .toSorted((a, b) => a.publishedAt.getTime() - b.publishedAt.getTime());
-    if (batch.length === 0) return { inserted: [], changed: [] };
+    if (batch.length === 0) {
+      if (topics) await storeTopics(this.db, channelId, topics, []);
+      return { inserted: [], changed: [] };
+    }
     // A fixed number of statements per batch regardless of size: round trips dominate on Neon.
     const { inserted, changed } = await this.db.transaction().execute(async (tx) => {
       const rows = batch.map((post) => ({
@@ -355,6 +379,7 @@ export class PostsRepo {
         -- is locked even when unchanged, so one sync at a time appends to its media below.
         where ${MERGED_TEXT} <> posts.text
         returning id, (xmax = 0) as inserted`.execute(tx);
+      await storeTopics(tx, channelId, topics, batch);
       const ids = await tx
         .selectFrom('posts')
         .select(['id', 'externalId'])
@@ -491,6 +516,7 @@ export class PostsRepo {
     if (filter.channelId !== undefined) query = query.where('channelId', '=', filter.channelId);
     if (before)
       query = query.where(sql<boolean>`(published_at,id) < (${before.publishedAt},${before.id})`);
+    if (filter.topicId !== undefined) query = query.where('posts.topicId', '=', filter.topicId);
     if (filter.query)
       query = query.where(sql<boolean>`search @@ websearch_to_tsquery('simple', ${filter.query})`);
     if (filter.category)

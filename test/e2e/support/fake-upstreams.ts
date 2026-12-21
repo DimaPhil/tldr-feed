@@ -33,6 +33,8 @@ function addMessage(text: string | null, video: boolean, date = new Date()): Mes
       ? { media: { _: 'MessageMediaDocument', document: { mime_type: 'video/mp4' } } }
       : {},
   };
+  if (messages.length % 2 === 0)
+    message.telegram_raw.reply_to = { forum_topic: true, reply_to_msg_id: 42 };
   messages.push(message);
   return message;
 }
@@ -109,6 +111,16 @@ function push(message: Message) {
 }
 
 function telegram(url: URL, req: IncomingMessage, res: ServerResponse) {
+  if (url.pathname === `/tg/chats/${CHAT_ID}` || url.pathname === `/tg/chats/${SECOND_CHAT_ID}`)
+    return send(res, 200, { data: { forum: url.pathname.endsWith(CHAT_ID) }, meta: {} });
+  if (url.pathname === `/tg/chats/${CHAT_ID}/topics`)
+    return send(res, 200, {
+      data: [
+        { id: '1', title: 'General' },
+        { id: '42', title: 'Hardware' },
+      ],
+      meta: { total: 2 },
+    });
   const join = /^\/tg\/chats\/(-?\d+)\/join$/.exec(url.pathname);
   if (req.method === 'POST' && join) {
     const already = joined.has(join[1]!);

@@ -40,6 +40,12 @@ export function PostHeader(props: {
             </>
           ) : null}
           <a href={`/channels/${channel.id}`}>{channel.title}</a>
+          {post.topic ? (
+            <>
+              <span aria-hidden="true">›</span>
+              <a href={`/channels/${channel.id}?topic=${post.topic.id}`}>{post.topic.title}</a>
+            </>
+          ) : null}
         </span>
         <TimeAgo date={post.publishedAt} />
         {article ? <span>{readingMinutes(article)} min read</span> : null}

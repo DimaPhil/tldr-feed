@@ -7,6 +7,7 @@ import { TimeAgo } from './time-ago.js';
 
 export function ChannelPreview({ preview }: { preview: Preview }) {
   const { channel, posts, existing } = preview;
+  const titles = new Map(preview.topics?.map((topic) => [topic.id, topic.title]));
   return (
     <div class="preview">
       <div class="preview-head">
@@ -29,7 +30,12 @@ export function ChannelPreview({ preview }: { preview: Preview }) {
         {posts.map((post) => (
           <li>
             <TimeAgo date={post.publishedAt} />
-            <span class="preview-text">{post.text.split('\n')[0] || '—'}</span>
+            <span class="preview-text">
+              {post.topicId && titles.has(post.topicId) ? (
+                <strong>{titles.get(post.topicId)} · </strong>
+              ) : null}
+              {post.text.split('\n')[0] || '—'}
+            </span>
             {post.media.map((media) => (
               <Icon name={media.contentType} size={13} />
             ))}

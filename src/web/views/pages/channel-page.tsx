@@ -20,6 +20,7 @@ interface Props {
   source: SourceProvider;
   page: FeedPage;
   categories: Category[];
+  topics: readonly { id: number; title: string; count: number }[];
   sections: Section[];
   prompts: Prompt[];
   globalPrompts: Prompt[];
@@ -30,6 +31,45 @@ interface Props {
   sites: SiteCount[] | null;
   /** The filters from the URL. */
   params: Partial<Record<FeedKey, string>>;
+}
+
+export function TopicPicker({
+  topics,
+  selected = '',
+  oob,
+}: {
+  topics: Props['topics'];
+  selected: string | undefined;
+  oob?: boolean;
+}) {
+  const missing = selected && !topics.some((topic) => String(topic.id) === selected);
+  return (
+    <div
+      id="topics"
+      role="radiogroup"
+      aria-label="Topics"
+      hidden={!topics.length && !selected}
+      hx-swap-oob={oob ? 'outerHTML' : undefined}
+    >
+      <label>
+        <input type="radio" name="topic" value="" checked={!selected} />
+        All
+      </label>
+      {topics.map(({ id, title, count }) => (
+        <label>
+          <input type="radio" name="topic" value={id} checked={String(id) === selected} />
+          <span>{title}</span>
+          <small>{count}</small>
+        </label>
+      ))}
+      {missing ? (
+        <label>
+          <input type="radio" name="topic" value={selected} checked />
+          Topic #{selected}
+        </label>
+      ) : null}
+    </div>
+  );
 }
 
 export function ChannelPage(props: Props) {
@@ -117,10 +157,13 @@ export function ChannelPage(props: Props) {
         id="filters"
         class="filters wrap"
         hx-get={`/channels/${channel.id}/posts`}
-        hx-trigger="input delay:400ms, change, submit"
+        hx-trigger="input delay:400ms from:find .search, change[target.type!='search'], submit"
         hx-target="#posts"
         hx-sync="this:replace"
       >
+        {channel.provider === 'telegram' ? (
+          <TopicPicker topics={props.topics} selected={params.topic} />
+        ) : null}
         <label class="search">
           <Icon name="search" />
           <input

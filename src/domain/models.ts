@@ -85,7 +85,13 @@ export interface FetchedMedia {
   source: MediaSource;
 }
 
+export interface ChannelTopic {
+  id: number;
+  title: string;
+}
+
 export interface FetchedPost {
+  topicId?: number;
   externalId: string;
   publishedAt: Date;
   text: string;
@@ -121,6 +127,7 @@ export function isPostStatus(value: string): value is PostStatus {
 }
 
 export interface Post {
+  topic?: ChannelTopic | null;
   id: number;
   channelId: number;
   /** The channel's source (`Channel.provider`): a card offers what that source allows. */

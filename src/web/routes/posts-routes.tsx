@@ -5,6 +5,7 @@ import { transcriptMarkdown } from '../../article/transcript.js';
 import { TranscriptPage } from '../views/pages/transcript-page.js';
 import type { WebDeps } from '../deps.js';
 import { HTTPException } from 'hono/http-exception';
+import { feedQuery, TELEGRAM_KEYS } from '../feed-filter.js';
 import { found, intParam, renderPage, requestOrigin } from '../http-helpers.js';
 import { ArticleSections } from '../views/components/article.js';
 import { PostCard } from '../views/components/post-card.js';
@@ -22,7 +23,15 @@ export function postsRoutes(deps: WebDeps): Hono {
   const card = async (c: Context, id: number) => {
     const post = found(await deps.posts.preview(id));
     const channel = c.req.query('channel') ? await deps.channels.get(post.channelId) : null;
-    return c.html(<PostCard post={post} channel={channel ?? undefined} />);
+    // A polled or re-analyzed card keeps the channel filters on its topic link.
+    const current = post.topic && URL.parse(c.req.header('HX-Current-URL') ?? '');
+    const channelFilters =
+      current?.pathname === `/channels/${post.channelId}`
+        ? feedQuery(Object.fromEntries(current.searchParams), TELEGRAM_KEYS).params
+        : undefined;
+    return c.html(
+      <PostCard post={post} channel={channel ?? undefined} channelFilters={channelFilters} />,
+    );
   };
 
   const view = async (id: number): Promise<PostViewProps> => {

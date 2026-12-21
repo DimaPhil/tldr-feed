@@ -83,6 +83,40 @@ const status = async (id: number) =>
   )[0]!;
 
 describe('PostsRepo.insertMany', () => {
+  it('converts stored posts without invalidating analysis and scopes topic names to the chat', async () => {
+    const a = await channel(),
+      b = await channel();
+    const { inserted } = await posts.insertMany(a, [post('1')]);
+    const id = inserted[0]!.id;
+    const topic = { id: 7, title: 'Seven' };
+    await posts.insertMany(b, [post('1', { topicId: 7 })], [{ id: 7, title: 'Other' }]);
+    const result = await posts.insertMany(
+      a,
+      [post('1', { topicId: 7 }), post('2', { topicId: 1 })],
+      [topic, { id: 1, title: 'General' }, { id: 8, title: 'Empty' }],
+    );
+    expect(result.changed).toEqual([]);
+    expect(await posts.get(id)).toMatchObject({ topic });
+    expect(await posts.page(a, 20, null, { topicId: 7 })).toMatchObject([{ id, topic }]);
+    expect(await posts.topics(a)).toEqual(
+      expect.arrayContaining([
+        { ...topic, count: 1 },
+        { id: 8, title: 'Empty', count: 0 },
+        { id: 1, title: 'General', count: 1 },
+      ]),
+    );
+    await posts.insertMany(a, [], [{ id: 7, title: 'Renamed' }]);
+    await posts.insertMany(a, [post('1', { topicId: 7 })]);
+    expect((await posts.get(id))?.topic?.title).toBe('Renamed');
+    expect(await posts.topics(a)).toEqual([{ id: 7, title: 'Renamed', count: 1 }]);
+    await posts.insertMany(a, [post('2', { topicId: 1 })], []);
+    expect(await posts.topics(a)).toEqual([]);
+    expect((await posts.get(id))?.topic?.title).toBe('Renamed');
+    expect(await posts.topics(b)).toEqual([{ id: 7, title: 'Other', count: 1 }]);
+    await sql`delete from channels where id=${a}`;
+    expect(await posts.topics(a)).toEqual([]);
+  });
+
   it('lists posts with ordered media in one query and retains an existing job id', async () => {
     const media = [image('https://cdn.test/b'), image('https://cdn.test/a')];
     const { inserted } = await posts.insertMany(await channel(), [

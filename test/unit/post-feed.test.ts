@@ -20,6 +20,15 @@ function setup(loadHistory: () => Promise<void>) {
 }
 
 describe('PostFeed', () => {
+  it('waits for Load more before scanning history for a sparse topic', async () => {
+    const { feed, service } = setup(async () => {});
+    const { next } = await feed.page(channel, null, { topicId: 7 });
+    expect(service.loadHistory).not.toHaveBeenCalled();
+    expect(next).toBe('');
+    await feed.page(channel, next, { topicId: 7 });
+    expect(service.loadHistory).toHaveBeenCalledTimes(3);
+  });
+
   it('keeps paging when source pages held nothing to show', async () => {
     const { feed, service } = setup(async () => {});
     const page = await feed.page(channel, '2026-01-01T00:00:00.000Z_5');

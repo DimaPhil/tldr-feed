@@ -1,6 +1,6 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { type TelegramMessage, telegramPosts } from '../../src/sources/telegram/telegram-mapper.js';
-import { peerValue } from '../../src/sources/telegram/telegram-provider.js';
+import { peerValue, TelegramProvider } from '../../src/sources/telegram/telegram-provider.js';
 
 const CHANNEL = { chatId: '-1001', url: 'https://t.me/demo' };
 
@@ -15,6 +15,32 @@ function message(id: number, extra: Partial<TelegramMessage> = {}): TelegramMess
 }
 
 describe('telegramPosts', () => {
+  it('maps direct and nested replies to the same topic, and ordinary replies to General only in forums', () => {
+    const reply = (
+      id: number,
+      forum_topic: boolean,
+      reply_to_msg_id: number,
+      reply_to_top_id?: number,
+    ) =>
+      message(id, {
+        text: 'post',
+        telegram_raw: { reply_to: { forum_topic, reply_to_msg_id, reply_to_top_id } },
+      });
+    const messages = [
+      reply(11, true, 10, 7),
+      reply(10, true, 7),
+      reply(9, false, 8),
+      message(8, { text: 'hello' }),
+    ];
+    expect(telegramPosts(messages, { ...CHANNEL, forum: true }).map((p) => p.topicId)).toEqual([
+      7, 7, 1, 1,
+    ]);
+    expect(telegramPosts(messages.slice(2), CHANNEL).map((p) => p.topicId)).toEqual([
+      undefined,
+      undefined,
+    ]);
+  });
+
   it('groups album messages into one post with all media', () => {
     const posts = telegramPosts(
       [
@@ -79,6 +105,8 @@ describe('telegramPosts', () => {
 
 describe('peerValue', () => {
   it.each([
+    ['https://t.me/c/1006503122/45/88', '-1001006503122'],
+    ['https://t.me/durov/123/234', '@durov'],
     ['@durov', '@durov'],
     ['durov', '@durov'],
     ['https://t.me/durov', '@durov'],
@@ -93,5 +121,45 @@ describe('peerValue', () => {
   it('rejects invite links and junk', () => {
     expect(() => peerValue('https://t.me/+AbCdEf')).toThrow();
     expect(() => peerValue('not a channel')).toThrow();
+  });
+});
+
+function setup(...responses: unknown[]) {
+  const fetch = vi.fn(async () => Response.json(responses.shift()));
+  vi.stubGlobal('fetch', fetch);
+  const provider = new TelegramProvider({
+    get: async () => null,
+    require: async () => 'https://proxy.test',
+  });
+  return { fetch, provider };
+}
+
+describe('Telegram forum directory', () => {
+  afterEach(() => vi.unstubAllGlobals());
+  it('requires an upgraded proxy and refuses partial topic directories', async () => {
+    const { provider } = setup(
+      { data: {} },
+      { data: { forum: true } },
+      { data: [], meta: { total: 1 } },
+    );
+    await expect(provider.topics('1')).rejects.toThrow(/Update Telegram Proxy/);
+    await expect(provider.topics('1')).rejects.toThrow(/Incomplete/);
+  });
+  it('pages across hidden topics and caches the complete list for history reads', async () => {
+    const data = Array.from({ length: 20 }, (_, i) => ({
+      id: String(i + 1),
+      title: String(i + 1),
+      hidden: i === 0,
+    }));
+    const { provider, fetch } = setup(
+      { data: { forum: true } },
+      { data, meta: { total: 21 } },
+      { data: [{ id: '21', title: 'Last' }], meta: { total: 21 } },
+    );
+    const topics = await provider.topics('1');
+    expect(topics).toHaveLength(20);
+    expect(topics?.at(-1)).toEqual({ id: 21, title: 'Last' });
+    expect(await provider.topics('1')).toBe(topics);
+    expect(fetch).toHaveBeenCalledTimes(3);
   });
 });

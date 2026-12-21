@@ -58,6 +58,13 @@ export interface Channels {
   writerFallback: ChannelWriterFallback | null;
 }
 
+export interface ChannelTopics {
+  channelId: number;
+  title: string;
+  topicId: number;
+  visible: boolean;
+}
+
 export interface PostArticles {
   audience: string;
   dek: string;
@@ -136,6 +143,7 @@ export interface Posts {
   summary: string | null;
   text: Generated<string>;
   title: string | null;
+  topicId: number | null;
   url: string;
 }
 
@@ -189,6 +197,7 @@ export interface Settings {
 export interface DB {
   categories: Categories;
   channels: Channels;
+  channelTopics: ChannelTopics;
   postArticles: PostArticles;
   postArticleSections: PostArticleSections;
   postArticleTakeaways: PostArticleTakeaways;

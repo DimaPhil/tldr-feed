@@ -12,6 +12,7 @@ import {
   timestampSeconds,
   youtubeWatchUrl,
 } from '../../../sources/youtube/timestamps.js';
+import { withParams } from '../../feed-filter.js';
 import { ArticleBrief } from './article.js';
 import { ChannelAvatar } from './channel-avatar.js';
 import { Icon } from './icon.js';
@@ -49,7 +50,15 @@ export function postHeadline(
 export const isRetrying = (post: Pick<PostPreview, 'status' | 'error'>) =>
   post.status === 'queued' && post.error !== null;
 
-export function PostCard({ post, channel }: { post: PostPreview; channel?: CardChannel }) {
+export function PostCard({
+  post,
+  channel,
+  channelFilters,
+}: {
+  post: PostPreview;
+  channel?: CardChannel;
+  channelFilters?: Record<string, string> | undefined;
+}) {
   const polling = PENDING.has(post.status)
     ? {
         'hx-get': `/posts/${post.id}/card${channel ? '?channel=1' : ''}`,
@@ -68,6 +77,17 @@ export function PostCard({ post, channel }: { post: PostPreview; channel?: CardC
           <a class="post-channel" href={`/channels/${channel.id}`}>
             <ChannelAvatar channel={channel} label={channel.title} size={20} />
             <span>{channel.title}</span>
+          </a>
+        ) : null}
+        {post.topic ? (
+          <a
+            class="post-topic"
+            href={withParams(`/channels/${post.channelId}`, {
+              ...channelFilters,
+              topic: String(post.topic.id),
+            })}
+          >
+            {post.topic.title}
           </a>
         ) : null}
         <a class="post-permalink" href={postUrl(post)} data-tip="Open the post">

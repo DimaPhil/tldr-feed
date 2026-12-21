@@ -1,5 +1,5 @@
 import type { ContentType } from '../domain/content-type.js';
-import type { Channel, FetchedMedia, FetchedPost, Post } from '../domain/models.js';
+import type { Channel, ChannelTopic, FetchedMedia, FetchedPost, Post } from '../domain/models.js';
 import type { ChannelToggle } from './channel-options.js';
 
 export interface ResolvedChannel {
@@ -14,6 +14,7 @@ export interface ResolvedChannel {
 export interface PostPage {
   /** Newest first. */
   posts: FetchedPost[];
+  topics?: ChannelTopic[];
   /**
    * External id of the post whose being stored proves a sync has reached known posts; by
    * default the last (oldest) post. `null` when the page holds no such post (e.g. only a pinned

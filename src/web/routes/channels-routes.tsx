@@ -5,7 +5,7 @@ import { COLLECTION_SOURCE, isUnsorted } from '../../lib/collections.js';
 import { UserError, errorMessage } from '../../lib/errors.js';
 import { errorFields, logEvent } from '../../lib/log.js';
 import type { WebDeps } from '../deps.js';
-import { CHANNEL_KEYS, feedQuery, withParams } from '../feed-filter.js';
+import { CHANNEL_KEYS, TELEGRAM_KEYS, feedQuery, withParams } from '../feed-filter.js';
 import { formFields, found, intParam, renderPage, toast } from '../http-helpers.js';
 import { llmOptions } from '../llm-options.js';
 import { findToggle } from '../../sources/channel-options.js';
@@ -32,8 +32,11 @@ import { FollowToggle } from '../views/components/follow-toggle.js';
 import { ChannelPosts } from '../views/components/post-list.js';
 import { EditLinkDialog } from '../views/components/link-forms.js';
 import { PostCard } from '../views/components/post-card.js';
-import { ChannelPage } from '../views/pages/channel-page.js';
+import { ChannelPage, TopicPicker } from '../views/pages/channel-page.js';
 import { ChannelsPage } from '../views/pages/channels-page.js';
+
+const channelKeys = (channel: Channel) =>
+  channel.provider === 'telegram' ? TELEGRAM_KEYS : CHANNEL_KEYS;
 
 export function channelsRoutes(deps: WebDeps): Hono {
   const app = new Hono();
@@ -125,7 +128,7 @@ export function channelsRoutes(deps: WebDeps): Hono {
 
   app.get('/channels/:id', async (c) => {
     const channel = found(await deps.channels.get(intParam(c, 'id')));
-    const { params, filter } = feedQuery(c.req.query(), CHANNEL_KEYS);
+    const { params, filter } = feedQuery(c.req.query(), channelKeys(channel));
     const filtered = Object.keys(params).length > 0;
     const [page, categories, sections, prompts, globalPrompts, llmProviders, media, sites] =
       await Promise.all([
@@ -150,6 +153,7 @@ export function channelsRoutes(deps: WebDeps): Hono {
         globalPrompts={globalPrompts}
         llmProviders={llmProviders}
         globalMedia={media}
+        topics={channel.provider === 'telegram' ? await deps.posts.topics(channel.id) : []}
         sites={sites}
         params={params}
       />,
@@ -159,7 +163,7 @@ export function channelsRoutes(deps: WebDeps): Hono {
   app.get('/channels/:id/posts', async (c) => {
     const channel = found(await deps.channels.get(intParam(c, 'id')));
     const query = c.req.query();
-    const { params } = feedQuery(query, CHANNEL_KEYS);
+    const { params } = feedQuery(query, channelKeys(channel));
     // A filter change (not "load more") keeps the address in step, for reloads and bookmarks.
     if (c.req.header('HX-Trigger') === 'filters')
       c.header('HX-Replace-Url', withParams(`/channels/${channel.id}`, params));
@@ -300,8 +304,8 @@ export function channelsRoutes(deps: WebDeps): Hono {
   /** Syncs now and re-renders the (filtered) feed and the status dot, also when the sync fails. */
   app.post('/channels/:id/sync', async (c) => {
     const id = intParam(c, 'id');
-    const { params } = feedQuery(await formFields(c), CHANNEL_KEYS);
     const before = await synced(id);
+    const { params } = feedQuery(await formFields(c), channelKeys(before));
     try {
       const added = await deps.monitor.check(before);
       toast(c, added === 0 ? 'No new posts' : `${added} new post${added === 1 ? '' : 's'}`);
@@ -319,7 +323,7 @@ export function channelsRoutes(deps: WebDeps): Hono {
     cursor: string | null,
     withStatus = false,
   ) => {
-    const { filter } = feedQuery(params, CHANNEL_KEYS);
+    const { filter } = feedQuery(params, channelKeys(channel));
     const page = await deps.feed.page(channel, cursor, filter);
     // Unsorted unfiltered from the top: grouped by site again.
     const grouped = isUnsorted(channel) && cursor === null && Object.keys(params).length === 0;
@@ -327,6 +331,10 @@ export function channelsRoutes(deps: WebDeps): Hono {
     return c.html(
       <>
         <ChannelPosts channelId={channel.id} page={page} filter={params} sites={sites} />
+        {channel.provider === 'telegram' &&
+        (withStatus || cursor !== null || Object.keys(params).length === 0) ? (
+          <TopicPicker topics={await deps.posts.topics(channel.id)} selected={params.topic} oob />
+        ) : null}
         {withStatus ? <CheckStatus channel={channel} id="check-status" oob /> : null}
       </>,
     );

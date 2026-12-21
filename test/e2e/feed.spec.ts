@@ -83,6 +83,9 @@ test('adding a channel previews its latest posts', async ({ page }) => {
   const preview = page.locator('.preview');
   await expect(preview).toContainText('Demo Channel');
   await expect(preview.locator('.preview-posts li')).toHaveCount(10);
+  await expect(preview.locator('.preview-posts li').first()).toContainText(
+    'Hardware · Widget update 25',
+  );
 
   const historyCalls = async () =>
     (await upstreamPaths(page)).filter((path) => path.endsWith('/messages')).length;
@@ -117,6 +120,29 @@ test('channel view pages through history and filters', async ({ page }) => {
   await expect(page).toHaveURL(/\?q=widget\+7$/);
   await page.reload();
   await expect(page.getByLabel('Search posts')).toHaveValue('widget 7');
+  await expect(page.locator('article.post')).toHaveCount(1);
+});
+
+test('forum navigation preserves the topic on search, reload, and sync', async ({ page }) => {
+  await page.goto('/channels');
+  await page.locator('.channel-row', { hasText: 'Demo Channel' }).click();
+  const topics = page.getByRole('radiogroup', { name: 'Topics' });
+  await topics.getByRole('radio', { name: /Hardware/ }).check();
+  await expect(page).toHaveURL(/topic=42/);
+  await expect(page.locator('article.post')).toHaveCount(13);
+  await page.getByLabel('Search posts').fill('widget 7');
+  await expect(page.locator('article.post')).toHaveCount(1);
+  await page.reload();
+  await expect(topics.getByRole('radio', { name: /Hardware/ })).toBeChecked();
+  await Promise.all([
+    page.waitForResponse((r) => r.url().endsWith('/sync') && r.ok()),
+    page.getByRole('button', { name: 'Check for new posts' }).click(),
+  ]);
+  await expect(topics.getByRole('radio', { name: /Hardware/ })).toBeChecked();
+  await expect(page.locator('article.post .post-topic')).toHaveText('Hardware');
+  await topics.getByRole('radio', { name: /General/ }).check();
+  await expect(page.locator('article.post')).toHaveCount(0);
+  await topics.getByRole('radio', { name: 'All' }).check();
   await expect(page.locator('article.post')).toHaveCount(1);
 });
 

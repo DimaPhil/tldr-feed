@@ -14,6 +14,11 @@ export interface TelegramMessage {
   text: string | null;
   grouped_id: string | null;
   telegram_raw?: {
+    reply_to?: {
+      forum_topic?: boolean;
+      reply_to_top_id?: number | null;
+      reply_to_msg_id?: number | null;
+    } | null;
     media?: RawMedia | null;
     entities?: { _?: string; url?: string | null }[] | null;
   };
@@ -21,6 +26,7 @@ export interface TelegramMessage {
 
 /** Where a page of messages came from: the marked chat id (`-100…`) and its public link. */
 export interface TelegramChat {
+  forum?: boolean;
   chatId: string;
   url: string;
 }
@@ -47,7 +53,12 @@ function toPost(messages: TelegramMessage[], chat: TelegramChat): FetchedPost {
     .map((message) => message.text?.trim())
     .filter(Boolean)
     .join('\n\n');
+  // Only a forum reply header identifies a topic. Ordinary replies in General
+  // point at another message, not a topic root.
+  const reply = messages.map((m) => m.telegram_raw?.reply_to).find((r) => r?.forum_topic);
+  const topicId = reply?.reply_to_top_id ?? reply?.reply_to_msg_id ?? 1;
   return {
+    ...(chat.forum || reply ? { topicId } : {}),
     externalId,
     publishedAt: new Date(first.date ?? Date.now()),
     text,

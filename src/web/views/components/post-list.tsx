@@ -21,7 +21,11 @@ export function PostList({ url, page, filter, channels }: PostListProps) {
   return (
     <>
       {page.posts.map((post) => (
-        <PostCard post={post} channel={channels?.get(post.channelId)} />
+        <PostCard
+          post={post}
+          channel={channels?.get(post.channelId)}
+          channelFilters={channels ? undefined : filter}
+        />
       ))}
       {next ? (
         <button

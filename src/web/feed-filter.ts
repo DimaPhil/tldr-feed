@@ -44,10 +44,12 @@ export type FeedKey =
   | 'type'
   | 'since'
   | 'section'
+  | 'topic'
   | 'channel';
 
 /** The filters a channel's page offers; the feed adds the channel, its section and the time. */
 export const CHANNEL_KEYS: readonly FeedKey[] = ['q', 'category', 'site', 'status', 'type'];
+export const TELEGRAM_KEYS: readonly FeedKey[] = [...CHANNEL_KEYS, 'topic'];
 export const FEED_KEYS: readonly FeedKey[] = [
   'q',
   'category',
@@ -93,9 +95,13 @@ export function feedQuery(
       filter.since = new Date(Date.now() - SINCE_MS[value]);
     } else {
       const number = id(value);
-      if (number === null) continue;
+      if (number === null || (key === 'topic' && number > 2147483647)) continue;
       if (key === 'section') filter.sectionId = number;
-      else filter.channelId = number;
+      else if (key === 'topic') {
+        filter.topicId = number;
+        params.topic = String(number);
+        continue;
+      } else filter.channelId = number;
     }
     params[key] = value;
   }
@@ -105,7 +111,10 @@ export function feedQuery(
 /** `path` with the filter params (and a cursor) as its query. */
 export function withParams(path: string, params: Record<string, string | undefined>): string {
   const query = new URLSearchParams(
-    Object.entries(params).filter((entry): entry is [string, string] => Boolean(entry[1])),
+    Object.entries(params).filter(
+      (entry): entry is [string, string] =>
+        Boolean(entry[1]) || (entry[0] === 'cursor' && entry[1] === ''),
+    ),
   ).toString();
   return query ? `${path}?${query}` : path;
 }
