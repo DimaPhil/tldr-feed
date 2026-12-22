@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { PostListFilter } from '../../src/db/posts-repo.js';
 import type { Channel, PostPreview } from '../../src/domain/models.js';
+import { WaitError } from '../../src/lib/request-gate.js';
 import { createApp } from '../../src/web/app.js';
 import { ASSET_VERSION } from '../../src/web/assets.js';
 import type { WebDeps } from '../../src/web/deps.js';
@@ -155,6 +156,23 @@ describe('follow mode', () => {
   });
 });
 
+describe('saving a setting', () => {
+  it('lets the monitor try failed channels again', async () => {
+    const retryFailed = vi.fn();
+    const app = createApp({
+      settings: { set: async () => {}, get: async () => null, describe: async () => null },
+      llms: { forgetModels: () => {} },
+      monitor: { retryFailed },
+    } as unknown as WebDeps);
+    await app.request('/admin/settings/youtube_api_key', {
+      method: 'POST',
+      headers: { 'HX-Request': 'true' },
+      body: new URLSearchParams({ value: 'new-key' }),
+    });
+    expect(retryFailed).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('response compression', () => {
   it('compresses pages for clients that accept it, and only for them', async () => {
     const empty = { list: async () => [] };
@@ -245,6 +263,15 @@ describe('Telegram channel topics', () => {
     });
     expect(failed.headers.get('HX-Trigger')).toContain('Check failed: bad gateway');
     expect(page).toHaveBeenLastCalledWith(channel, null, filter, { storedOnly: true });
+    check.mockRejectedValueOnce(new WaitError('Telegram', Date.UTC(2026, 0, 1, 12)));
+    const paused = await app.request('/channels/1/sync', {
+      method: 'POST',
+      headers: { 'HX-Request': 'true' },
+      body: new URLSearchParams(params),
+    });
+    expect(paused.headers.get('HX-Trigger')).toContain(
+      'Telegram asked to wait until 2026-01-01 12:00 UTC',
+    );
     await app.request('/channels/1/posts?q=widgets&topic=');
     expect(page).toHaveBeenLastCalledWith(channel, null, { query: 'widgets' }, fetching);
   });

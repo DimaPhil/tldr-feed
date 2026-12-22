@@ -336,12 +336,15 @@ describe('ChannelMonitor', () => {
       const source = changed(1, 2);
       const broken = { lastError: 'down', syncedAt: ago(HOUR) };
       const { monitor, service } = setup([channel(1, broken), channel(2, broken)], source);
-      source.latestMarkers.mockRejectedValueOnce(new Error('connection refused'));
-      service.syncLatest.mockRejectedValueOnce(new Error('connection refused'));
+      const down = new Error('connection refused');
+      source.latestMarkers.mockRejectedValueOnce(down).mockRejectedValueOnce(down);
+      service.syncLatest.mockRejectedValueOnce(down).mockRejectedValueOnce(down);
+      const tried = () => service.syncLatest.mock.calls.map(([c]) => c.id);
       await tickAt(monitor, 0);
-      expect(service.syncLatest).toHaveBeenCalledTimes(1);
       await tickAt(monitor, 5);
-      expect(service.syncLatest).toHaveBeenCalledTimes(3);
+      expect(tried()).toEqual([1, 2]);
+      await tickAt(monitor, 10);
+      expect(tried()).toEqual([1, 2, 1, 2]);
     });
 
     it('tries failed channels again as soon as settings change', async () => {

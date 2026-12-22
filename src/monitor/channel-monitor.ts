@@ -72,7 +72,7 @@ export class ChannelMonitor {
   private readonly again = new Set<number>();
   /** Per channel whose automatic syncs fail: failures in a row, and when to try again. */
   private readonly backoffs = new Map<number, { failures: number; retryAt: number }>();
-  /** Per source that asked to wait: the channel its last tick stopped at. */
+  /** Per source that asked to wait or was down: the channel its last tick stopped at. */
   private readonly stoppedAt = new Map<string, number>();
   private readonly debounce = new Map<
     string,
@@ -275,7 +275,7 @@ export class ChannelMonitor {
   ): Promise<{ unchanged: Channel[]; synced: boolean }> {
     const checked = await this.markers(provider, channels);
     const markers = checked ?? new Map<string, string | null>();
-    // After the channel the last tick stopped at, so one that hits the limit can't starve the rest.
+    // After the channel the last tick stopped at, so one that always fails can't starve the rest.
     const from = channels.findIndex((channel) => channel.id === this.stoppedAt.get(provider.id));
     this.stoppedAt.delete(provider.id);
     const unchanged: Channel[] = [];
@@ -306,8 +306,10 @@ export class ChannelMonitor {
         synced = true;
       } catch (error) {
         // The other channels would only be refused, or fail, as well.
-        if (error instanceof WaitError) this.stoppedAt.set(provider.id, channel.id);
-        if (error instanceof WaitError || checked === null) break;
+        if (error instanceof WaitError || checked === null) {
+          this.stoppedAt.set(provider.id, channel.id);
+          break;
+        }
       }
     }
     return { unchanged, synced };
