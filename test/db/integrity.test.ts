@@ -373,7 +373,7 @@ describe('collections', () => {
     expect(await posts.insertMany(collection.id, [page])).toEqual({ inserted: [], changed: [] });
     expect(await posts.idOf(collection.id, 'https://pages.test/other')).toBeNull();
 
-    await expect(channels.setAutoFollow(collection.id, true)).rejects.toThrow(
+    await expect(channels.setFollowMode(collection.id, 'update')).rejects.toThrow(
       /channels_web_collection/,
     );
     await expect(channels.setHistoryCursor(collection.id, 'older')).rejects.toThrow(

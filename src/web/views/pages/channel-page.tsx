@@ -6,7 +6,7 @@ import { ChannelAvatar } from '../components/channel-avatar.js';
 import { CheckStatus } from '../components/check-status.js';
 import { ChannelOptionsMenu } from '../components/channel-options-menu.js';
 import { type GlobalMedia, MediaProviderRow, hasSpeech } from '../components/media-provider-row.js';
-import { FollowToggle } from '../components/follow-toggle.js';
+import { FollowSelect } from '../components/follow-select.js';
 import { Icon } from '../components/icon.js';
 import { ChannelPosts } from '../components/post-list.js';
 import { LinkTitleInput } from '../components/link-forms.js';
@@ -124,7 +124,7 @@ export function ChannelPage(props: Props) {
           ) : (
             <>
               <CheckStatus channel={channel} id="check-status" />
-              <FollowToggle channel={channel} />
+              <FollowSelect channel={channel} />
               <button
                 type="button"
                 class="icon-btn"

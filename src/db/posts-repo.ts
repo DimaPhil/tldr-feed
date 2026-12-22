@@ -715,7 +715,7 @@ export class PostsRepo {
   }
 
   /**
-   * Queues posts of auto-followed channels published since following: every one still `new`
+   * Queues posts of channels that analyze new posts, published since that was chosen: every one still `new`
    * (also those a failed sync or a crash left behind) and every one whose content changed since
    * its analysis. Returns how many.
    */

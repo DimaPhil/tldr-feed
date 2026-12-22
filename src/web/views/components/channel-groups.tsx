@@ -4,7 +4,7 @@ import type { SourceProvider } from '../../../sources/source-provider.js';
 import { ChannelActivityBadge, ChannelActivityPoller, anyBusy } from './channel-activity.js';
 import { ChannelAvatar } from './channel-avatar.js';
 import { CheckStatus } from './check-status.js';
-import { FollowToggle } from './follow-toggle.js';
+import { FollowSelect } from './follow-select.js';
 import { Icon } from './icon.js';
 
 interface Props {
@@ -174,7 +174,7 @@ function ChannelRow(props: { channel: ChannelWithStats; label: string; collectio
       ) : (
         <>
           <CheckStatus channel={channel} />
-          <FollowToggle channel={channel} />
+          <FollowSelect channel={channel} />
         </>
       )}
     </li>

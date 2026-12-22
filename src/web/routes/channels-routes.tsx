@@ -1,6 +1,6 @@
 import { ChannelActivityRefresh } from '../views/components/channel-activity.js';
 import { type Context, Hono } from 'hono';
-import type { Channel } from '../../domain/models.js';
+import { FOLLOW_MODES, type Channel } from '../../domain/models.js';
 import { COLLECTION_SOURCE, isUnsorted } from '../../lib/collections.js';
 import { UserError, errorMessage } from '../../lib/errors.js';
 import { errorFields, logEvent } from '../../lib/log.js';
@@ -28,7 +28,7 @@ import { ChannelOptionsMenu } from '../views/components/channel-options-menu.js'
 import { ChannelPreview, LinkPreview, PreviewError } from '../views/components/channel-preview.js';
 import type { LinkTarget, SavedLink } from '../../channels/channel-service.js';
 import { CheckStatus } from '../views/components/check-status.js';
-import { FollowToggle } from '../views/components/follow-toggle.js';
+import { FollowSelect } from '../views/components/follow-select.js';
 import { ChannelPosts } from '../views/components/post-list.js';
 import { EditLinkDialog } from '../views/components/link-forms.js';
 import { PostCard } from '../views/components/post-card.js';
@@ -230,16 +230,18 @@ export function channelsRoutes(deps: WebDeps): Hono {
   };
 
   app.post('/channels/:id/follow', async (c) => {
-    const { enabled } = await formFields(c);
+    const fields = await formFields(c);
+    const mode = FOLLOW_MODES.find((name) => name === fields.mode);
+    if (!mode) throw new UserError('Unknown update mode');
     const id = (await synced(intParam(c, 'id'))).id;
-    const channel = found(await deps.channels.setAutoFollow(id, enabled === 'true'));
+    const channel = found(await deps.channels.setFollowMode(id, mode));
     // Joining and restarting pushes runs in the background; failures only log.
     void deps.monitor
       .followChanged(channel)
       .catch((error: unknown) =>
         logEvent('warn', 'channel.follow_failed', { channelId: channel.id, ...errorFields(error) }),
       );
-    return c.html(<FollowToggle channel={channel} />);
+    return c.html(<FollowSelect channel={channel} />);
   });
 
   app.post('/channels/:id/options', async (c) => {

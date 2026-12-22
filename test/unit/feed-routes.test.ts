@@ -133,6 +133,28 @@ describe('feed', () => {
   });
 });
 
+describe('follow mode', () => {
+  it('saves a known mode and refuses anything else', async () => {
+    const channel = { id: 1, provider: 'telegram', autoFollow: true, autoFollowSince: null };
+    const setFollowMode = vi.fn(async () => channel);
+    const app = createApp({
+      channels: { get: async () => channel, setFollowMode },
+      sources: { get: () => ({}) },
+      monitor: { followChanged: async () => {} },
+    } as unknown as WebDeps);
+    const choose = (mode: string) =>
+      app.request('/channels/1/follow', {
+        method: 'POST',
+        headers: { 'HX-Request': 'true' },
+        body: new URLSearchParams({ mode }),
+      });
+    expect(await (await choose('update')).text()).toContain('data-mode="update"');
+    expect(setFollowMode).toHaveBeenCalledWith(1, 'update');
+    expect((await choose('always')).status).toBe(422);
+    expect(setFollowMode).toHaveBeenCalledTimes(1);
+  });
+});
+
 describe('response compression', () => {
   it('compresses pages for clients that accept it, and only for them', async () => {
     const empty = { list: async () => [] };

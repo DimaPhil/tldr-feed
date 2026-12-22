@@ -283,34 +283,21 @@ a:focus-visible {
   outline-offset: 1px;
 }
 
-/* Switch */
-.switch {
-  position: relative;
-  width: 34px;
-  height: 20px;
-  padding: 0;
-  border: 0;
-  border-radius: 999px;
-  background: var(--border);
-  cursor: pointer;
-  transition: background 0.15s;
+/* What happens to a channel's new posts */
+.follow {
+  flex: none;
 }
-.switch span {
-  position: absolute;
-  top: 3px;
-  left: 3px;
-  width: 14px;
-  height: 14px;
-  border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 1px 2px rgb(0 0 0 / 25%);
-  transition: transform 0.15s;
+.follow select {
+  width: 98px;
+  height: 28px;
+  font-size: 13px;
 }
-.switch[aria-checked='true'] {
-  background: var(--accent);
+.follow[data-mode='off'] select {
+  color: var(--muted);
 }
-.switch[aria-checked='true'] span {
-  transform: translateX(14px);
+.follow[data-mode='analyze'] select {
+  border-color: var(--accent);
+  color: var(--accent);
 }
 
 /* Status dot */
@@ -709,7 +696,7 @@ details.menu {
 /* Where a synced channel's status dot and follow switch sit, so the stats stay aligned. */
 .no-follow {
   flex: none;
-  width: 64px;
+  width: 128px;
 }
 .job-link {
   display: inline-flex;
@@ -1583,6 +1570,9 @@ button.read-article {
   .title-block {
     flex-basis: 100%;
   }
+  .toolbar {
+    flex-wrap: wrap;
+  }
   /* Five sources fit as icons; the chosen one keeps its name. */
   .segmented label:not(:has(input:checked)) .segment-name {
     display: none;
@@ -1803,7 +1793,7 @@ button.read-article {
 .channel-row .channel-activity,
 .channel-row .stats,
 .channel-row .dot,
-.channel-row .switch {
+.channel-row .follow {
   position: relative;
   z-index: 1;
 }

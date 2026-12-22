@@ -8,6 +8,7 @@ import { PostsRepo, mergeText } from '../../src/db/posts-repo.js';
 import { PromptsRepo } from '../../src/db/prompts-repo.js';
 import { SectionsRepo } from '../../src/db/sections-repo.js';
 import {
+  FOLLOW_MODES,
   type Channel,
   type FetchedPost,
   type MediaSource,
@@ -284,7 +285,7 @@ describe('model-based tests: stateful repo invariants against Postgres', () => {
         const id = rng.pick(ids);
         switch (op) {
           case 'follow':
-            await repo.setAutoFollow(id, rng.bool());
+            await repo.setFollowMode(id, rng.pick([...FOLLOW_MODES]));
             break;
           case 'identity':
             await repo.setIdentity(id, {

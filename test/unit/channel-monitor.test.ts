@@ -23,7 +23,7 @@ function channel(id: number, overrides: Partial<Channel> = {}): Channel {
     externalId: `ext${id}`,
     handle: `@c${id}`,
     autoFollow: true,
-    autoFollowSince: null,
+    autoFollowSince: new Date(0),
     latestMarker: 'm1',
     syncedAt: new Date(),
     lastCheckedAt: new Date(),
@@ -123,7 +123,9 @@ describe('ChannelMonitor', () => {
     // Also after a sync that stored nothing: earlier posts may still be waiting.
     await monitor.check(channel(1));
     expect(queue.queueFollowed).toHaveBeenLastCalledWith(1);
-    await monitor.check(channel(2, { autoFollow: false }));
+    await monitor.check(channel(2, { autoFollow: false, autoFollowSince: null }));
+    // Kept up to date only: synced, never queued.
+    await monitor.check(channel(3, { autoFollowSince: null }));
     expect(queue.queueFollowed).toHaveBeenCalledTimes(2);
   });
 

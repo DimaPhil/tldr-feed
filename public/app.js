@@ -237,7 +237,7 @@ function filterChannels() {
   const state = form.elements.state.value;
   const active = Boolean(q || provider || state);
   for (const row of document.querySelectorAll('.channel-row')) {
-    const followed = row.querySelector('.switch')?.getAttribute('aria-checked') === 'true';
+    const followed = ['update', 'analyze'].includes(row.querySelector('.follow')?.dataset.mode);
     const show =
       (!q || row.dataset.name.includes(q)) &&
       (!provider || row.dataset.provider === provider) &&

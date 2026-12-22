@@ -218,6 +218,32 @@ describe('PostsRepo queue', () => {
     expect(await posts.queueFollowed()).toBe(1);
   });
 
+  it('never queues what a channel published while it was only kept up to date', async () => {
+    const id = await channel();
+    expect(await channels.setFollowMode(id, 'update')).toMatchObject({
+      autoFollow: true,
+      autoFollowSince: null,
+    });
+    const { inserted } = await posts.insertMany(id, [post('earlier')]);
+    expect(await posts.queueFollowed()).toBe(0);
+
+    const analyzing = await channels.setFollowMode(id, 'analyze');
+    expect(analyzing?.autoFollowSince).toBeInstanceOf(Date);
+    // An edit of an earlier post does not queue it either.
+    await posts.insertMany(id, [post('earlier', { text: 'post earlier, and more' })]);
+    expect(await posts.queueFollowed()).toBe(0);
+    await posts.insertMany(id, [post('later', { publishedAt: new Date(Date.now() + 1000) })]);
+    expect(await posts.queueFollowed()).toBe(1);
+    expect((await status(inserted[0]!.id)).status).toBe('new');
+
+    // Choosing it again keeps the start; going back to updates only clears it.
+    expect((await channels.setFollowMode(id, 'analyze'))?.autoFollowSince).toEqual(
+      analyzing?.autoFollowSince,
+    );
+    expect((await channels.setFollowMode(id, 'update'))?.autoFollowSince).toBeNull();
+    expect(await channels.setFollowMode(id, 'off')).toMatchObject({ autoFollow: false });
+  });
+
   it('joins the captions of album parts fetched separately', async () => {
     const id = await channel();
     await posts.insertMany(id, [post('album:9', { text: 'After' })]);

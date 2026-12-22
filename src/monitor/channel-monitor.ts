@@ -175,10 +175,10 @@ export class ChannelMonitor {
     );
   }
 
-  /** Auto-follow was toggled: join if needed and restart pushes with the new channel set. */
+  /** The follow mode changed: join if needed and restart pushes with the new channel set. */
   async followChanged(channel: Channel): Promise<void> {
     const provider = this.sources.get(channel.provider);
-    // An explicit toggle retries a join that failed before.
+    // An explicit choice retries a join that failed before.
     if (channel.autoFollow && this.subscriptions.get(channel.id)?.state !== 'subscribed')
       this.subscriptions.delete(channel.id);
     if (channel.autoFollow) await this.subscribe(provider, channel);
@@ -190,7 +190,7 @@ export class ChannelMonitor {
     );
   }
 
-  /** Syncs one channel now (manual refresh); new posts are queued when auto-followed. */
+  /** Syncs one channel now (manual refresh); new posts are queued when the channel analyzes them. */
   check(channel: Channel, marker: string | null = null): Promise<number> {
     const running = this.running.get(channel.id);
     if (running) {
@@ -281,13 +281,13 @@ export class ChannelMonitor {
   }
 
   /**
-   * Syncs, then queues every post of a followed channel still waiting for analysis (not only
+   * Syncs, then queues every post the channel analyzes that is still waiting (not only
    * this sync's: a crash or failed sync may have left some) and the ones whose content grew.
    */
   private async syncAndQueue(channel: Channel, marker: string | null): Promise<number> {
     const started = this.clock.now();
     const { inserted } = await this.service.syncLatest(channel, marker);
-    const queued = channel.autoFollow ? await this.queue.queueFollowed(channel.id) : 0;
+    const queued = channel.autoFollowSince ? await this.queue.queueFollowed(channel.id) : 0;
     logEvent('info', 'monitor.sync', {
       provider: channel.provider,
       channelId: channel.id,
