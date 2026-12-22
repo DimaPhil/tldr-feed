@@ -360,7 +360,7 @@ describe('x provider', () => {
     expect((await provider.fetchPage(channel, 'B1', 20)).boundary).toBe('58');
   });
 
-  it('marks each channel by its newest page, leaving failed ones unknown', async () => {
+  it('marks each channel by its newest page, leaving out failed ones', async () => {
     const calls = stubFetch({
       '/profile/owner/statuses?count=10&groupthreads=true': {
         body: { results: [status('9'), status('8')] },
@@ -370,7 +370,7 @@ describe('x provider', () => {
     const missing = { ...channel, externalId: '4', handle: '@missing' };
     const markers = await provider.latestMarkers([channel, missing]);
     expect(markers.get('1')).toBe(xPageMarker(xPosts([status('9'), status('8')], '1')));
-    expect(markers.get('4')).toBeNull();
+    expect(markers.has('4')).toBe(false);
     expect(calls).toHaveLength(2);
   });
 

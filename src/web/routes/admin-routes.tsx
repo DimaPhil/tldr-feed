@@ -74,6 +74,7 @@ export function adminRoutes(deps: WebDeps): Hono {
         assertNever(definition);
     }
     await deps.settings.set(key, normalized);
+    deps.monitor.retryFailed();
     deps.llms.forgetModels();
     return c.html(<SettingRow setting={await settingView(deps.settings, key)} />);
   });

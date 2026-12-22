@@ -4,6 +4,7 @@ import { FOLLOW_MODES, type Channel } from '../../domain/models.js';
 import { COLLECTION_SOURCE, isUnsorted } from '../../lib/collections.js';
 import { UserError, errorMessage } from '../../lib/errors.js';
 import { errorFields, logEvent } from '../../lib/log.js';
+import { WaitError } from '../../lib/request-gate.js';
 import type { WebDeps } from '../deps.js';
 import { CHANNEL_KEYS, TELEGRAM_KEYS, feedQuery, withParams } from '../feed-filter.js';
 import { formFields, found, intParam, renderPage, toast } from '../http-helpers.js';
@@ -312,14 +313,17 @@ export function channelsRoutes(deps: WebDeps): Hono {
     const id = intParam(c, 'id');
     const before = await synced(id);
     const { params } = feedQuery(await formFields(c), channelKeys(before));
+    let failed = false;
     try {
       const added = await deps.monitor.check(before);
       toast(c, added === 0 ? 'No new posts' : `${added} new post${added === 1 ? '' : 's'}`);
     } catch (error) {
-      toast(c, `Check failed: ${errorMessage(error)}`, true);
+      failed = true;
+      const reason = error instanceof WaitError ? error.detail : errorMessage(error);
+      toast(c, `Check failed: ${reason}`, true);
     }
     const channel = (await deps.channels.get(id)) ?? before;
-    return postList(c, channel, params, null, true);
+    return postList(c, channel, params, null, { withStatus: true, storedOnly: failed });
   });
 
   const postList = async (
@@ -327,10 +331,10 @@ export function channelsRoutes(deps: WebDeps): Hono {
     channel: Channel,
     params: Record<string, string>,
     cursor: string | null,
-    withStatus = false,
+    { withStatus = false, storedOnly = false } = {},
   ) => {
     const { filter } = feedQuery(params, channelKeys(channel));
-    const page = await deps.feed.page(channel, cursor, filter);
+    const page = await deps.feed.page(channel, cursor, filter, { storedOnly });
     // Unsorted unfiltered from the top: grouped by site again.
     const grouped = isUnsorted(channel) && cursor === null && Object.keys(params).length === 0;
     const sites = grouped ? await deps.posts.sites(channel.id) : null;

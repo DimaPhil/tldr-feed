@@ -33,6 +33,31 @@ describe('fetchJson', () => {
   });
 });
 
+const wait = async (status: number, value?: string) => {
+  respond(new Response('', { status, headers: value ? { 'retry-after': value } : {} }));
+  const error = await fetchJson('https://s.test/').catch((failure: unknown) => failure);
+  return (error as HttpError).retryAfterMs;
+};
+
+describe('Retry-After', () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+    vi.useRealTimers();
+  });
+
+  it('reads seconds and dates of throttled answers, and nothing else', async () => {
+    vi.useFakeTimers({ now: Date.UTC(2026, 0, 1, 12) });
+    expect(await wait(429, '30')).toBe(30_000);
+    expect(await wait(429, '0.5')).toBe(500);
+    expect(await wait(503, 'Thu, 01 Jan 2026 12:02:00 GMT')).toBe(120_000);
+    expect(await wait(429, 'Thu, 01 Jan 2026 11:00:00 GMT')).toBeUndefined();
+    expect(await wait(429, 'soon')).toBeUndefined();
+    expect(await wait(429, '0')).toBeUndefined();
+    expect(await wait(429)).toBeUndefined();
+    expect(await wait(500, '30')).toBeUndefined();
+  });
+});
+
 describe('fetchImage', () => {
   afterEach(() => vi.unstubAllGlobals());
 

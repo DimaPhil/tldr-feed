@@ -2,6 +2,7 @@ import { CONTENT_TYPES } from '../../domain/content-type.js';
 import type { FetchedMedia, Post } from '../../domain/models.js';
 import { UserError } from '../../lib/errors.js';
 import { fetchJson } from '../../lib/http.js';
+import { RequestGate } from '../../lib/request-gate.js';
 import type { SettingsReader } from '../../settings/settings-store.js';
 import type { ChannelRef, PostPage, ResolvedChannel, SourceProvider } from '../source-provider.js';
 import {
@@ -31,6 +32,7 @@ export class DiscordProvider implements SourceProvider {
   readonly label = 'Discord';
   readonly contentTypes = CONTENT_TYPES;
   readonly inputHint = 'discord.com/channels/… link or channel id';
+  private readonly gate = new RequestGate('Discord');
 
   constructor(
     private readonly settings: SettingsReader,
@@ -80,15 +82,19 @@ export class DiscordProvider implements SourceProvider {
       : null;
   }
 
-  /** One call per server: its channel list carries every channel's newest message id. */
+  /**
+   * One call per server: its channel list carries every channel's newest message id. Channels of a
+   * server whose call failed are left out.
+   */
   async latestMarkers(channels: ChannelRef[]): Promise<Map<string, string | null>> {
     const markers = new Map<string, string | null>();
     const byGuild = Map.groupBy(channels, (channel) => guildOf(channel));
     for (const [guildId, members] of byGuild) {
       if (!guildId) continue;
       const listed = await this.get<DiscordChannel[]>(`/guilds/${guildId}/channels`).catch(
-        () => [],
+        () => null,
       );
+      if (!listed) continue;
       const latest = new Map(listed.map((channel) => [channel.id, channel.last_message_id]));
       for (const { externalId } of members) markers.set(externalId, latest.get(externalId) ?? null);
     }
@@ -97,9 +103,7 @@ export class DiscordProvider implements SourceProvider {
 
   private async get<T>(path: string): Promise<T> {
     const token = await this.settings.require('discord_bot_token', 'Discord bot token');
-    return fetchJson(`${this.api}${path}`, {
-      service: this.id,
-      headers: { authorization: `Bot ${token}` },
-    });
+    const headers = { authorization: `Bot ${token}` };
+    return this.gate.run(() => fetchJson<T>(`${this.api}${path}`, { service: this.id, headers }));
   }
 }

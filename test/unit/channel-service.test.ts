@@ -4,6 +4,7 @@ import { ChannelService, MAX_SYNC_PAGES } from '../../src/channels/channel-servi
 import type { ChannelsRepo } from '../../src/db/channels-repo.js';
 import type { PostsRepo } from '../../src/db/posts-repo.js';
 import type { Channel, FetchedPost } from '../../src/domain/models.js';
+import { WaitError } from '../../src/lib/request-gate.js';
 import type { PostPage, SourceProvider } from '../../src/sources/source-provider.js';
 import type { SourceRegistry } from '../../src/sources/source-registry.js';
 
@@ -166,6 +167,15 @@ describe('ChannelService', () => {
       .mockResolvedValueOnce({ posts: page('8', '7'), nextCursor: 'c2' });
     await service.syncLatest({ id: 1, provider: 'youtube', lastError: null } as Channel);
     expect(provider.fetchPage).toHaveBeenCalledTimes(2);
+  });
+
+  it('passes on a pause that a later page of a sync ran into', async () => {
+    const { service, provider } = setup();
+    const pause = new WaitError('Source', 1);
+    provider.fetchPage.mockResolvedValueOnce({ posts: page('9', '5'), nextCursor: 'p2' });
+    provider.fetchPage.mockRejectedValueOnce(pause);
+    const channel = { id: 1, provider: 'youtube', lastError: null } as Channel;
+    await expect(service.syncLatest(channel)).rejects.toBe(pause);
   });
 
   it('flags a sync that hit the page limit before reaching stored posts', async () => {
