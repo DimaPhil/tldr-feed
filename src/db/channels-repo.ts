@@ -21,6 +21,35 @@ export interface NewChannel {
 
 export type ChannelWithStats = Channel & ChannelStats;
 
+/**
+ * Every `Channel` column, by name: the pooler's connections keep prepared statements across
+ * deploys, so a `select *` would fail once a migration adds a column.
+ */
+const COLUMNS = [
+  'channels.id',
+  'channels.provider',
+  'channels.externalId',
+  'channels.handle',
+  'channels.title',
+  'channels.url',
+  'channels.sectionId',
+  'channels.autoFollow',
+  'channels.autoFollowSince',
+  'channels.historyCursor',
+  'channels.historyExhausted',
+  'channels.lastCheckedAt',
+  'channels.lastError',
+  'channels.latestMarker',
+  'channels.syncedAt',
+  'channels.avatarUrl',
+  'channels.reposts',
+  'channels.mediaProvider',
+  'channels.transcription',
+  'channels.writerFallback',
+  'channels.transcriptionFallback',
+  'channels.createdAt',
+] as const;
+
 export interface ChannelsRepoOptions {
   /** How long `listFollowed` is served from memory; a safety net for writes by other instances. */
   followedTtlMs?: number;
@@ -52,7 +81,7 @@ export class ChannelsRepo {
     return this.db
       .selectFrom('channels')
       .leftJoin('posts', 'posts.channelId', 'channels.id')
-      .selectAll('channels')
+      .select(COLUMNS)
       .select((eb) => {
         const count = eb.fn.count('posts.id');
         return [
@@ -82,7 +111,7 @@ export class ChannelsRepo {
   }
 
   list(): Promise<Channel[]> {
-    return this.db.selectFrom('channels').selectAll().orderBy('title').orderBy('id').execute();
+    return this.db.selectFrom('channels').select(COLUMNS).orderBy('title').orderBy('id').execute();
   }
 
   async listFollowed(): Promise<Channel[]> {
@@ -90,7 +119,7 @@ export class ChannelsRepo {
       const writes = this.writes;
       const channels = await this.db
         .selectFrom('channels')
-        .selectAll()
+        .select(COLUMNS)
         .where('autoFollow', '=', true)
         .orderBy('id')
         .execute();
@@ -103,7 +132,7 @@ export class ChannelsRepo {
   async get(id: number): Promise<Channel | null> {
     const row = await this.db
       .selectFrom('channels')
-      .selectAll()
+      .select(COLUMNS)
       .where('id', '=', id)
       .executeTakeFirst();
     return row ?? null;
@@ -112,7 +141,7 @@ export class ChannelsRepo {
   async findByExternalId(provider: string, externalId: string): Promise<Channel | null> {
     const row = await this.db
       .selectFrom('channels')
-      .selectAll()
+      .select(COLUMNS)
       .where('provider', '=', provider)
       .where('externalId', '=', externalId)
       .executeTakeFirst();
@@ -124,7 +153,7 @@ export class ChannelsRepo {
     const row = await this.db
       .insertInto('channels')
       .values(channel)
-      .returningAll()
+      .returning(COLUMNS)
       .executeTakeFirstOrThrow();
     this.replaceFollowed(row.id, row);
     return row;
@@ -135,7 +164,7 @@ export class ChannelsRepo {
       .updateTable('channels')
       .set(values)
       .where('id', '=', id)
-      .returningAll()
+      .returning(COLUMNS)
       .executeTakeFirst();
     this.replaceFollowed(id, row ?? null);
     return row ?? null;
@@ -189,7 +218,7 @@ export class ChannelsRepo {
     if (!providers.length) return [];
     return this.db
       .selectFrom('channels')
-      .selectAll()
+      .select(COLUMNS)
       .where('avatarUrl', 'is', null)
       .where('provider', 'in', providers)
       .orderBy('id')

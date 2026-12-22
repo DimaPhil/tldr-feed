@@ -2,6 +2,7 @@ import { randomUUID } from 'node:crypto';
 import path from 'node:path';
 import { serveStatic } from '@hono/node-server/serve-static';
 import { type Context, Hono } from 'hono';
+import { compress } from 'hono/compress';
 import { HTTPException } from 'hono/http-exception';
 import { routePath } from 'hono/route';
 import { UserError } from '../lib/errors.js';
@@ -43,6 +44,8 @@ export function createApp(deps: WebDeps): Hono {
       });
     });
   });
+
+  app.use(compress());
 
   // Before the CSRF guard: the API is read-only and answers every method itself, in JSON.
   app.route('/api/v1', apiRoutes(deps));

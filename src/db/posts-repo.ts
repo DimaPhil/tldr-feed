@@ -783,7 +783,7 @@ export class PostsRepo {
           .returning('postMedia.id'),
       )
       .selectFrom('claimed')
-      .selectAll()
+      .select(['id', 'claimToken', 'waitMs'])
       .executeTakeFirst();
     return row ?? null;
   }

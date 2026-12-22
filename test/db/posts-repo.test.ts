@@ -34,6 +34,17 @@ beforeEach(async () => {
   channels = new ChannelsRepo(sql);
 });
 
+it('reconnects after the server closed an idle connection', async () => {
+  const client = createSql(url, { max: 1 });
+  onTestFinished(() => client.end());
+  const repo = new ChannelsRepo(client);
+  await repo.list();
+  const [backend] = await client<{ pid: number }[]>`select pg_backend_pid() as pid`;
+  await sql`select pg_terminate_backend(${backend!.pid})`;
+  await new Promise((resolve) => setTimeout(resolve, 50));
+  expect(await repo.list()).toEqual([]);
+});
+
 const LEASE = 60_000;
 const minutesAgo = (m: number) => new Date(Date.now() - m * 60_000);
 const published = (m: number) => ({ publishedAt: minutesAgo(m) });

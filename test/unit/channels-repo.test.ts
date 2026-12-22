@@ -9,7 +9,7 @@ function row(id: number, overrides: Partial<Channel> = {}): Channel {
   return { id, autoFollow: true, latestMarker: 'm1', lastError: null, ...overrides } as Channel;
 }
 
-/** Answers `select … where auto_follow` with `followed`, `returning *` with `returned`. */
+/** Answers `select … where auto_follow` with `followed`, `returning …` with `returned`. */
 function setup(followed: Channel[]) {
   let now = 0;
   let returned: Channel | null = null;
@@ -19,7 +19,7 @@ function setup(followed: Channel[]) {
     const text = query.replaceAll('"', '');
     queries.push(text);
     if (text.includes('where auto_follow')) return gate.then(() => followed);
-    if (text.includes('returning *')) return returned ? [returned] : [];
+    if (text.includes('returning channels.id')) return returned ? [returned] : [];
     return [];
   });
   const sql = Object.assign(vi.fn(), { reserve: async () => ({ unsafe, release: vi.fn() }) });

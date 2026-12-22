@@ -9,10 +9,12 @@ export type Sql = postgres.Sql;
 export function createSql(url: string, { max = 10 }: { max?: number } = {}): Sql {
   return postgres(url, {
     transform: { column: postgres.camel.column },
-    prepare: false,
+    // Neon's pooler keeps prepared statements; without them every query costs two round trips.
+    prepare: true,
     max,
-    // Release idle connections so Neon can scale the compute to zero.
-    idle_timeout: 60,
+    // Reconnecting costs about 0.8 s, so outlast short pauses, but close well before Neon
+    // suspends the compute (5 minutes without a query).
+    idle_timeout: 180,
     onnotice: () => {},
   });
 }

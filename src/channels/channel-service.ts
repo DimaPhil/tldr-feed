@@ -20,7 +20,11 @@ const SYNC_SIZE = 20;
  * a followed channel publishes between two checks, even after a day of downtime.
  */
 export const MAX_SYNC_PAGES = 50;
-const HISTORY_SIZE = 20;
+/**
+ * Older posts per source call: three feed pages, so most "Load more" clicks need no call. Measured
+ * on Telegram, 60 take about as long as 20 but 100 three times that; YouTube clamps it to 50.
+ */
+const HISTORY_SIZE = 60;
 
 export interface ChannelPreview {
   provider: string;
