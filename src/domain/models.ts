@@ -15,7 +15,9 @@ export interface Channel {
   title: string;
   url: string;
   sectionId: number | null;
+  /** Kept up to date automatically (see `followMode`). */
   autoFollow: boolean;
+  /** Posts published from this time on are also analyzed; null: updates only. */
   autoFollowSince: Date | null;
   historyCursor: string | null;
   historyExhausted: boolean;
@@ -33,6 +35,15 @@ export interface Channel {
   writerFallback: WriterFallback | null;
   transcriptionFallback: TranscriptionFallback | null;
   createdAt: Date;
+}
+
+/** Whether a channel is kept up to date, and whether its new posts are analyzed too. */
+export const FOLLOW_MODES = ['off', 'update', 'analyze'] as const;
+export type FollowMode = (typeof FOLLOW_MODES)[number];
+
+export function followMode(channel: Pick<Channel, 'autoFollow' | 'autoFollowSince'>): FollowMode {
+  if (!channel.autoFollow) return 'off';
+  return channel.autoFollowSince ? 'analyze' : 'update';
 }
 
 /** Posts of one site in a channel: saved links grouped by where they come from. */

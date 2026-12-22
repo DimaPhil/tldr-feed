@@ -23,7 +23,7 @@ function channel(id: number, overrides: Partial<Channel> = {}): Channel {
     externalId: `ext${id}`,
     handle: `@c${id}`,
     autoFollow: true,
-    autoFollowSince: null,
+    autoFollowSince: new Date(0),
     latestMarker: 'm1',
     syncedAt: new Date(),
     lastCheckedAt: new Date(),
@@ -123,7 +123,9 @@ describe('ChannelMonitor', () => {
     // Also after a sync that stored nothing: earlier posts may still be waiting.
     await monitor.check(channel(1));
     expect(queue.queueFollowed).toHaveBeenLastCalledWith(1);
-    await monitor.check(channel(2, { autoFollow: false }));
+    await monitor.check(channel(2, { autoFollow: false, autoFollowSince: null }));
+    // Kept up to date only: synced, never queued.
+    await monitor.check(channel(3, { autoFollowSince: null }));
     expect(queue.queueFollowed).toHaveBeenCalledTimes(2);
   });
 
@@ -237,5 +239,20 @@ describe('ChannelMonitor', () => {
     await first;
     await vi.waitFor(() => expect(synced).toHaveLength(2));
     release();
+  });
+
+  it('queues posts stored by a sync that began before analysis was chosen', async () => {
+    const analyzing = channel(1);
+    const { monitor, queue, synced, holdSyncs, release } = setup([analyzing]);
+    holdSyncs();
+    const sync = monitor.check(channel(1, { autoFollowSince: null }));
+    await monitor.followChanged(analyzing);
+    release();
+    await sync;
+    expect(queue.queueFollowed).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(synced).toHaveLength(2));
+    release();
+    await vi.waitFor(() => expect(queue.queueFollowed).toHaveBeenCalledWith(1));
+    await monitor.stop();
   });
 });

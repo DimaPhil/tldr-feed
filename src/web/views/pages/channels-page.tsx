@@ -65,8 +65,8 @@ function ChannelFilter({ sources }: { sources: SourceProvider[] }) {
       </select>
       <select name="state" aria-label="State">
         <option value="">Any state</option>
-        <option value="followed">Auto-followed</option>
-        <option value="unfollowed">Not followed</option>
+        <option value="followed">Updated automatically</option>
+        <option value="unfollowed">Updated on demand</option>
         <option value="failed">With failed posts</option>
         <option value="error">Last check failed</option>
       </select>

@@ -287,33 +287,46 @@ test('channel prompts and the media provider override global ones', async ({ pag
   await expect(globalTranscription.locator('select')).toHaveValue('auto');
 });
 
-test('auto-follow analyzes new posts automatically', async ({ page }) => {
+test('a channel is kept up to date with and without analyzing its new posts', async ({ page }) => {
   await page.goto('/channels');
-  const toggle = page.getByRole('switch', { name: 'Auto-follow' });
-  await toggle.click();
-  await expect(page.getByRole('switch', { name: 'Auto-follow' })).toHaveAttribute(
-    'aria-checked',
-    'true',
-  );
+  const mode = page.getByRole('combobox', { name: 'New posts' });
+  await expect(mode).toHaveValue('off');
+  await mode.selectOption('update');
+  await expect(page.locator('.follow')).toHaveAttribute('data-mode', 'update');
 
-  // Following joins the channel and opens the push stream; polling is hourly in e2e, so the
-  // new post can only arrive through a push.
+  // Updating joins the channel and opens the push stream; polling is hourly in e2e, so the
+  // new posts can only arrive through a push.
   await expect(async () => {
     const paths = await upstreamPaths(page);
     expect(paths).toContain('/tg/chats/-1009000/join');
     expect(paths).toContain('/tg/updates/stream');
   }).toPass({ timeout: 10_000 });
-  await page.request.post(`${FAKE}/control/telegram/messages`, {
-    data: { text: 'Fresh gadget launch' },
-  });
-  await page.goto((await page.getByRole('link', { name: /Demo Channel/ }).getAttribute('href'))!);
+  const publish = (text: string) =>
+    page.request.post(`${FAKE}/control/telegram/messages`, { data: { text } });
+  const card = (text: string) => page.locator('article.post').filter({ hasText: text });
+  const channelUrl = (await page.getByRole('link', { name: /Demo Channel/ }).getAttribute('href'))!;
+
+  await publish('Quiet gadget note');
+  await page.goto(channelUrl);
   await expect(async () => {
     await page.reload();
-    await expect(page.locator('article.post').first().locator('.summary')).toHaveText(
+    await expect(card('Quiet gadget note')).toBeVisible({ timeout: 1000 });
+  }).toPass({ timeout: 20_000 });
+
+  // Message dates have a resolution of one second: publish in a later one than the choice.
+  await mode.selectOption('analyze');
+  await expect(page.locator('.follow')).toHaveAttribute('data-mode', 'analyze');
+  await page.waitForTimeout(1100);
+  await publish('Fresh gadget launch');
+  await expect(async () => {
+    await page.reload();
+    await expect(card('Fresh gadget launch').locator('.summary')).toHaveText(
       'TLDR: Fresh gadget launch.',
       { timeout: 1000 },
     );
   }).toPass({ timeout: 20_000 });
+  // What arrived before the choice stays manual.
+  await expect(card('Quiet gadget note').locator('.summary')).toHaveCount(0);
 });
 
 test('sync fills bursts larger than one page', async ({ page }) => {

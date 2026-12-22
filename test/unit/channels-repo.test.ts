@@ -75,11 +75,11 @@ describe('ChannelsRepo followed cache', () => {
     await repo.listFollowed();
 
     returns(row(2));
-    await repo.setAutoFollow(2, true);
+    await repo.setFollowMode(2, 'update');
     expect(ids(await repo.listFollowed())).toEqual([1, 2, 3]);
 
     returns(row(1, { autoFollow: false }));
-    await repo.setAutoFollow(1, false);
+    await repo.setFollowMode(1, 'off');
     expect(ids(await repo.listFollowed())).toEqual([2, 3]);
 
     returns(row(3, { reposts: true }));

@@ -4,7 +4,7 @@ import type {
   WriterFallback,
   TranscriptionFallback,
 } from '../media-ingest/media-providers.js';
-import type { Channel, ChannelActivity, ChannelStats } from '../domain/models.js';
+import type { Channel, ChannelActivity, ChannelStats, FollowMode } from '../domain/models.js';
 import { database, type Sql } from './client.js';
 import type { DB } from './generated.js';
 
@@ -179,10 +179,12 @@ export class ChannelsRepo {
     return this.update(id, { handle, title, url });
   }
 
-  setAutoFollow(id: number, enabled: boolean): Promise<Channel | null> {
+  /** Analysis starts with posts published from now on; choosing it again keeps its start. */
+  setFollowMode(id: number, mode: FollowMode): Promise<Channel | null> {
     return this.update(id, {
-      autoFollow: enabled,
-      autoFollowSince: enabled ? (eb) => eb.fn.coalesce('autoFollowSince', sql<Date>`now()`) : null,
+      autoFollow: mode !== 'off',
+      autoFollowSince:
+        mode === 'analyze' ? (eb) => eb.fn.coalesce('autoFollowSince', sql<Date>`now()`) : null,
     });
   }
 
