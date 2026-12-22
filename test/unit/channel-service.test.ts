@@ -94,6 +94,14 @@ describe('ChannelService', () => {
     expect(provider.fetchPage).toHaveBeenCalledTimes(3);
   });
 
+  it('reads several feed pages of history per source call', async () => {
+    const { service, provider, channels } = setup();
+    const channel = { id: 1, provider: 'youtube', historyCursor: 'c1' } as Channel;
+    await service.loadHistory(channel);
+    expect(provider.fetchPage).toHaveBeenCalledWith(channel, 'c1', 60);
+    expect(channels.setHistoryCursor).toHaveBeenCalledWith(1, 'older');
+  });
+
   it('advances history only once the first page is stored', async () => {
     const { service, channels, stored } = setup();
     stored.insertMany.mockRejectedValueOnce(new Error('connection reset'));

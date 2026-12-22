@@ -133,6 +133,25 @@ describe('feed', () => {
   });
 });
 
+describe('response compression', () => {
+  it('compresses pages for clients that accept it, and only for them', async () => {
+    const empty = { list: async () => [] };
+    const app = createApp({
+      channels: empty,
+      sections: empty,
+      categories: empty,
+      posts: empty,
+    } as unknown as WebDeps);
+    const plain = await app.request('/');
+    expect(plain.headers.get('Content-Encoding')).toBeNull();
+    const gzip = await app.request('/', { headers: { 'Accept-Encoding': 'gzip' } });
+    expect(gzip.headers.get('Content-Encoding')).toBe('gzip');
+    expect(gzip.headers.get('Vary')).toContain('Accept-Encoding');
+    const body = gzip.body!.pipeThrough(new DecompressionStream('gzip'));
+    expect(await new Response(body).text()).toBe(await plain.text());
+  });
+});
+
 describe('Telegram channel topics', () => {
   it('keeps the topic and search through filter changes, pagination and sync', async () => {
     const channel = { id: 1, title: 'Forum', provider: 'telegram', sectionId: null };

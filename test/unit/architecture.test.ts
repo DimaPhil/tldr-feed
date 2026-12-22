@@ -309,6 +309,21 @@ describe('architecture (AST-enforced)', () => {
     );
   });
 
+  it('names the columns it reads: pooled prepared statements outlive a migration', () => {
+    const offenders: string[] = [];
+    for (const file of tsFiles('src')) {
+      walk(parse(file), (node) => {
+        if (
+          ts.isCallExpression(node) &&
+          ts.isPropertyAccessExpression(node.expression) &&
+          ['selectAll', 'returningAll'].includes(node.expression.name.text)
+        )
+          offenders.push(`${file}: ${node.expression.name.text}`);
+      });
+    }
+    expect(offenders).toEqual([]);
+  });
+
   it('never reads .env files in source or scripts', () => {
     const offenders: string[] = [];
     const candidates = [
