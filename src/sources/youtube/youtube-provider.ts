@@ -1,5 +1,6 @@
 import { UserError } from '../../lib/errors.js';
-import { fetchJson, fetchTimed } from '../../lib/http.js';
+import { fetchJson, fetchTimed, httpError } from '../../lib/http.js';
+import { RequestGate } from '../../lib/request-gate.js';
 import type { SettingsReader } from '../../settings/settings-store.js';
 import type { ChannelRef, PostPage, ResolvedChannel, SourceProvider } from '../source-provider.js';
 import {
@@ -33,6 +34,8 @@ export class YouTubeProvider implements SourceProvider {
   readonly contentTypes = ['video'] as const;
   readonly inputHint = '@handle or channel URL';
   readonly videoArticles = true;
+  private readonly apiGate = new RequestGate('YouTube');
+  private readonly feedGate = new RequestGate('YouTube RSS');
 
   constructor(
     private readonly settings: SettingsReader,
@@ -78,19 +81,26 @@ export class YouTubeProvider implements SourceProvider {
     return response.items?.[0]?.snippet.thumbnails?.default?.url ?? null;
   }
 
-  /** Newest video per channel from the free RSS feeds; the Data API is only used on change. */
+  /**
+   * Newest video per channel from the free RSS feeds; the Data API is only used on change. A
+   * channel whose feed failed is left out.
+   */
   async latestMarkers(channels: ChannelRef[]): Promise<Map<string, string | null>> {
     const markers = new Map<string, string | null>();
     const queue = [...channels];
     const worker = async () => {
       for (let channel = queue.shift(); channel; channel = queue.shift()) {
         const url = `${this.feeds}?channel_id=${encodeURIComponent(channel.externalId)}`;
-        const marker = await fetchTimed(
-          url,
-          { service: 'youtube-rss', timeoutMs: 15_000 },
-          async (response) => (response.ok ? youtubeFeedLatest(await response.text()) : null),
-        ).catch(() => null);
-        markers.set(channel.externalId, marker);
+        const options = { service: 'youtube-rss', timeoutMs: 15_000 };
+        const feed = await this.feedGate
+          .run(() =>
+            fetchTimed(url, options, async (response) => {
+              if (!response.ok) throw await httpError(response);
+              return response.text();
+            }),
+          )
+          .catch(() => null);
+        if (feed !== null) markers.set(channel.externalId, youtubeFeedLatest(feed));
       }
     };
     await Promise.all(Array.from({ length: FEED_CONCURRENCY }, worker));
@@ -99,8 +109,7 @@ export class YouTubeProvider implements SourceProvider {
 
   private async get<T>(path: string, params: Record<string, string>): Promise<T> {
     const key = await this.settings.require('youtube_api_key', 'YouTube API key');
-    return fetchJson(`${this.api}${path}?${new URLSearchParams({ ...params, key })}`, {
-      service: this.id,
-    });
+    const url = `${this.api}${path}?${new URLSearchParams({ ...params, key })}`;
+    return this.apiGate.run(() => fetchJson<T>(url, { service: this.id }));
   }
 }

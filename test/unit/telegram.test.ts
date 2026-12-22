@@ -219,3 +219,40 @@ describe('Telegram forum directory', () => {
     expect(fetch).toHaveBeenCalledTimes(3);
   });
 });
+
+/** Answers the first request with a 429 of this problem type, the others with no chats. */
+function limited(type: string) {
+  const { fetch, provider } = setup();
+  fetch.mockResolvedValueOnce(
+    Response.json(
+      { type: `https://telegram-proxy/errors/${type}` },
+      { status: 429, headers: { 'retry-after': '600' } },
+    ),
+  );
+  fetch.mockImplementation(async () => Response.json({ data: [], meta: {} }));
+  return { fetch, provider };
+}
+
+describe('Telegram limits', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  const channel = { externalId: '-1001', handle: '@demo', url: CHANNEL.url };
+  it('keeps reading when only the join budget is used up', async () => {
+    const { fetch, provider } = limited('local-rate-limit');
+    await expect(provider.subscribe(channel)).rejects.toThrow(/asked to wait/);
+    await expect(provider.subscribe(channel)).rejects.toThrow(/asked to wait/);
+    expect(fetch).toHaveBeenCalledTimes(1);
+    expect(await provider.latestMarkers([channel])).toEqual(new Map([['-1001', null]]));
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('stops everything, the update stream included, on a flood wait', async () => {
+    const { fetch, provider } = limited('flood-wait');
+    await expect(provider.latestMarkers([channel])).rejects.toThrow(/asked to wait/);
+    await expect(provider.subscribe(channel)).rejects.toThrow(/asked to wait/);
+    await expect(
+      provider.watch([channel], () => {}, new AbortController().signal, 1000),
+    ).rejects.toThrow(/asked to wait/);
+    expect(fetch).toHaveBeenCalledTimes(1);
+  });
+});

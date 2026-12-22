@@ -36,6 +36,14 @@ describe('PostFeed', () => {
     expect(page).toEqual({ posts: [], next: '2026-01-01T00:00:00.000Z_5' });
   });
 
+  it('leaves the source alone when asked for stored posts only', async () => {
+    const { feed, service } = setup(async () => {});
+    const page = await feed.page(channel, null, {}, { storedOnly: true });
+    expect(service.loadHistory).not.toHaveBeenCalled();
+    // Older posts can still be loaded.
+    expect(page).toEqual({ posts: [], next: '' });
+  });
+
   it('returns the source error with a cursor to retry from', async () => {
     const { feed } = setup(async () => {
       throw new Error('cursor expired');

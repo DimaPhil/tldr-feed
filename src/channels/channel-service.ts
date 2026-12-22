@@ -5,6 +5,7 @@ import type { Channel, FetchedPost } from '../domain/models.js';
 import { COLLECTION_SOURCE, UNSORTED } from '../lib/collections.js';
 import { UserError, errorMessage } from '../lib/errors.js';
 import { logEvent } from '../lib/log.js';
+import { WaitError } from '../lib/request-gate.js';
 import type { PostPage, ResolvedChannel, SourceProvider } from '../sources/source-provider.js';
 import type { SourceRegistry } from '../sources/source-registry.js';
 import type { AvatarService } from './avatar-service.js';
@@ -297,7 +298,7 @@ export class ChannelService {
     try {
       return await provider.fetchPage(channel, cursor, SYNC_SIZE);
     } catch (error) {
-      if (index === 0) throw error;
+      if (index === 0 || error instanceof WaitError) throw error;
       throw new Error(`Page ${index + 1} of a catch-up sync: ${errorMessage(error)}`, {
         cause: error,
       });

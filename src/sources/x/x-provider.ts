@@ -1,6 +1,7 @@
 import type { FetchedPost } from '../../domain/models.js';
 import { UserError } from '../../lib/errors.js';
 import { HttpError, fetchJson } from '../../lib/http.js';
+import { RequestGate } from '../../lib/request-gate.js';
 import type { ChannelToggle } from '../channel-options.js';
 import type { ChannelRef, PostPage, ResolvedChannel, SourceProvider } from '../source-provider.js';
 import { type FxTimelineEntry, type FxUser, xHandle, xPageMarker, xPosts } from './x-mapper.js';
@@ -41,6 +42,7 @@ export class XProvider implements SourceProvider {
   readonly contentTypes = ['text', 'image', 'video'] as const;
   readonly inputHint = '@handle or profile URL';
   readonly toggles = TOGGLES;
+  private readonly gate = new RequestGate('X');
 
   constructor(
     private readonly api = API,
@@ -65,9 +67,8 @@ export class XProvider implements SourceProvider {
       groupthreads: 'true',
     });
     if (cursor) params.set('cursor', cursor);
-    const page = await fetchJson<TimelineResponse>(
-      `${this.api}/profile/${encodeURIComponent(bareHandle(channel))}/statuses?${params}`,
-      { service: this.id },
+    const page = await this.get<TimelineResponse>(
+      `/profile/${encodeURIComponent(bareHandle(channel))}/statuses?${params}`,
     );
     const entries = page.results ?? [];
     const next = page.cursor?.bottom ?? null;
@@ -83,12 +84,12 @@ export class XProvider implements SourceProvider {
     };
   }
 
-  /** Sequential, like the syncs it replaces; a failed request leaves the channel unknown. */
+  /** Sequential, like the syncs it replaces; a channel whose request failed is left out. */
   async latestMarkers(channels: ChannelRef[]): Promise<Map<string, string | null>> {
     const markers = new Map<string, string | null>();
     for (const channel of channels) {
       const page = await this.fetchPage(channel, null, MARKER_SIZE).catch(() => null);
-      markers.set(channel.externalId, page ? xPageMarker(page.posts) : null);
+      if (page) markers.set(channel.externalId, xPageMarker(page.posts));
     }
     return markers;
   }
@@ -99,15 +100,16 @@ export class XProvider implements SourceProvider {
 
   private async profile(handle: string): Promise<FxUser> {
     try {
-      const { user } = await fetchJson<ProfileResponse>(
-        `${this.api}/profile/${encodeURIComponent(handle)}`,
-        { service: this.id },
-      );
+      const { user } = await this.get<ProfileResponse>(`/profile/${encodeURIComponent(handle)}`);
       if (user) return user;
     } catch (error) {
       if (!(error instanceof HttpError && error.status === 404)) throw error;
     }
     throw new UserError(`X account @${handle} not found`);
+  }
+
+  private get<T>(path: string): Promise<T> {
+    return this.gate.run(() => fetchJson<T>(`${this.api}${path}`, { service: this.id }));
   }
 }
 

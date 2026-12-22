@@ -6,20 +6,48 @@ export class HttpError extends Error {
     message: string,
     /** The server's own retry verdict (`{ error: { retryable } }`, Media Ingest), when it gave one. */
     readonly retryable?: boolean,
+    /** How long the server asked to wait (`Retry-After` of a 429 or 503). */
+    readonly retryAfterMs?: number,
+    /** The problem type of an RFC 9457 error body (Telegram proxy). */
+    readonly problem?: string,
   ) {
     super(message);
     this.name = 'HttpError';
   }
 }
 
-function retryVerdict(body: string): boolean | undefined {
+function errorBody(body: string): { retryable?: boolean; problem?: string } {
   try {
-    const retryable = (JSON.parse(body) as { error?: { retryable?: unknown } } | null)?.error
-      ?.retryable;
-    return typeof retryable === 'boolean' ? retryable : undefined;
+    const parsed = JSON.parse(body) as { error?: { retryable?: unknown }; type?: unknown } | null;
+    const retryable = parsed?.error?.retryable;
+    return {
+      ...(typeof retryable === 'boolean' ? { retryable } : {}),
+      ...(typeof parsed?.type === 'string' ? { problem: parsed.type } : {}),
+    };
   } catch {
-    return undefined;
+    return {};
   }
+}
+
+/** `Retry-After` as seconds or an HTTP date; undefined when absent, unreadable or already over. */
+function retryAfter(response: Response): number | undefined {
+  const value = response.headers.get('retry-after')?.trim();
+  if (!value || (response.status !== 429 && response.status !== 503)) return undefined;
+  const ms = /^\d+(\.\d+)?$/.test(value) ? Number(value) * 1000 : Date.parse(value) - Date.now();
+  return ms > 0 ? ms : undefined;
+}
+
+/** The concise error for a non-2xx response. */
+export async function httpError(response: Response): Promise<HttpError> {
+  const body = await response.text().catch(() => '');
+  const { retryable, problem } = errorBody(body);
+  return new HttpError(
+    response.status,
+    `${response.status} ${response.statusText} ${body.slice(0, 300)}`.trim(),
+    retryable,
+    retryAfter(response),
+    problem,
+  );
 }
 
 export interface RequestOptions extends RequestInit {
@@ -67,14 +95,7 @@ export async function fetchJson<T>(url: string | URL, options: RequestOptions = 
 }
 
 async function readJson<T>(response: Response): Promise<T> {
-  if (!response.ok) {
-    const body = await response.text().catch(() => '');
-    throw new HttpError(
-      response.status,
-      `${response.status} ${response.statusText} ${body.slice(0, 300)}`.trim(),
-      retryVerdict(body),
-    );
-  }
+  if (!response.ok) throw await httpError(response);
   return (await response.json()) as T;
 }
 

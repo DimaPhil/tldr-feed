@@ -58,9 +58,10 @@ export interface SourceProvider {
   avatarUrl?(channel: ChannelRef): Promise<string | null>;
   /**
    * Cheap, batched change detection: a marker of each channel's newest item, keyed by
-   * `externalId`. Equal markers mean nothing new; a missing or `null` entry means "unknown":
-   * the channel is synced on the slower database-refresh cadence. Should cost less than `fetchPage` per channel, and at most its first request:
-   * an unchanged marker also spares the database, which can then suspend between ticks.
+   * `externalId`. Equal markers mean nothing new; `null` means the source knows no marker for the
+   * channel (yet), and a missing entry that its check failed. Both sync the channel on the slower
+   * database-refresh cadence. Should cost less than `fetchPage` per channel, and at most its first
+   * request: an unchanged marker also spares the database, which can then suspend between ticks.
    */
   latestMarkers?(channels: ChannelRef[]): Promise<Map<string, string | null>>;
   /** Prepares a followed channel for cheap checks and push (Telegram: join it). */

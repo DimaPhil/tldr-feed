@@ -2,8 +2,9 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import type { ChannelService } from '../../src/channels/channel-service.js';
 import type { ChannelsRepo } from '../../src/db/channels-repo.js';
 import type { Channel } from '../../src/domain/models.js';
+import { WaitError } from '../../src/lib/request-gate.js';
 import { ChannelMonitor } from '../../src/monitor/channel-monitor.js';
-import type { SourceProvider } from '../../src/sources/source-provider.js';
+import type { ChannelRef, SourceProvider } from '../../src/sources/source-provider.js';
 import type { SourceRegistry } from '../../src/sources/source-registry.js';
 
 const MINUTE = 60_000;
@@ -67,6 +68,14 @@ function setup(channels: Channel[], provider: Partial<SourceProvider> = {}) {
     release: () => release?.(),
   };
 }
+
+/** A source reporting marker `m2`, i.e. something new, for these channels. */
+const changed = (...ids: number[]) => ({
+  latestMarkers: vi.fn(
+    async (_channels: ChannelRef[]) =>
+      new Map(ids.map((id) => [`ext${id}`, 'm2'] as [string, string])),
+  ),
+});
 
 describe('ChannelMonitor', () => {
   // A failed assertion must not leak fake timers or spies into the next test.
@@ -254,5 +263,131 @@ describe('ChannelMonitor', () => {
     release();
     await vi.waitFor(() => expect(queue.queueFollowed).toHaveBeenCalledWith(1));
     await monitor.stop();
+  });
+
+  describe('with a failing source', () => {
+    /** Runs a tick this long after the test began. */
+    const start = Date.now();
+    const tickAt = (monitor: ChannelMonitor, minutes: number) => {
+      vi.spyOn(Date, 'now').mockReturnValue(start + minutes * MINUTE);
+      return monitor.runOnce();
+    };
+    it('tries a failing channel again after 15 minutes, then 30, and leaves the others alone', async () => {
+      const source = changed(1, 2);
+      const { monitor, service } = setup([channel(1), channel(2, { latestMarker: 'm2' })], source);
+      service.syncLatest.mockRejectedValue(new Error('bad gateway'));
+      await tickAt(monitor, 0);
+      await tickAt(monitor, 5);
+      expect(service.syncLatest).toHaveBeenCalledTimes(1);
+      // Not even its cheap check is sent.
+      expect(source.latestMarkers.mock.lastCall![0]).toHaveLength(1);
+      await tickAt(monitor, 15);
+      expect(service.syncLatest).toHaveBeenCalledTimes(2);
+      await tickAt(monitor, 40);
+      expect(service.syncLatest).toHaveBeenCalledTimes(2);
+      await tickAt(monitor, 45);
+      expect(service.syncLatest).toHaveBeenCalledTimes(3);
+    });
+
+    it('lets a manual check through, whose success ends the backoff', async () => {
+      const { monitor, service } = setup([channel(1)], changed(1));
+      service.syncLatest.mockRejectedValueOnce(new Error('bad gateway'));
+      await tickAt(monitor, 0);
+      await monitor.check(channel(1));
+      await tickAt(monitor, 5);
+      expect(service.syncLatest).toHaveBeenCalledTimes(3);
+    });
+
+    it('stops at the first channel when the source asked to wait, and blames none', async () => {
+      const { monitor, service } = setup([channel(1), channel(2)], changed(1, 2));
+      service.syncLatest.mockRejectedValueOnce(new WaitError('Source', start + MINUTE));
+      await tickAt(monitor, 0);
+      expect(service.syncLatest).toHaveBeenCalledTimes(1);
+      await tickAt(monitor, 5);
+      expect(service.syncLatest).toHaveBeenCalledTimes(3);
+    });
+
+    it('continues after the channel that ran into the limit, so it cannot starve the rest', async () => {
+      const { monitor, service } = setup([channel(1), channel(2), channel(3)], changed(1, 2, 3));
+      service.syncLatest.mockImplementation(async (c) => {
+        if (c.id === 1) throw new WaitError('Source', start);
+        return { inserted: [], changed: [] };
+      });
+      const tried = () => service.syncLatest.mock.calls.map(([c]) => c.id);
+      await tickAt(monitor, 0);
+      expect(tried()).toEqual([1]);
+      await tickAt(monitor, 5);
+      expect(tried()).toEqual([1, 2, 3, 1]);
+    });
+
+    it('counts a failure once when a push joins the failing sync', async () => {
+      const { monitor, service } = setup([channel(1)], changed(1));
+      service.syncLatest.mockImplementation(async () => {
+        void (monitor as unknown as { recheck(id: number): Promise<void> }).recheck(1);
+        await new Promise((resolve) => setTimeout(resolve, 0));
+        throw new Error('bad gateway');
+      });
+      await tickAt(monitor, 0);
+      await tickAt(monitor, 15);
+      expect(service.syncLatest).toHaveBeenCalledTimes(2);
+    });
+
+    it('tries one channel per tick while a source is down, and all once it is back', async () => {
+      const source = changed(1, 2);
+      const broken = { lastError: 'down', syncedAt: ago(HOUR) };
+      const { monitor, service } = setup([channel(1, broken), channel(2, broken)], source);
+      source.latestMarkers.mockRejectedValueOnce(new Error('connection refused'));
+      service.syncLatest.mockRejectedValueOnce(new Error('connection refused'));
+      await tickAt(monitor, 0);
+      expect(service.syncLatest).toHaveBeenCalledTimes(1);
+      await tickAt(monitor, 5);
+      expect(service.syncLatest).toHaveBeenCalledTimes(3);
+    });
+
+    it('tries failed channels again as soon as settings change', async () => {
+      const { monitor, service } = setup([channel(1)], changed(1));
+      service.syncLatest.mockRejectedValueOnce(new Error('YouTube API key is not set'));
+      await tickAt(monitor, 0);
+      monitor.retryFailed();
+      await tickAt(monitor, 5);
+      expect(service.syncLatest).toHaveBeenCalledTimes(2);
+    });
+
+    it('does not join or mark as checked a channel whose cheap check failed', async () => {
+      const subscribe = vi.fn(async () => {});
+      const stale = channel(1, { lastCheckedAt: ago(HOUR) });
+      const { monitor, repo, synced } = setup([stale], {
+        latestMarkers: async () => new Map(),
+        subscribe,
+      });
+      await monitor.runOnce();
+      expect(subscribe).not.toHaveBeenCalled();
+      expect(repo.markCheckedMany).not.toHaveBeenCalled();
+      expect(synced).toEqual([]);
+    });
+
+    it('does not repeat a failed sync that was asked for twice', async () => {
+      const { monitor, service } = setup([channel(1)]);
+      service.syncLatest.mockRejectedValue(new Error('bad gateway'));
+      const both = [monitor.check(channel(1)), monitor.check(channel(1))];
+      await Promise.allSettled(both);
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(service.syncLatest).toHaveBeenCalledTimes(1);
+    });
+
+    it('waits as long as the source asked before joining again', async () => {
+      const subscribe = vi.fn(async () => {
+        throw new WaitError('Source', start + 50 * MINUTE);
+      });
+      const { monitor } = setup([channel(1)], {
+        latestMarkers: async () => new Map([['ext1', null]]),
+        subscribe,
+      });
+      await tickAt(monitor, 0);
+      await tickAt(monitor, 49);
+      expect(subscribe).toHaveBeenCalledTimes(1);
+      await tickAt(monitor, 50);
+      expect(subscribe).toHaveBeenCalledTimes(2);
+    });
   });
 });

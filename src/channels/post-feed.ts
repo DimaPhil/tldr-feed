@@ -26,7 +26,13 @@ export class PostFeed {
     private readonly service: ChannelService,
   ) {}
 
-  async page(channel: Channel, cursor: string | null, filter: PostFilter = {}): Promise<FeedPage> {
+  /** `storedOnly` never calls the source, e.g. right after a call to it failed. */
+  async page(
+    channel: Channel,
+    cursor: string | null,
+    filter: PostFilter = {},
+    { storedOnly = false }: { storedOnly?: boolean } = {},
+  ): Promise<FeedPage> {
     const before = decodeCursor(cursor);
     const filtered = Boolean(
       filter.query ||
@@ -42,7 +48,7 @@ export class PostFeed {
     // Selecting a sparse topic should be instant. Only an explicit Load more
     // walks older chat history looking for further posts in that topic.
     const openingTopic = filter.topicId !== undefined && cursor === null;
-    let attempts = filtered || openingTopic ? 0 : MAX_HISTORY_FETCHES;
+    let attempts = storedOnly || filtered || openingTopic ? 0 : MAX_HISTORY_FETCHES;
     let error: string | undefined;
     while (attempts-- > 0 && rows.length < FEED_PAGE_SIZE && !current.historyExhausted) {
       try {

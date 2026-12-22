@@ -181,11 +181,13 @@ describe('Telegram channel topics', () => {
     const item = { ...post(2, 1), topic };
     const page = vi.fn(async () => ({ posts: [item], next: 'older' }));
     const empty = { list: async () => [] };
+    const check = vi.fn(async () => 1);
+    const fetching = { storedOnly: false };
     const app = createApp({
       channels: { get: async () => channel },
       sources: { get: () => ({ label: 'Telegram', contentTypes: ['text'] }) },
       feed: { page },
-      monitor: { check: async () => 1 },
+      monitor: { check },
       posts: {
         topics: async () => [{ ...topic, count: 22 }],
         get: async () => item,
@@ -226,15 +228,24 @@ describe('Telegram channel topics', () => {
       'q=widgets&amp;status=done&amp;topic=7&amp;cursor=older',
     );
     await app.request(`/channels/1/posts?${params}&cursor=older`);
-    expect(page).toHaveBeenLastCalledWith(channel, 'older', filter);
+    expect(page).toHaveBeenLastCalledWith(channel, 'older', filter, fetching);
     const synced = await app.request('/channels/1/sync', {
       method: 'POST',
       headers: { 'HX-Request': 'true' },
       body: new URLSearchParams(params),
     });
-    expect(page).toHaveBeenLastCalledWith(channel, null, filter);
+    expect(page).toHaveBeenLastCalledWith(channel, null, filter, fetching);
     expect(await synced.text()).toContain('value="7" selected');
+    // The source just failed: show what is stored instead of calling it again.
+    check.mockRejectedValueOnce(new Error('bad gateway'));
+    const failed = await app.request('/channels/1/sync', {
+      method: 'POST',
+      headers: { 'HX-Request': 'true' },
+      body: new URLSearchParams(params),
+    });
+    expect(failed.headers.get('HX-Trigger')).toContain('Check failed: bad gateway');
+    expect(page).toHaveBeenLastCalledWith(channel, null, filter, { storedOnly: true });
     await app.request('/channels/1/posts?q=widgets&topic=');
-    expect(page).toHaveBeenLastCalledWith(channel, null, { query: 'widgets' });
+    expect(page).toHaveBeenLastCalledWith(channel, null, { query: 'widgets' }, fetching);
   });
 });

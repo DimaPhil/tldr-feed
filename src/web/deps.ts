@@ -33,5 +33,6 @@ export interface WebDeps {
     Partial<Pick<AnalysisQueue, 'stats'>>;
   /** Live stage of running Media Ingest jobs for the jobs dashboard. */
   mediaJobs?: Pick<MediaIngestClient, 'get'>;
-  monitor: Pick<ChannelMonitor, 'check' | 'followChanged'> & Partial<Pick<ChannelMonitor, 'stats'>>;
+  monitor: Pick<ChannelMonitor, 'check' | 'followChanged' | 'retryFailed'> &
+    Partial<Pick<ChannelMonitor, 'stats'>>;
 }

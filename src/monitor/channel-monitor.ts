@@ -3,6 +3,7 @@ import type { ChannelsRepo } from '../db/channels-repo.js';
 import type { Channel } from '../domain/models.js';
 import { type Clock, systemClock } from '../lib/clock.js';
 import { errorFields, logEvent, withLogContext } from '../lib/log.js';
+import { WaitError } from '../lib/request-gate.js';
 import type { SourceProvider } from '../sources/source-provider.js';
 import type { SourceRegistry } from '../sources/source-registry.js';
 
@@ -37,6 +38,8 @@ const FULL_SYNC_MS = 6 * 60 * 60_000;
 const PUSH_DEBOUNCE_MS = 2_000;
 const DB_REFRESH_MS = 30 * 60_000;
 const WATCH_RETRY_MS = [5_000, 15_000, 60_000, 300_000];
+/** Retry delays of a channel whose automatic sync failed; the last one repeats. */
+const SYNC_RETRY_MS = [15, 30, 60, 120, 240, 360].map((minutes) => minutes * 60_000);
 /** Retry delays of a failed subscribe (join); the last one repeats. */
 const SUBSCRIBE_RETRY_MS = [5 * 60_000, 30 * 60_000, 2 * 60 * 60_000, 6 * 60 * 60_000];
 /**
@@ -67,6 +70,10 @@ export class ChannelMonitor {
   /** Per channel: the running sync, and whether another one was requested meanwhile. */
   private readonly running = new Map<number, Promise<number>>();
   private readonly again = new Set<number>();
+  /** Per channel whose automatic syncs fail: failures in a row, and when to try again. */
+  private readonly backoffs = new Map<number, { failures: number; retryAt: number }>();
+  /** Per source that asked to wait: the channel its last tick stopped at. */
+  private readonly stoppedAt = new Map<string, number>();
   private readonly debounce = new Map<
     string,
     { timeout: NodeJS.Timeout; marker: string | null; since: number }
@@ -135,19 +142,22 @@ export class ChannelMonitor {
     const age = (channel: Channel) =>
       channel.syncedAt ? now - channel.syncedAt.getTime() : Infinity;
     // Once one full sync is due, also run those due soon: one database burst instead of many.
-    // A failed sync stores no marker, so that channel is retried every tick and doesn't count.
+    // A channel that keeps failing is retried on its own schedule and doesn't count.
     const anyDue = followed.some((c) => c.lastError === null && age(c) >= this.fullSyncMs);
     const fullSyncAge = anyDue ? this.fullSyncMs - this.dbRefreshMs : this.fullSyncMs;
     const due = (channel: Channel) => age(channel) >= fullSyncAge;
     const byProvider = Map.groupBy(followed, (channel) => channel.provider);
+    const ids = new Set(followed.map((channel) => channel.id));
+    for (const id of this.backoffs.keys()) if (!ids.has(id)) this.backoffs.delete(id);
     const unchanged: Channel[] = [];
     let synced = false;
     for (const provider of this.sources.list()) {
       if (this.stopped) return;
       const channels = byProvider.get(provider.id) ?? [];
       this.ensureWatch(provider, channels);
-      if (channels.length === 0) continue;
-      const result = await this.poll(provider, channels, due);
+      const ready = channels.filter((channel) => !this.backingOff(channel.id));
+      if (ready.length === 0) continue;
+      const result = await this.poll(provider, ready, due);
       unchanged.push(...result.unchanged);
       synced ||= result.synced;
     }
@@ -179,6 +189,7 @@ export class ChannelMonitor {
   async followChanged(channel: Channel): Promise<void> {
     // A sync under way began in the old mode and would not queue what it stores: sync once more.
     if (channel.autoFollowSince && this.running.has(channel.id)) this.again.add(channel.id);
+    this.backoffs.delete(channel.id);
     const provider = this.sources.get(channel.provider);
     // An explicit choice retries a join that failed before.
     if (channel.autoFollow && this.subscriptions.get(channel.id)?.state !== 'subscribed')
@@ -192,20 +203,69 @@ export class ChannelMonitor {
     );
   }
 
-  /** Syncs one channel now (manual refresh); new posts are queued when the channel analyzes them. */
+  /**
+   * Syncs one channel now, whatever its backoff (manual refresh); new posts are queued when the
+   * channel analyzes them.
+   */
   check(channel: Channel, marker: string | null = null): Promise<number> {
+    return this.sync(channel, marker, () => {});
+  }
+
+  /** Settings changed (a key, a token): what failed may work now. */
+  retryFailed(): void {
+    this.backoffs.clear();
+  }
+
+  /** `onFailure` belongs to the sync it starts; a caller that joins a running one adds none. */
+  private sync(
+    channel: Channel,
+    marker: string | null,
+    onFailure: (error: unknown) => void,
+  ): Promise<number> {
     const running = this.running.get(channel.id);
     if (running) {
       // Posts may land after the running sync fetched; sync once more when it ends.
       this.again.add(channel.id);
       return running;
     }
-    const sync = this.syncAndQueue(channel, marker).finally(() => {
-      this.running.delete(channel.id);
-      if (this.again.delete(channel.id)) void this.recheck(channel.id);
-    });
+    const sync = this.syncAndQueue(channel, marker)
+      .then(
+        (inserted) => {
+          this.backoffs.delete(channel.id);
+          return inserted;
+        },
+        (error: unknown) => {
+          // Another attempt right away would fail the same way.
+          this.again.delete(channel.id);
+          onFailure(error);
+          throw error;
+        },
+      )
+      .finally(() => {
+        this.running.delete(channel.id);
+        if (this.again.delete(channel.id)) void this.recheck(channel.id);
+      });
     this.running.set(channel.id, sync);
     return sync;
+  }
+
+  private backingOff(id: number): boolean {
+    return (this.backoffs.get(id)?.retryAt ?? 0) > this.clock.now();
+  }
+
+  /** An automatic sync failed: try the channel again later, unless its source is at fault. */
+  private syncFailed(channel: Channel, error: unknown, sourceFailed = false): void {
+    if (!sourceFailed && !(error instanceof WaitError)) {
+      const failures = (this.backoffs.get(channel.id)?.failures ?? 0) + 1;
+      const delay = SYNC_RETRY_MS[Math.min(failures, SYNC_RETRY_MS.length) - 1]!;
+      this.backoffs.set(channel.id, { failures, retryAt: this.clock.now() + delay });
+    }
+    logEvent('warn', 'monitor.sync_failed', {
+      provider: channel.provider,
+      channelId: channel.id,
+      failures: this.backoffs.get(channel.id)?.failures,
+      ...errorFields(error),
+    });
   }
 
   private async poll(
@@ -213,46 +273,57 @@ export class ChannelMonitor {
     channels: Channel[],
     due: (channel: Channel) => boolean,
   ): Promise<{ unchanged: Channel[]; synced: boolean }> {
-    const markers = await this.markers(provider, channels);
+    const checked = await this.markers(provider, channels);
+    const markers = checked ?? new Map<string, string | null>();
+    // After the channel the last tick stopped at, so one that hits the limit can't starve the rest.
+    const from = channels.findIndex((channel) => channel.id === this.stoppedAt.get(provider.id));
+    this.stoppedAt.delete(provider.id);
     const unchanged: Channel[] = [];
     let synced = false;
     const now = this.clock.now();
-    for (const channel of channels) {
+    for (const channel of [...channels.slice(from + 1), ...channels.slice(0, from + 1)]) {
       if (this.stopped) break;
       const marker = markers.get(channel.externalId) ?? null;
       if (marker === null) {
-        // The source can't vouch for this channel (not joined yet, no batched check): join if
-        // possible and sync on the slower refresh cadence instead of every tick.
-        await this.subscribe(provider, channel);
+        // The source can't vouch for this channel (not joined yet, no batched check, or the check
+        // failed): sync on the slower refresh cadence instead of every tick.
+        const failed = !markers.has(channel.externalId);
+        // Joining helps only a channel the source answered for.
+        if (!failed) await this.subscribe(provider, channel);
         const age = channel.syncedAt ? now - channel.syncedAt.getTime() : Infinity;
         if (age < this.dbRefreshMs && channel.lastError === null && !due(channel)) {
-          unchanged.push(channel);
+          if (!failed) unchanged.push(channel);
           continue;
         }
       } else if (marker === channel.latestMarker && !due(channel)) {
         unchanged.push(channel);
         continue;
       }
-      await this.check(channel, marker).then(
-        () => (synced = true),
-        (error: unknown) =>
-          logEvent('warn', 'monitor.sync_failed', {
-            provider: provider.id,
-            channelId: channel.id,
-            ...errorFields(error),
-          }),
-      );
+      try {
+        await this.sync(channel, marker, (error) =>
+          this.syncFailed(channel, error, checked === null),
+        );
+        synced = true;
+      } catch (error) {
+        // The other channels would only be refused, or fail, as well.
+        if (error instanceof WaitError) this.stoppedAt.set(provider.id, channel.id);
+        if (error instanceof WaitError || checked === null) break;
+      }
     }
     return { unchanged, synced };
   }
 
-  private async markers(provider: SourceProvider, channels: Channel[]) {
-    if (!provider.latestMarkers) return new Map<string, string | null>();
+  /** Null when the check failed as a whole: the source is at fault, not its channels. */
+  private async markers(
+    provider: SourceProvider,
+    channels: Channel[],
+  ): Promise<Map<string, string | null> | null> {
+    if (!provider.latestMarkers) return new Map(channels.map((c) => [c.externalId, null]));
     try {
       return await provider.latestMarkers(channels);
     } catch (error) {
       logEvent('warn', 'monitor.markers_failed', { provider: provider.id, ...errorFields(error) });
-      return new Map<string, string | null>();
+      return null;
     }
   }
 
@@ -265,8 +336,12 @@ export class ChannelMonitor {
       await provider.subscribe(channel);
       this.subscriptions.set(channel.id, { state: 'subscribed' });
     } catch (error) {
-      const failures = (current?.state === 'backoff' ? current.failures : 0) + 1;
-      const delay = SUBSCRIBE_RETRY_MS[Math.min(failures, SUBSCRIBE_RETRY_MS.length) - 1]!;
+      const before = current?.state === 'backoff' ? current.failures : 0;
+      const waiting = error instanceof WaitError;
+      const failures = waiting ? before : before + 1;
+      const delay = waiting
+        ? Math.max(0, error.until - this.clock.now())
+        : SUBSCRIBE_RETRY_MS[Math.min(failures, SUBSCRIBE_RETRY_MS.length) - 1]!;
       this.subscriptions.set(channel.id, {
         state: 'backoff',
         failures,
@@ -301,10 +376,13 @@ export class ChannelMonitor {
   }
 
   private async recheck(id: number, marker: string | null = null): Promise<void> {
+    // The first tick after the backoff finds the marker changed.
+    if (this.backingOff(id)) return;
     try {
       const channel = await this.channels.get(id);
       if (!channel || this.stopped) return;
-      await this.check(channel, marker);
+      const synced = this.sync(channel, marker, (error) => this.syncFailed(channel, error));
+      await synced.catch(() => {});
     } catch (error) {
       logEvent('warn', 'monitor.recheck_failed', { channelId: id, ...errorFields(error) });
     }
@@ -336,6 +414,7 @@ export class ChannelMonitor {
     let failures = 0;
     while (!signal.aborted) {
       const opened = this.clock.now();
+      let resumeAt = 0;
       try {
         await provider.watch!(
           channels,
@@ -348,12 +427,16 @@ export class ChannelMonitor {
         );
       } catch (error) {
         if (signal.aborted) return;
+        if (error instanceof WaitError) resumeAt = error.until;
         logEvent('warn', 'monitor.stream_failed', { provider: provider.id, ...errorFields(error) });
       }
       if (signal.aborted) return;
       // A stream that stayed up a while was healthy: retry quickly.
       failures = this.clock.now() - opened > 60_000 ? 0 : failures + 1;
-      const delay = WATCH_RETRY_MS[Math.min(failures, WATCH_RETRY_MS.length - 1)]!;
+      const delay = Math.max(
+        WATCH_RETRY_MS[Math.min(failures, WATCH_RETRY_MS.length - 1)]!,
+        resumeAt - this.clock.now(),
+      );
       logEvent('info', 'monitor.reconnect', {
         provider: provider.id,
         failures,

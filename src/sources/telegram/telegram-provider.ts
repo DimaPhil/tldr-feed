@@ -1,8 +1,9 @@
 import type { ChannelTopic } from '../../domain/models.js';
 import { CONTENT_TYPES } from '../../domain/content-type.js';
 import { UserError } from '../../lib/errors.js';
-import { HttpError, fetchJson, joinUrl } from '../../lib/http.js';
+import { fetchJson, httpError, joinUrl } from '../../lib/http.js';
 import { logEvent } from '../../lib/log.js';
+import { RequestGate } from '../../lib/request-gate.js';
 import { readEventStream } from '../../lib/sse.js';
 import type { SettingsReader } from '../../settings/settings-store.js';
 import type { ChannelRef, PostPage, ResolvedChannel, SourceProvider } from '../source-provider.js';
@@ -36,6 +37,15 @@ export class TelegramProvider implements SourceProvider {
   readonly contentTypes = CONTENT_TYPES;
   readonly inputHint = '@channel or t.me/channel';
 
+  /**
+   * A flood wait is Telegram pausing the whole account; the proxy's own hourly budgets (joins,
+   * username lookups) stop only their operation.
+   */
+  private readonly gate = new RequestGate(
+    'Telegram',
+    (error) => error.problem?.endsWith('/local-rate-limit') ?? false,
+  );
+
   private readonly directories = new Map<
     string,
     { expires: number; topics: ChannelTopic[] | null }
@@ -46,6 +56,7 @@ export class TelegramProvider implements SourceProvider {
   async resolve(input: string): Promise<ResolvedChannel> {
     const { data } = await this.get<{ peer: Peer }>(
       `/resolve?value=${encodeURIComponent(peerValue(input))}`,
+      'resolve',
     );
     const peer = data.peer;
     return {
@@ -132,8 +143,8 @@ export class TelegramProvider implements SourceProvider {
 
   /** One proxy call per 100 channels; only joined channels report their newest message. */
   async latestMarkers(channels: ChannelRef[]): Promise<Map<string, string | null>> {
-    const markers = new Map<string, string | null>();
     const ids = channels.map((channel) => channel.externalId);
+    const markers = new Map<string, string | null>(ids.map((id) => [id, null]));
     for (let i = 0; i < ids.length; i += LATEST_BATCH) {
       const batch = ids.slice(i, i + LATEST_BATCH);
       const { data } = await this.get<ChatLatest[]>(
@@ -153,7 +164,8 @@ export class TelegramProvider implements SourceProvider {
     const { url, headers } = await this.request(
       `/chats/${encodeURIComponent(channel.externalId)}/join`,
     );
-    await fetchJson(url, { service: this.id, method: 'POST', headers });
+    const join = () => fetchJson(url, { service: this.id, method: 'POST', headers });
+    await this.gate.run(join, 'join');
   }
 
   /** New-message notifications for joined channels, streamed by the proxy. */
@@ -167,12 +179,14 @@ export class TelegramProvider implements SourceProvider {
     const { url, headers } = await this.request(
       `/updates/stream?chat_ids=${encodeURIComponent(ids)}`,
     );
-    const response = await fetch(url, {
-      headers: { ...headers, accept: 'text/event-stream' },
-      signal,
-    });
-    if (!response.ok)
-      throw new HttpError(response.status, `${response.status} ${response.statusText}`);
+    const response = await this.gate.run(async () => {
+      const opened = await fetch(url, {
+        headers: { ...headers, accept: 'text/event-stream' },
+        signal,
+      });
+      if (!opened.ok) throw await httpError(opened);
+      return opened;
+    }, 'stream');
     await readEventStream(response, idleMs, ({ event, data }) => {
       // The proxy names why it ended a stream (overflow, telegram-disconnected, …); the caller
       // reconnects and the next tick's batched check re-syncs whatever was missed.
@@ -193,9 +207,12 @@ export class TelegramProvider implements SourceProvider {
     });
   }
 
-  private async get<T>(path: string): Promise<Envelope<T>> {
+  private async get<T>(path: string, operation = 'read'): Promise<Envelope<T>> {
     const { url, headers } = await this.request(path);
-    return fetchJson(url, { service: this.id, headers });
+    return this.gate.run(
+      () => fetchJson<Envelope<T>>(url, { service: this.id, headers }),
+      operation,
+    );
   }
 
   private async request(path: string) {
