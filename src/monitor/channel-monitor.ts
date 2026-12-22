@@ -177,6 +177,8 @@ export class ChannelMonitor {
 
   /** The follow mode changed: join if needed and restart pushes with the new channel set. */
   async followChanged(channel: Channel): Promise<void> {
+    // A sync under way began in the old mode and would not queue what it stores: sync once more.
+    if (channel.autoFollowSince && this.running.has(channel.id)) this.again.add(channel.id);
     const provider = this.sources.get(channel.provider);
     // An explicit choice retries a join that failed before.
     if (channel.autoFollow && this.subscriptions.get(channel.id)?.state !== 'subscribed')

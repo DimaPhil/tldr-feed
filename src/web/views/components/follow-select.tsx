@@ -27,6 +27,7 @@ export function FollowSelect({ channel }: { channel: Channel }) {
         hx-post={`/channels/${channel.id}/follow`}
         hx-target="closest .follow"
         hx-swap="outerHTML"
+        hx-disabled-elt="this"
         hx-on--after-request="if (!event.detail.successful) this.value = this.parentElement.dataset.mode"
       >
         {FOLLOW_MODES.map((mode) => (

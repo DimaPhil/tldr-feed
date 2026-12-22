@@ -240,4 +240,19 @@ describe('ChannelMonitor', () => {
     await vi.waitFor(() => expect(synced).toHaveLength(2));
     release();
   });
+
+  it('queues posts stored by a sync that began before analysis was chosen', async () => {
+    const analyzing = channel(1);
+    const { monitor, queue, synced, holdSyncs, release } = setup([analyzing]);
+    holdSyncs();
+    const sync = monitor.check(channel(1, { autoFollowSince: null }));
+    await monitor.followChanged(analyzing);
+    release();
+    await sync;
+    expect(queue.queueFollowed).not.toHaveBeenCalled();
+    await vi.waitFor(() => expect(synced).toHaveLength(2));
+    release();
+    await vi.waitFor(() => expect(queue.queueFollowed).toHaveBeenCalledWith(1));
+    await monitor.stop();
+  });
 });
