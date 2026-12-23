@@ -1,12 +1,21 @@
+import type { MediaSource } from '../../domain/models.js';
 import { UserError } from '../../lib/errors.js';
 import { fetchJson, fetchTimed, httpError } from '../../lib/http.js';
 import { RequestGate } from '../../lib/request-gate.js';
 import type { SettingsReader } from '../../settings/settings-store.js';
-import type { ChannelRef, PostPage, ResolvedChannel, SourceProvider } from '../source-provider.js';
+import type {
+  ChannelRef,
+  MediaHold,
+  PostPage,
+  ResolvedChannel,
+  SourceProvider,
+} from '../source-provider.js';
 import {
   type PlaylistItem,
+  type VideoState,
   youtubeChannelQuery,
   youtubeFeedLatest,
+  youtubeHold,
   youtubePosts,
 } from './youtube-mapper.js';
 
@@ -79,6 +88,17 @@ export class YouTubeProvider implements SourceProvider {
       id: channel.externalId,
     });
     return response.items?.[0]?.snippet.thumbnails?.default?.url ?? null;
+  }
+
+  /** One quota unit per analysis. */
+  async mediaHold(source: MediaSource): Promise<MediaHold | null> {
+    const id = new URL(source.uri).searchParams.get('v');
+    if (!id) return null;
+    const response = await this.get<{ items?: VideoState[] }>('/videos', {
+      part: 'snippet,status,liveStreamingDetails',
+      id,
+    });
+    return youtubeHold(response.items?.[0], Date.now());
   }
 
   /**

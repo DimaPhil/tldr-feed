@@ -396,6 +396,7 @@ describe('PostAnalyzer', () => {
     globalProvider: string | null = null,
     globalTranscription: string | null = null,
     fallbacks: Record<string, string> = {},
+    mediaHold?: SourceProvider['mediaHold'],
   ) {
     const source = {
       id: channelOverrides.provider ?? channel.provider,
@@ -424,7 +425,10 @@ describe('PostAnalyzer', () => {
           { id: 2, name: 'Finance', description: '' },
         ],
       },
-      sources: new SourceRegistry([source]),
+      sources: new SourceRegistry([
+        { id: 'youtube', mediaHold } as unknown as SourceProvider,
+        source,
+      ]),
       posts,
       media,
       text,
@@ -440,6 +444,45 @@ describe('PostAnalyzer', () => {
     } as unknown as PostAnalyzerDeps;
     return { analyzer: new PostAnalyzer(deps), posts, media, text, frames };
   }
+
+  const analysis = (mediaHold: SourceProvider['mediaHold']) =>
+    setup([prompt('video', 'google-gemini')], {}, undefined, null, null, {}, mediaHold);
+
+  describe('YouTube video of a saved link', () => {
+    const uri = 'https://www.youtube.com/watch?v=DLolg5U5gQg';
+    const saved: Post = {
+      ...basePost,
+      media: [{ ...basePost.media[0]!, source: { kind: 'youtube', uri } }],
+    };
+
+    it('waits for a live stream before any job is submitted', async () => {
+      const { analyzer, posts, media } = analysis(async () => ({
+        reason: 'The stream is live.',
+        delayMs: 1000,
+      }));
+      await expect(analyzer.analyze(saved)).rejects.toMatchObject({
+        name: 'NotReadyError',
+        message: 'The stream is live.',
+        delayMs: 1000,
+      });
+      expect(media.analyze).not.toHaveBeenCalled();
+      expect(posts.saveMediaResult).not.toHaveBeenCalled();
+    });
+
+    it.each([
+      ['is ready', async () => null],
+      [
+        'cannot be looked up',
+        async () => {
+          throw new Error('quota');
+        },
+      ],
+    ])('is analyzed when it %s', async (_name, mediaHold) => {
+      const { analyzer, posts } = analysis(mediaHold);
+      await analyzer.analyze(saved);
+      expect(posts.complete).toHaveBeenCalledTimes(1);
+    });
+  });
 
   it('uses media analysis as the summary when the post has no text', async () => {
     const { analyzer, posts, media, text } = setup([

@@ -1,7 +1,7 @@
 import type { PostScope, PostsRepo } from '../db/posts-repo.js';
 import { MAX_ATTEMPTS, type Post, RETRY_DELAYS_MS } from '../domain/models.js';
 import { type Clock, systemClock } from '../lib/clock.js';
-import { errorMessage, isTransient } from '../lib/errors.js';
+import { NotReadyError, errorMessage, isTransient } from '../lib/errors.js';
 import { errorFields, logEvent, withLogContext } from '../lib/log.js';
 import { WaitError } from '../lib/request-gate.js';
 import { type Sleep, sleep as defaultSleep } from '../lib/sleep.js';
@@ -44,7 +44,8 @@ const LEASE_MARGIN_MS = 1000;
 /**
  * Database-backed work queue: workers claim queued posts and renew a lease while analyzing, so
  * a run cut short by a crash or restart is retried. Transient failures (upstream busy or down)
- * are retried with backoff; anything else fails the post.
+ * are retried with backoff, a post that isn't ready (a live stream) waits without using up a
+ * retry, and anything else fails the post.
  */
 export class AnalysisQueue {
   private running = false;
@@ -238,6 +239,14 @@ export class AnalysisQueue {
         return;
       }
       const message = errorMessage(error);
+      if (error instanceof NotReadyError) {
+        await this.posts.hold(post.id, message, error.delayMs, claimToken);
+        logEvent('info', 'analysis.held', {
+          durationMs: this.clock.now() - started,
+          delayMs: error.delayMs,
+        });
+        return;
+      }
       const planned = isTransient(error) ? RETRY_DELAYS_MS[post.attempts - 1] : undefined;
       if (planned === undefined) {
         await this.posts.fail(post.id, message, claimToken);

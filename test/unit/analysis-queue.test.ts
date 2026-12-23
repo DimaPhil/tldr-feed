@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AnalysisQueue } from '../../src/analysis/analysis-queue.js';
 import type { PostsRepo } from '../../src/db/posts-repo.js';
 import { type Post, RETRY_DELAYS_MS } from '../../src/domain/models.js';
+import { NotReadyError } from '../../src/lib/errors.js';
 import { HttpError } from '../../src/lib/http.js';
 import { WaitError } from '../../src/lib/request-gate.js';
 
@@ -42,6 +43,7 @@ function fakePosts() {
     stop: vi.fn(async (_scope: object) => ({ ids: [] as number[], jobIds: [] as string[] })),
     retryFailed: vi.fn(async (_scope: object, _since: Date) => 0),
     retryLater: vi.fn(async () => {}),
+    hold: vi.fn(async () => {}),
   };
 }
 
@@ -216,6 +218,27 @@ describe('AnalysisQueue', () => {
       RETRY_DELAYS_MS.length + 1,
     );
     expect(posts.retryLater).toHaveBeenCalledTimes(RETRY_DELAYS_MS.length);
+  });
+
+  it('holds back a post that is not ready, however often, without failing it', async () => {
+    const posts = fakePosts();
+    const queue = new AnalysisQueue(
+      posts as unknown as PostsRepo,
+      {
+        analyze: async () => {
+          throw new NotReadyError('The stream is live.', 15 * MINUTE);
+        },
+      },
+      { concurrency: 1 },
+    );
+    for (let run = 1; run <= RETRY_DELAYS_MS.length + 2; run++) {
+      posts.queued.push(4);
+      await queue.runOnce();
+      expect(posts.hold).toHaveBeenLastCalledWith(4, 'The stream is live.', 15 * MINUTE, run);
+    }
+    expect(posts.retryLater).not.toHaveBeenCalled();
+    expect(posts.fail).not.toHaveBeenCalled();
+    expect(queue.stats()).toMatchObject({ failed: 0, retried: 0, completed: 0 });
   });
 
   it('waits out a pause the source asked for that is longer than the planned delay', async () => {

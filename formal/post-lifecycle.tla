@@ -6,7 +6,7 @@
  * Verifies safety invariants across all interleavings of:
  *   - concurrent content growth (self-threads, multi-page albums)
  *   - manual re-enqueue, manual stop and auto-follow sweeps
- *   - transient retries with backoff
+ *   - transient retries with backoff, and holds of posts that are not ready
  *   - worker crashes, lease expiry, stale recovery, and zombie late writes
  *
  * Run with TLC: `tlc -config formal/post-lifecycle.cfg formal/post-lifecycle.tla`
@@ -155,6 +155,18 @@ WorkerRetryLater(w) ==
      ELSE UNCHANGED <<status, retryPending, leaseExpired>>
   /\ UNCHANGED <<attempts, claimToken, contentVersion, analyzedVersion, contentChanged, forceFresh>>
 
+(* Worker finds the post not ready, such as a live stream (PostsRepo.hold). *)
+WorkerHold(w) ==
+  /\ w \in workers
+  /\ workers' = workers \ {w}
+  /\ IF status = "running" /\ w.token = claimToken
+     THEN /\ status' = "queued"
+          /\ attempts' = 0
+          /\ retryPending' = TRUE
+          /\ leaseExpired' = FALSE
+     ELSE UNCHANGED <<status, attempts, retryPending, leaseExpired>>
+  /\ UNCHANGED <<claimToken, contentVersion, analyzedVersion, contentChanged, forceFresh>>
+
 (* Worker encounters a permanent failure or exhausts retries (PostsRepo.fail). *)
 WorkerFail(w) ==
   /\ w \in workers
@@ -175,7 +187,7 @@ Next ==
   \/ RetryDue
   \/ LeaseExpires
   \/ RequeueStale
-  \/ \E w \in workers : WorkerComplete(w) \/ WorkerRetryLater(w) \/ WorkerFail(w)
+  \/ \E w \in workers : WorkerComplete(w) \/ WorkerRetryLater(w) \/ WorkerHold(w) \/ WorkerFail(w)
 
 Spec == Init /\ [][Next]_vars
 

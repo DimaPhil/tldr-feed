@@ -868,6 +868,22 @@ export class PostsRepo {
   }
 
   /**
+   * Puts a running post that can't be analyzed yet back in the queue for `delayMs`, with a fresh
+   * retry budget: a held-back post with no attempts is one that waits (`isWaiting`).
+   */
+  async hold(id: number, reason: string, delayMs: number, claimToken: number): Promise<void> {
+    await this.running(id, claimToken)
+      .set({
+        status: 'queued',
+        error: reason,
+        attempts: 0,
+        claimedAt: null,
+        retryAt: sql<Date>`now() + ${delayMs} * interval '1 millisecond'`,
+      })
+      .execute();
+  }
+
+  /**
    * Records a media item's job, analysis or error for the run holding `claim`; a stalled run's
    * late write changes nothing. One statement locks the post while it still runs under that claim
    * and updates only that post's item. A job id (a new job is under way) keeps the stored

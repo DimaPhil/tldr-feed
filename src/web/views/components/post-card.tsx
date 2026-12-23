@@ -46,9 +46,17 @@ export function postHeadline(
   return title.length > max ? `${title.slice(0, max - 1)}…` : title;
 }
 
-/** Whether a post's polling should be slow: held back for a retry, it waits minutes. */
+/** Whether a post's polling should be slow: held back for a retry or a stream, it waits minutes. */
 export const isRetrying = (post: Pick<PostPreview, 'status' | 'error'>) =>
   post.status === 'queued' && post.error !== null;
+
+/** Of the held-back posts, one that waits for its stream to end: no run of it failed. */
+const isWaiting = (post: Pick<PostPreview, 'status' | 'error' | 'attempts'>) =>
+  isRetrying(post) && post.attempts === 0;
+
+/** What running a held-back post now does. */
+export const hurryLabel = (post: Pick<PostPreview, 'status' | 'error' | 'attempts'>) =>
+  isWaiting(post) ? 'Check now' : 'Retry now';
 
 export function PostCard({
   post,
@@ -182,7 +190,7 @@ export function AnalyzeButton({ post, target, query = '' }: ActionProps) {
         pending
           ? 'Analysis in progress'
           : retrying
-            ? 'Retry now'
+            ? hurryLabel(post)
             : post.error === STOPPED_ERROR
               ? 'Retry'
               : again
@@ -259,14 +267,7 @@ export function StatusBadge({ post }: { post: PostPreview }) {
 }
 
 function statusBadge(post: PostPreview) {
-  if (post.status === 'queued')
-    return post.error ? (
-      <span class="badge" data-tip={retryTip(post)}>
-        Retry {post.attempts + 1}/{MAX_ATTEMPTS}
-      </span>
-    ) : (
-      <span class="badge">Queued</span>
-    );
+  if (post.status === 'queued') return <QueuedBadge post={post} />;
   if (post.status === 'running')
     return (
       <span class="badge running">
@@ -284,9 +285,29 @@ function statusBadge(post: PostPreview) {
   return null;
 }
 
-/** Why a post is retried, which run comes next and when; the card re-renders every 30 s. */
-export function retryTip(post: Pick<PostPreview, 'attempts' | 'retryAt' | 'error'>): string {
+export function QueuedBadge({
+  post,
+}: {
+  post: Pick<PostPreview, 'status' | 'attempts' | 'retryAt' | 'error'>;
+}) {
+  if (!isRetrying(post)) return <span class="badge">Queued</span>;
+  return (
+    <span class="badge" data-tip={retryTip(post)}>
+      {isWaiting(post) ? 'Waiting' : `Retry ${post.attempts + 1}/${MAX_ATTEMPTS}`}
+    </span>
+  );
+}
+
+/**
+ * Why a post is held back, which run comes next (a waiting one: is checked next) and when; the
+ * card re-renders every 30 s.
+ */
+export function retryTip(
+  post: Pick<PostPreview, 'status' | 'attempts' | 'retryAt' | 'error'>,
+): string {
   const minutes = post.retryAt ? Math.ceil((post.retryAt.getTime() - Date.now()) / 60_000) : 0;
+  if (isWaiting(post))
+    return `${post.error}\nIts recording is analyzed once ready; next check ${minutes > 0 ? `in ${minutes} min` : 'shortly'}.`;
   const next = post.attempts + 1;
   return [
     `Run ${post.attempts} of ${MAX_ATTEMPTS} failed with an error marked temporary.`,

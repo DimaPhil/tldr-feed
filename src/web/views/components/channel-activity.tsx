@@ -23,7 +23,7 @@ export function ChannelActivityBadge({
   const parts = [
     [running, 'analyzing'],
     [queued, 'queued'],
-    [retrying, 'retrying'],
+    [retrying, 'waiting'],
   ].filter(([n]) => n) as [number, string][];
   const text = parts.map(([n, label]) => `${n} ${label}`).join(' · ');
   return (

@@ -31,6 +31,12 @@ export interface Picture extends Image {
   height: number;
 }
 
+export interface MediaHold {
+  /** Shown on the waiting post. */
+  reason: string;
+  delayMs: number;
+}
+
 /** Preview and add use the default of excluding reposts. */
 export type ChannelRef = Pick<Channel, 'externalId' | 'handle' | 'url'> &
   Partial<Pick<Channel, 'reposts'>>;
@@ -63,6 +69,11 @@ export interface SourceProvider {
    * expire: keyed by the stored source's `mediaKey`.
    */
   refreshMedia?(channel: ChannelRef, post: Post): Promise<Map<string, MediaSource>>;
+  /**
+   * Why this source's media can't be analyzed yet (a stream still on air) and when to look again;
+   * `null` when it can.
+   */
+  mediaHold?(source: MediaSource): Promise<MediaHold | null>;
   /** Small channel picture; `null` when the channel has none. */
   avatarUrl?(channel: ChannelRef): Promise<string | null>;
   /**

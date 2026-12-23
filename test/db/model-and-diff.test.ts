@@ -400,6 +400,7 @@ describe('model-based tests: stateful repo invariants against Postgres', () => {
         'failCurrent',
         'failZombie',
         'retryLaterCurrent',
+        'holdCurrent',
         'requeueStale',
       ] as const);
 
@@ -488,6 +489,13 @@ describe('model-based tests: stateful repo invariants against Postgres', () => {
         await posts.retryLater(postId, '503', 60_000, model.claimToken);
         if (model.status === 'running' && model.claimToken > 0) {
           model.status = 'queued';
+          model.retryPending = true;
+        }
+      } else if (action === 'holdCurrent') {
+        await posts.hold(postId, 'live', 60_000, model.claimToken);
+        if (model.status === 'running' && model.claimToken > 0) {
+          model.status = 'queued';
+          model.attempts = 0;
           model.retryPending = true;
         }
       } else if (action === 'requeueStale') {

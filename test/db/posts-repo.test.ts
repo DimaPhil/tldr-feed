@@ -294,6 +294,29 @@ describe('PostsRepo queue', () => {
     expect((await status(p!.id)).attempts).toBe(1);
   });
 
+  it('holds a post that is not ready with a fresh retry budget, fenced on its claim', async () => {
+    const id = await channel();
+    const [p] = (await posts.insertMany(id, [post('1')])).inserted;
+    await posts.enqueue(p!.id);
+    const first = (await posts.claimNext())!;
+    await posts.retryLater(p!.id, '503', 0, first.claimToken);
+    const second = (await posts.claimNext())!;
+    await posts.hold(p!.id, 'Late', 60_000, first.claimToken);
+    expect(await status(p!.id)).toMatchObject({ status: 'running', attempts: 2 });
+    await posts.hold(p!.id, 'The stream is live.', 60_000, second.claimToken);
+    expect(await status(p!.id)).toEqual({
+      status: 'queued',
+      attempts: 0,
+      error: 'The stream is live.',
+    });
+    expect(await posts.claimNext()).toBeNull();
+    expect(await posts.msUntilNextWork(LEASE, [])).toBeGreaterThan(50_000);
+    // A channel sync leaves it waiting.
+    expect(await posts.queueFollowed(id)).toBe(0);
+    await posts.enqueue(p!.id);
+    expect(await posts.claimNext()).toMatchObject({ id: p!.id });
+  });
+
   it('recovers stale runs except its own, and fails one that keeps dying', async () => {
     const id = await channel();
     const [a, b] = (await posts.insertMany(id, [post('a'), post('b')])).inserted;

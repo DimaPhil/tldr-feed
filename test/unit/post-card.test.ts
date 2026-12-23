@@ -108,6 +108,22 @@ describe('Retry badge', () => {
     expect(html).toContain('Run 4 starts shortly; if it fails too, the post fails.');
   });
 
+  it('shows a stream as waiting, not as a failed run', () => {
+    const html = render({
+      status: 'queued',
+      attempts: 0,
+      retryAt: new Date(Date.now() + 14.5 * 60_000),
+      error: 'The stream is live.',
+    });
+    expect(html).toContain('>Waiting</span>');
+    expect(html).toContain(
+      'The stream is live.\nIts recording is analyzed once ready; next check in 15 min.',
+    );
+    expect(html).toContain('data-tip="Check now"');
+    expect(html).toContain('every 30s');
+    expect(html).not.toContain('Retry');
+  });
+
   it('offers a stop for queued and running posts, and a retry once stopped', () => {
     for (const status of ['queued', 'running'] as const)
       expect(render({ status })).toContain(`hx-post="/posts/1/stop"`);

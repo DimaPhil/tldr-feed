@@ -5,12 +5,14 @@ import { ChannelAvatar } from '../components/channel-avatar.js';
 import { Icon } from '../components/icon.js';
 import {
   JobLink,
+  QueuedBadge,
   finishedJobId,
   href,
+  hurryLabel,
+  isRetrying,
   mediaJobId,
   postHeadline,
   postUrl,
-  retryTip,
 } from '../components/post-card.js';
 import { TimeAgo } from '../components/time-ago.js';
 import { Layout } from '../layout.js';
@@ -189,7 +191,6 @@ function JobRow({ post, stage }: { post: PostActivity; stage: string | undefined
       <Icon name={icon} size={14} />
     </button>
   );
-  const retrying = post.status === 'queued' && post.error !== null;
   return (
     <div class="job-row" data-status={post.status}>
       <JobLink jobId={mediaJobId(post)}>
@@ -203,7 +204,7 @@ function JobRow({ post, stage }: { post: PostActivity; stage: string | undefined
         <JobTime post={post} />
       </span>
       <OriginalLink post={post} />
-      {retrying ? action('/jobs/hurry', 'Retry now', 'refresh', true) : null}
+      {isRetrying(post) ? action('/jobs/hurry', hurryLabel(post), 'refresh', true) : null}
       {post.status === 'failed' ? action('/jobs/retry', 'Retry', 'refresh', true) : null}
       {active(post) ? action('/jobs/stop', 'Stop', 'stop') : null}
     </div>
@@ -221,14 +222,7 @@ function JobBadge({ post, stage }: { post: PostActivity; stage: string | undefin
         {stage ?? 'Analyzing'}
       </span>
     );
-  if (post.status === 'queued')
-    return post.error ? (
-      <span class="badge" data-tip={retryTip(post)}>
-        Retry {post.attempts + 1}/{MAX_ATTEMPTS}
-      </span>
-    ) : (
-      <span class="badge">Queued</span>
-    );
+  if (post.status === 'queued') return <QueuedBadge post={post} />;
   if (post.error === STOPPED_ERROR) return <span class="badge">Stopped</span>;
   return (
     <span class="badge danger" data-tip={post.error ?? 'Failed'}>

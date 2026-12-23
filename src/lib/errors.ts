@@ -16,6 +16,17 @@ export class TransientError extends Error {
   }
 }
 
+/** Nothing failed, but the work can't start yet (a stream still on air): look again later. */
+export class NotReadyError extends Error {
+  constructor(
+    message: string,
+    readonly delayMs: number,
+  ) {
+    super(message);
+    this.name = 'NotReadyError';
+  }
+}
+
 export function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
 }

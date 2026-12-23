@@ -24,10 +24,16 @@ import {
   mediaKey,
 } from '../domain/models.js';
 import { isAlbumSource } from '../lib/album-sources.js';
-import { TransientError, UserError, errorMessage, isTransient } from '../lib/errors.js';
+import {
+  NotReadyError,
+  TransientError,
+  UserError,
+  errorMessage,
+  isTransient,
+} from '../lib/errors.js';
 import type { Image } from '../lib/http.js';
 import { invariant } from '../lib/invariant.js';
-import { logEvent } from '../lib/log.js';
+import { errorFields, logEvent } from '../lib/log.js';
 import type { SourceRegistry } from '../sources/source-registry.js';
 import { timestampPattern, youtubeWatchUrl } from '../sources/youtube/timestamps.js';
 import type { MediaJobKind, MediaSpeech } from '../media-ingest/media-ingest-client.js';
@@ -269,6 +275,8 @@ export class PostAnalyzer {
       ).values(),
     ];
     if (targets.length === 0) return [];
+    await this.awaitRecordings(targets);
+    signal?.throwIfAborted();
     const fresh = await this.freshSources(post, plan.channel);
     // Every write is fenced by this run's claim: a stalled run's late callbacks change nothing.
     const claim = { id: post.id, claimToken: post.claimToken };
@@ -417,6 +425,25 @@ export class PostAnalyzer {
     if (!matchesFrameId(id, image.data)) return 'content does not match its id';
     await this.deps.frames.write(id, image.data);
     return undefined;
+  }
+
+  /**
+   * Ends the run before any job when a YouTube video, also one saved by link, is a stream without
+   * a finished recording. A failed lookup doesn't: most videos are no streams, and the retry of
+   * one that is looks again.
+   */
+  private async awaitRecordings(media: PostMedia[]): Promise<void> {
+    for (const { source } of media) {
+      if (source.kind !== 'youtube') continue;
+      const hold = await this.deps.sources
+        .get(source.kind)
+        .mediaHold?.(source)
+        .catch((error: unknown) => {
+          logEvent('warn', 'media.hold_check_failed', errorFields(error));
+          return null;
+        });
+      if (hold) throw new NotReadyError(hold.reason, hold.delayMs);
+    }
   }
 
   /** Fresh sources keyed by media identity, for sources whose links expire. */

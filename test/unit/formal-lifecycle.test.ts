@@ -199,6 +199,23 @@ function nextTransitions(s: State, cfg: ModelConfig): Transition[] {
         : { ...s, workers: remaining },
     });
 
+    // WorkerHold
+    out.push({
+      action: `WorkerHold(token=${w.token})`,
+      zombieWriteAttempted: isZombie && s.status === 'running',
+      zombieMutated: isZombie && owns,
+      next: owns
+        ? {
+            ...s,
+            workers: remaining,
+            status: 'queued',
+            attempts: 0,
+            retryPending: true,
+            leaseExpired: false,
+          }
+        : { ...s, workers: remaining },
+    });
+
     // WorkerFail
     out.push({
       action: `WorkerFail(token=${w.token})`,

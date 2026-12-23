@@ -41,6 +41,7 @@ const board = [
     ] as PostActivity['media'],
   }),
   row({ id: 11, status: 'queued', attempts: 1, error: 'boom', retryAt: at, text: 'Held back' }),
+  row({ id: 14, status: 'queued', error: 'The stream is live.', retryAt: at, text: 'Stream' }),
   row({ id: 12, channelId: 1, status: 'failed', error: STOPPED_ERROR, finishedAt: at, text: 'S' }),
   row({ id: 13, channelId: 1, status: 'failed', error: 'Bad media', finishedAt: at, text: 'F' }),
 ];
@@ -54,7 +55,7 @@ function setup() {
   const activity = vi.fn(async (_since: Date) => board);
   // Complete counts: channel 2 has one more queued post than the listing shows.
   const activityCounts = vi.fn(async (_since: Date) => [
-    { channelId: 2, running: 1, queued: 2, failed: 0 },
+    { channelId: 2, running: 1, queued: 3, failed: 0 },
     { channelId: 1, running: 0, queued: 0, failed: 2 },
   ]);
   const finishedRows = [
@@ -100,7 +101,7 @@ describe('jobs dashboard', () => {
     expect(activity.mock.calls[0]![0].getTime()).toBeLessThan(Date.now() - 23 * 3_600_000);
     expect(mediaJobs.get).toHaveBeenCalledWith('job-10');
     expect(html.indexOf('>Busy</a>')).toBeLessThan(html.indexOf('>Quiet</a>'));
-    expect(html).toContain('1 running · 2 queued · 2 failed');
+    expect(html).toContain('1 running · 3 queued · 2 failed');
     expect(html).toContain('and 1 more not listed');
     expect(html).toContain('every 5s [document.visibilityState');
     expect(html).toContain('framing');
@@ -108,6 +109,8 @@ describe('jobs dashboard', () => {
     expect(html).toContain('<a class="job-title" href="/posts/10">A long video</a>');
     expect(html).toContain('href="https://src.test/p" target="_blank"');
     expect(html).toContain('Retry 2/4');
+    expect(html).toContain('>Waiting</span>');
+    expect(html).toContain('data-tip="Check now"');
     expect(html).toContain('>Stopped</span>');
     expect(html).toContain('data-tip="Bad media"');
     expect(html).toContain('hx-post="/jobs/hurry"');
@@ -211,9 +214,9 @@ describe('finished jobs', () => {
 });
 
 describe('channel activity badge', () => {
-  it('shows running, queued and retrying posts in a slot a refresh can replace', () => {
+  it('shows running, queued and held-back posts in a slot a refresh can replace', () => {
     const html = badge({ running: 1, queued: 3, retrying: 1 });
-    expect(html).toContain('1 analyzing · 2 queued · 1 retrying');
+    expect(html).toContain('1 analyzing · 2 queued · 1 waiting');
     expect(html).toContain('href="/jobs"');
     expect(html).toContain('id="channel-activity-7"');
     expect(html).toContain('class="channel-activity badge running"');
