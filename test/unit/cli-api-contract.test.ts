@@ -56,6 +56,7 @@ const channel: Channel = {
   autoFollowSince: new Date('2026-01-01T00:00:00Z'),
   historyCursor: null,
   historyExhausted: true,
+  historyReach: null,
   lastCheckedAt: null,
   lastError: null,
   latestMarker: null,

@@ -3,6 +3,7 @@ import { MAX_ATTEMPTS, type Post, RETRY_DELAYS_MS } from '../domain/models.js';
 import { type Clock, systemClock } from '../lib/clock.js';
 import { errorMessage, isTransient } from '../lib/errors.js';
 import { errorFields, logEvent, withLogContext } from '../lib/log.js';
+import { WaitError } from '../lib/request-gate.js';
 import { type Sleep, sleep as defaultSleep } from '../lib/sleep.js';
 
 export interface Analyzer {
@@ -237,8 +238,8 @@ export class AnalysisQueue {
         return;
       }
       const message = errorMessage(error);
-      const delay = isTransient(error) ? RETRY_DELAYS_MS[post.attempts - 1] : undefined;
-      if (delay === undefined) {
+      const planned = isTransient(error) ? RETRY_DELAYS_MS[post.attempts - 1] : undefined;
+      if (planned === undefined) {
         await this.posts.fail(post.id, message, claimToken);
         this.failedCount++;
         logEvent('warn', 'analysis.failed', {
@@ -248,6 +249,11 @@ export class AnalysisQueue {
         });
         return;
       }
+      // A run before the source takes requests again would only be refused.
+      const delay = Math.max(
+        planned,
+        error instanceof WaitError ? error.until - this.clock.now() : 0,
+      );
       // Held back in the database; idle workers schedule their next look for when it is due.
       await this.posts.retryLater(post.id, message, delay, claimToken);
       this.retriedCount++;

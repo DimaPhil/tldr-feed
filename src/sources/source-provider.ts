@@ -1,5 +1,5 @@
 import type { ContentType } from '../domain/content-type.js';
-import type { Channel, ChannelTopic, FetchedMedia, FetchedPost, Post } from '../domain/models.js';
+import type { Channel, ChannelTopic, FetchedPost, MediaSource, Post } from '../domain/models.js';
 import type { ChannelToggle } from './channel-options.js';
 
 export interface ResolvedChannel {
@@ -16,11 +16,11 @@ export interface PostPage {
   posts: FetchedPost[];
   topics?: ChannelTopic[];
   /**
-   * External id of the post whose being stored proves a sync has reached known posts; by
-   * default the last (oldest) post. `null` when the page holds no such post (e.g. only a pinned
-   * one), so the sync follows the cursor.
+   * External ids, newest first, any of which being stored proves a sync has reached known posts;
+   * by default the last (oldest) post's. Leaves out posts listed out of order, such as pinned
+   * ones; empty when the page holds no other, so the sync follows the cursor.
    */
-  boundary?: string | null;
+  boundary?: string[];
   /** Opaque cursor for the next (older) page; `null` when history is exhausted. */
   nextCursor: string | null;
 }
@@ -52,8 +52,11 @@ export interface SourceProvider {
   resolve(input: string): Promise<ResolvedChannel>;
   /** `cursor = null` returns the latest posts. */
   fetchPage(channel: ChannelRef, cursor: string | null, limit: number): Promise<PostPage>;
-  /** Fresh media sources right before analysis, for sources whose media links expire. */
-  refreshMedia?(channel: ChannelRef, post: Post): Promise<FetchedMedia[]>;
+  /**
+   * What Media Ingest should fetch, looked up right before analysis, for sources whose media links
+   * expire: keyed by the stored source's `mediaKey`.
+   */
+  refreshMedia?(channel: ChannelRef, post: Post): Promise<Map<string, MediaSource>>;
   /** Small channel picture; `null` when the channel has none. */
   avatarUrl?(channel: ChannelRef): Promise<string | null>;
   /**

@@ -410,6 +410,7 @@ describe('deterministic simulation testing (DST) & record-and-replay', () => {
       autoFollowSince: new Date(clock.now() - 3600_000),
       historyCursor: null,
       historyExhausted: true,
+      historyReach: null,
       lastCheckedAt: new Date(clock.now()),
       lastError: null,
       latestMarker: 'm1',

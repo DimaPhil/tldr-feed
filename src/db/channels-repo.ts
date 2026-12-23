@@ -37,6 +37,7 @@ const COLUMNS = [
   'channels.autoFollowSince',
   'channels.historyCursor',
   'channels.historyExhausted',
+  'channels.historyReach',
   'channels.lastCheckedAt',
   'channels.lastError',
   'channels.latestMarker',
@@ -240,8 +241,16 @@ export class ChannelsRepo {
     this.patchFollowed(ids, (channel) => ({ avatarUrl: urls.get(channel.id)! }));
   }
 
-  async setHistoryCursor(id: number, cursor: string | null): Promise<void> {
-    const values = { historyCursor: cursor, historyExhausted: cursor === null };
+  async setHistoryCursor(
+    id: number,
+    cursor: string | null,
+    reach: Date | null = null,
+  ): Promise<void> {
+    const values = {
+      historyCursor: cursor,
+      historyExhausted: cursor === null,
+      historyReach: reach,
+    };
     await this.db.updateTable('channels').set(values).where('id', '=', id).execute();
     this.patchFollowed([id], values);
   }

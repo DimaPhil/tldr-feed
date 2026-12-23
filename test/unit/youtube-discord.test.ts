@@ -1,5 +1,7 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
+import type { Post } from '../../src/domain/models.js';
 import { discordChannelId, discordPosts } from '../../src/sources/discord/discord-mapper.js';
+import { DiscordProvider } from '../../src/sources/discord/discord-provider.js';
 import { youtubeChannelQuery, youtubePosts } from '../../src/sources/youtube/youtube-mapper.js';
 
 describe('youtube', () => {
@@ -57,6 +59,20 @@ describe('youtube', () => {
 });
 
 describe('discord', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('looks up re-signed links under the identity of the stored ones', async () => {
+    const url = 'https://cdn/a.png?ex=new';
+    vi.stubGlobal('fetch', async () =>
+      Response.json({ id: '9', attachments: [{ url, content_type: 'image/png' }] }),
+    );
+    const provider = new DiscordProvider({ get: async () => null, require: async () => 'token' });
+    const channel = { externalId: '2', handle: '2', url: 'https://discord.com/channels/1/2' };
+    expect(await provider.refreshMedia(channel, { externalId: '9' } as Post)).toEqual(
+      new Map([['http:https://cdn/a.png', { kind: 'http', uri: url }]]),
+    );
+  });
+
   it.each([
     ['https://discord.com/channels/111/222', '222'],
     ['222', '222'],

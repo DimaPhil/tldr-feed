@@ -1,4 +1,5 @@
 import type { Channel, Post, PostPreview } from '../domain/models.js';
+import { isAlbumSource } from '../lib/album-sources.js';
 import { isHttpUrl } from '../lib/links.js';
 import {
   timestampPattern,
@@ -80,13 +81,13 @@ export function postMarkdown(
         article.audience,
       ]
     : ['## Summary', watchUrl ? linkTimestamps(post.summary!, watchUrl) : post.summary!];
-  if (article && post.channelProvider === 'telegram') {
+  if (article && isAlbumSource(post.channelProvider)) {
     for (const item of post.media) {
       if (item.contentType !== 'video' && item.analysis?.trim())
         body.push(`## Attachment ${item.position + 1} (${item.contentType})`, item.analysis);
     }
   }
-  if ((!article || post.channelProvider === 'telegram') && post.text.trim())
+  if ((!article || isAlbumSource(post.channelProvider)) && post.text.trim())
     body.push('## Original text', post.text);
   return `${[...head, ...body]
     .map((block) => block.trim())

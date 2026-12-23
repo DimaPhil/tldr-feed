@@ -21,6 +21,11 @@ export interface Channel {
   autoFollowSince: Date | null;
   historyCursor: string | null;
   historyExhausted: boolean;
+  /**
+   * Stored posts are complete back to this time; older ones (pinned) came ahead of their place.
+   * Null when the source lists posts in order.
+   */
+  historyReach: Date | null;
   lastCheckedAt: Date | null;
   lastError: string | null;
   /** Source's newest-item marker at the last full sync (see `SourceProvider.latestMarkers`). */
@@ -70,9 +75,12 @@ export interface ChannelStats extends ChannelActivity {
   failed: number;
 }
 
-export type MediaSourceKind = 'http' | 'telegram' | 'youtube';
+export type MediaSourceKind = 'http' | 'telegram' | 'youtube' | 'instagram';
 
-/** Source reference understood by Media Ingest (`{ kind, uri }`). */
+/**
+ * Where a media item is (`{ kind, uri }`), as Media Ingest takes it; what expires is looked up
+ * before it is sent (`SourceProvider.refreshMedia`).
+ */
 export interface MediaSource {
   kind: MediaSourceKind;
   uri: string;

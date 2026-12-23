@@ -24,6 +24,8 @@ const page = (newest: string, oldest: string) =>
     post(String(Number(newest) - i)),
   );
 
+const at = (day: number) => new Date(Date.UTC(2026, 0, day));
+
 function setup() {
   let clock = 0;
   const posts = Array.from({ length: 20 }, (_, i) => ({ externalId: String(i) }) as FetchedPost);
@@ -34,7 +36,9 @@ function setup() {
   };
   const channels = {
     findByExternalId: vi.fn(async (): Promise<Channel | null> => null),
-    create: vi.fn(async (input: object) => ({ id: 1, ...input }) as unknown as Channel),
+    create: vi.fn(
+      async (input: object) => ({ id: 1, historyReach: null, ...input }) as unknown as Channel,
+    ),
     setHistoryCursor: vi.fn(async () => {}),
     setIdentity: vi.fn(async (id: number, identity: object) => ({ id, ...identity }) as Channel),
     markChecked: vi.fn(async () => {}),
@@ -46,7 +50,7 @@ function setup() {
       inserted: [],
       changed: [],
     })),
-    has: vi.fn(async (_id: number, externalId: string) => known.has(externalId)),
+    hasAny: vi.fn(async (_id: number, ids: string[]) => ids.some((id) => known.has(id))),
   };
   const avatars = { refresh: vi.fn(async () => {}) };
   const service = new ChannelService(
@@ -97,10 +101,15 @@ describe('ChannelService', () => {
 
   it('reads several feed pages of history per source call', async () => {
     const { service, provider, channels } = setup();
-    const channel = { id: 1, provider: 'youtube', historyCursor: 'c1' } as Channel;
+    const channel = {
+      id: 1,
+      provider: 'youtube',
+      historyCursor: 'c1',
+      historyReach: null,
+    } as Channel;
     await service.loadHistory(channel);
     expect(provider.fetchPage).toHaveBeenCalledWith(channel, 'c1', 60);
-    expect(channels.setHistoryCursor).toHaveBeenCalledWith(1, 'older');
+    expect(channels.setHistoryCursor).toHaveBeenCalledWith(1, 'older', null);
   });
 
   it('advances history only once the first page is stored', async () => {
@@ -109,7 +118,7 @@ describe('ChannelService', () => {
     await expect(service.add('youtube', '@demo')).rejects.toThrow('connection reset');
     expect(channels.setHistoryCursor).not.toHaveBeenCalled();
     await service.add('youtube', '@other');
-    expect(channels.setHistoryCursor).toHaveBeenCalledWith(1, 'older');
+    expect(channels.setHistoryCursor).toHaveBeenCalledWith(1, 'older', null);
   });
 
   it('returns the channel a concurrent add created', async () => {
@@ -163,10 +172,35 @@ describe('ChannelService', () => {
     const { service, provider, known } = setup();
     known.add('pinned').add('7');
     provider.fetchPage
-      .mockResolvedValueOnce({ posts: [post('pinned')], boundary: null, nextCursor: 'c1' })
+      .mockResolvedValueOnce({ posts: [post('pinned')], boundary: [], nextCursor: 'c1' })
       .mockResolvedValueOnce({ posts: page('8', '7'), nextCursor: 'c2' });
     await service.syncLatest({ id: 1, provider: 'youtube', lastError: null } as Channel);
     expect(provider.fetchPage).toHaveBeenCalledTimes(2);
+  });
+
+  it('ends a sync at any known boundary post, so a deleted post starts no walk back', async () => {
+    const { service, provider, known } = setup();
+    for (const { externalId } of page('30', '12')) known.add(externalId);
+    const posts = page('29', '11');
+    const boundary = posts.map(({ externalId }) => externalId);
+    provider.fetchPage.mockResolvedValue({ posts, boundary, nextCursor: 'c1' });
+    await service.syncLatest({ id: 1, provider: 'youtube', lastError: null } as Channel);
+    expect(provider.fetchPage).toHaveBeenCalledTimes(1);
+  });
+
+  it('records how far the history reaches, whatever a pinned post’s age', async () => {
+    const { service, provider, channels } = setup();
+    const dated = (id: string, day: number) => ({ ...post(id), publishedAt: at(day) });
+    const posts = [dated('pinned', 1), dated('30', 30), dated('29', 29)];
+    provider.fetchPage.mockResolvedValue({ posts, boundary: ['30', '29'], nextCursor: 'c1' });
+    await service.add('youtube', '@demo');
+    expect(channels.setHistoryCursor).toHaveBeenLastCalledWith(1, 'c1', at(29));
+
+    // A page that says nothing about the order keeps what is known.
+    const channel = { id: 1, provider: 'youtube', historyCursor: 'c1', historyReach: at(20) };
+    provider.fetchPage.mockResolvedValue({ posts: [], boundary: [], nextCursor: 'c2' });
+    await service.loadHistory(channel as Channel);
+    expect(channels.setHistoryCursor).toHaveBeenLastCalledWith(1, 'c2', at(20));
   });
 
   it('passes on a pause that a later page of a sync ran into', async () => {

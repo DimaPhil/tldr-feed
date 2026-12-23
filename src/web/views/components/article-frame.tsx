@@ -1,5 +1,6 @@
 import { formatDuration, languageName, readingMinutes } from '../../../article/transcript.js';
 import type { Channel, Post, Section } from '../../../domain/models.js';
+import { isAlbumSource } from '../../../lib/album-sources.js';
 import { isHttpUrl } from '../../../lib/links.js';
 import { mediaProviderLabel } from '../../../media-ingest/media-providers.js';
 import { youtubeWatchUrl } from '../../../sources/youtube/timestamps.js';
@@ -75,10 +76,9 @@ export function PostHeader(props: {
 /** The way to the video and how the page was made. */
 export function ArticleFooter({ post }: { post: Post }) {
   const { transcript } = post;
-  const jobs =
-    post.channelProvider === 'telegram'
-      ? post.media.filter((item) => item.contentType === 'video').map((item) => item.jobId)
-      : [finishedJobId(post) ?? mediaJobId(post)];
+  const jobs = isAlbumSource(post.channelProvider)
+    ? post.media.filter((item) => item.contentType === 'video').map((item) => item.jobId)
+    : [finishedJobId(post) ?? mediaJobId(post)];
   const made = transcript
     ? [
         transcript.language ? `Spoken language: ${languageName(transcript.language)}` : '',

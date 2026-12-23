@@ -3,7 +3,7 @@ import { parseArgs } from 'node:util';
 /** Wrong arguments: exit code 2. */
 export class UsageError extends Error {}
 
-export const HELP = `tldr: read the TLDR Feed (analysed YouTube, Telegram, X and Discord posts and saved web pages)
+export const HELP = `tldr: read the TLDR Feed (analysed YouTube, Telegram, X, Instagram and Discord posts and saved web pages)
 
 Usage:
   tldr feed [--since 24h|7d|<ISO>] [--channel <id>] [--limit n] [--json]

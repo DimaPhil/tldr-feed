@@ -18,7 +18,7 @@ export type Generated<T> =
 
 export type MediaContentType = 'audio' | 'image' | 'video';
 
-export type MediaSourceKind = 'http' | 'telegram' | 'youtube';
+export type MediaSourceKind = 'http' | 'instagram' | 'telegram' | 'youtube';
 
 export type PostStatus = 'done' | 'failed' | 'new' | 'queued' | 'running';
 
@@ -42,6 +42,7 @@ export interface Channels {
   handle: string;
   historyCursor: string | null;
   historyExhausted: Generated<boolean>;
+  historyReach: Timestamp | null;
   id: Generated<number>;
   lastCheckedAt: Timestamp | null;
   lastError: string | null;

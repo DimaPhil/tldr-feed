@@ -1,5 +1,6 @@
 import { type Article, type PostFrame, formatTimestamp } from '../../../article/article.js';
 import type { Post, PostPreview } from '../../../domain/models.js';
+import { isAlbumSource } from '../../../lib/album-sources.js';
 import { youtubeWatchUrl } from '../../../sources/youtube/timestamps.js';
 import { Icon } from './icon.js';
 import { TimestampLink } from './timestamp.js';
@@ -119,7 +120,7 @@ export function ArticleBrief({
     <div class={figure ? 'brief with-frame' : 'brief'}>
       <div>
         {article.dek ? (
-          <p class={post.channelProvider === 'telegram' ? 'dek summary' : 'dek'}>
+          <p class={isAlbumSource(post.channelProvider) ? 'dek summary' : 'dek'}>
             <Inline text={article.dek} />
           </p>
         ) : null}

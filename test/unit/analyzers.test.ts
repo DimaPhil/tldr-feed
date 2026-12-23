@@ -15,7 +15,14 @@ import {
   mediaSpeech,
   transcriptOf,
 } from '../../src/analysis/post-analyzer.js';
-import type { Channel, FetchedMedia, Post, PostMedia, Prompt } from '../../src/domain/models.js';
+import {
+  type Channel,
+  type MediaSource,
+  type Post,
+  type PostMedia,
+  type Prompt,
+  mediaKey,
+} from '../../src/domain/models.js';
 import { TransientError, isTransient } from '../../src/lib/errors.js';
 import { HttpError } from '../../src/lib/http.js';
 import { MediaIngestClient, type MediaJob } from '../../src/media-ingest/media-ingest-client.js';
@@ -385,15 +392,16 @@ describe('PostAnalyzer', () => {
   function setup(
     prompts: Prompt[],
     channelOverrides: Partial<Channel> = {},
-    refreshMedia?: () => Promise<FetchedMedia[]>,
+    refreshMedia?: () => Promise<Map<string, MediaSource>>,
     globalProvider: string | null = null,
     globalTranscription: string | null = null,
     fallbacks: Record<string, string> = {},
   ) {
     const source = {
       id: channelOverrides.provider ?? channel.provider,
+      label: channelOverrides.provider === 'instagram' ? 'Instagram' : 'Telegram',
       contentTypes: ['text', 'video', 'image'],
-      videoArticles: ['youtube', 'web', 'telegram'].includes(
+      videoArticles: ['youtube', 'web', 'telegram', 'instagram'].includes(
         channelOverrides.provider ?? channel.provider,
       ),
       ...(refreshMedia ? { refreshMedia } : {}),
@@ -563,9 +571,11 @@ describe('PostAnalyzer', () => {
       source: { kind: 'http', uri: `https://cdn.test/f.mp4?ex=${sig}` },
     });
     const fresh = { kind: 'http' as const, uri: 'https://cdn.test/f.mp4?ex=new' };
-    const { analyzer, media } = setup([prompt('video', 'codex')], {}, async () => [
-      { contentType: 'video', url: 'v', source: fresh },
-    ]);
+    const { analyzer, media } = setup(
+      [prompt('video', 'codex')],
+      {},
+      async () => new Map([[mediaKey(fresh), fresh]]),
+    );
     await analyzer.analyze({ ...basePost, media: [signed('a'), signed('b')] });
     expect(media.analyze).toHaveBeenCalledTimes(1);
     expect(media.analyze).toHaveBeenCalledWith(expect.objectContaining({ source: fresh }));
@@ -573,13 +583,10 @@ describe('PostAnalyzer', () => {
 
   it('keys a media job by the link it submits, so a re-signed link never reuses a key', async () => {
     let signature = 'a';
-    const { analyzer, media } = setup([prompt('video', 'codex')], {}, async () => [
-      {
-        contentType: 'video',
-        url: 'v',
-        source: { kind: 'http', uri: `https://cdn.test/f.mp4?ex=${signature}` },
-      },
-    ]);
+    const { analyzer, media } = setup([prompt('video', 'codex')], {}, async () => {
+      const source: MediaSource = { kind: 'http', uri: `https://cdn.test/f.mp4?ex=${signature}` };
+      return new Map([[mediaKey(source), source]]);
+    });
     const stored: PostMedia = {
       ...basePost.media[0]!,
       source: { kind: 'http', uri: 'https://cdn.test/f.mp4?ex=old' },
@@ -671,72 +678,100 @@ describe('PostAnalyzer', () => {
     expect(posts.complete).toHaveBeenCalledWith(5, 'Post summary', [2], null, 7);
   });
 
-  it.each(['Caption', ''])(
-    'combines Telegram images and every video with caption "%s"',
-    async (caption) => {
-      const { analyzer, media, text, posts } = setup(
-        [prompt('text', 'codex'), prompt('video', 'codex'), prompt('image', 'codex')],
-        { provider: 'telegram' },
-      );
-      const video = basePost.media[0]!;
-      await analyzer.analyze({
-        ...basePost,
-        text: caption,
-        channelProvider: 'telegram',
-        media: [
-          video,
-          {
-            ...video,
-            id: 10,
-            position: 1,
-            contentType: 'image',
-            source: { kind: 'telegram', uri: 'tg://chat/1/3' },
-          },
-          { ...video, id: 11, position: 2, source: { kind: 'telegram', uri: 'tg://chat/1/4' } },
-        ],
-      });
-      expect(media.analyzeArticle).toHaveBeenCalledTimes(2);
-      expect(media.analyze).toHaveBeenCalledTimes(1);
-      expect(text.analyze).toHaveBeenCalledTimes(1);
-      expect(text.analyze).toHaveBeenCalledWith(
-        expect.anything(),
-        expect.stringContaining('entire Telegram post'),
-        expect.stringMatching(
-          /Video 1[\s\S]*Title[\s\S]*First\.[\s\S]*A slide[\s\S]*\[2\] image[\s\S]*Video findings[\s\S]*Video 2[\s\S]*First\./,
-        ),
-        undefined,
-      );
-      expect(posts.complete).toHaveBeenCalledWith(
-        5,
-        'Post summary',
-        [2],
-        expect.objectContaining({
-          article: expect.objectContaining({
-            dek: 'Post summary',
-            sections: [
-              expect.objectContaining({ heading: expect.stringContaining('Video 1') }),
-              expect.objectContaining({ heading: expect.stringContaining('Video 2') }),
-            ],
-          }),
-          frames: [expect.objectContaining({ frameId: FRAME })],
-          transcript: expect.objectContaining({
-            durationMs: 14000,
-            segments: [
-              ...TRANSCRIPT.segments.map((segment) => ({ ...segment, videoNumber: 1 })),
-              ...TRANSCRIPT.segments.map((segment) => ({ ...segment, videoNumber: 2 })),
-            ],
-          }),
+  it.each([
+    ['telegram', 'Telegram', 'Caption'],
+    ['telegram', 'Telegram', ''],
+    ['instagram', 'Instagram', 'Caption'],
+    ['instagram', 'Instagram', ''],
+  ])('combines %s images and every video (%s, caption "%s")', async (provider, label, caption) => {
+    const { analyzer, media, text, posts } = setup(
+      [prompt('text', 'codex'), prompt('video', 'codex'), prompt('image', 'codex')],
+      { provider },
+    );
+    const video = basePost.media[0]!;
+    await analyzer.analyze({
+      ...basePost,
+      text: caption,
+      channelProvider: provider,
+      media: [
+        video,
+        {
+          ...video,
+          id: 10,
+          position: 1,
+          contentType: 'image',
+          source: { kind: 'telegram', uri: 'tg://chat/1/3' },
+        },
+        { ...video, id: 11, position: 2, source: { kind: 'telegram', uri: 'tg://chat/1/4' } },
+      ],
+    });
+    expect(media.analyzeArticle).toHaveBeenCalledTimes(2);
+    expect(media.analyze).toHaveBeenCalledTimes(1);
+    expect(text.analyze).toHaveBeenCalledTimes(1);
+    expect(text.analyze).toHaveBeenCalledWith(
+      expect.anything(),
+      expect.stringContaining(`entire ${label} post`),
+      expect.stringMatching(
+        /Video 1[\s\S]*Title[\s\S]*First\.[\s\S]*A slide[\s\S]*\[2\] image[\s\S]*Video findings[\s\S]*Video 2[\s\S]*First\./,
+      ),
+      undefined,
+    );
+    expect(posts.complete).toHaveBeenCalledWith(
+      5,
+      'Post summary',
+      [2],
+      expect.objectContaining({
+        article: expect.objectContaining({
+          dek: 'Post summary',
+          sections: [
+            expect.objectContaining({ heading: expect.stringContaining('Video 1') }),
+            expect.objectContaining({ heading: expect.stringContaining('Video 2') }),
+          ],
         }),
-        7,
-      );
-    },
-  );
+        frames: [expect.objectContaining({ frameId: FRAME })],
+        transcript: expect.objectContaining({
+          durationMs: 14000,
+          segments: [
+            ...TRANSCRIPT.segments.map((segment) => ({ ...segment, videoNumber: 1 })),
+            ...TRANSCRIPT.segments.map((segment) => ({ ...segment, videoNumber: 2 })),
+          ],
+        }),
+      }),
+      7,
+    );
+  });
   it('does not silently summarize a Telegram caption without processing a video', async () => {
     const { analyzer, posts } = setup([prompt('text', 'codex')], { provider: 'telegram' });
     await expect(analyzer.analyze({ ...basePost, text: 'caption' })).rejects.toThrow(
       /video prompt/,
     );
     expect(posts.complete).not.toHaveBeenCalled();
+  });
+
+  it('submits the looked-up file of each item stored under another link', async () => {
+    const items = [1, 2].map((index) => ({
+      source: {
+        kind: 'instagram' as const,
+        uri: `https://www.instagram.com/p/C9/?img_index=${index}`,
+      },
+      file: { kind: 'http' as const, uri: `https://cdn.test/${index}.mp4?oh=1` },
+    }));
+    const { analyzer, media } = setup(
+      [prompt('video', 'codex'), prompt('text', 'codex')],
+      { provider: 'instagram' },
+      async () => new Map(items.map(({ source, file }) => [mediaKey(source), file])),
+    );
+    await analyzer.analyze({
+      ...basePost,
+      media: items.map(({ source }, position) => ({
+        ...basePost.media[0]!,
+        id: position,
+        position,
+        source,
+      })),
+    });
+    const calls = media.analyzeArticle.mock.calls as unknown as [{ source: MediaSource }][];
+    expect(calls.map(([submitted]) => submitted.source)).toEqual(items.map(({ file }) => file));
   });
 
   it('writes a saved web page’s video up as an article', async () => {

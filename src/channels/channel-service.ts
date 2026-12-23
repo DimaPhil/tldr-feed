@@ -122,7 +122,9 @@ export class ChannelService {
     await Promise.all([
       this.posts
         .insertMany(channel.id, page.posts, page.topics)
-        .then(() => this.channels.setHistoryCursor(channel.id, page.nextCursor)),
+        .then(() =>
+          this.channels.setHistoryCursor(channel.id, page.nextCursor, historyReach(channel, page)),
+        ),
       this.avatars.refresh(channel, avatarUrl),
     ]);
     return channel;
@@ -262,14 +264,8 @@ export class ChannelService {
         const page = await this.fetchSyncPage(provider, channel, cursor, pages);
         fetched.push(...page.posts);
         topics = page.topics ?? topics;
-        // The oldest post decides: a known post above it (pinned, bumped thread) proves nothing.
-        const boundary =
-          page.boundary === undefined ? page.posts.at(-1)?.externalId : page.boundary;
         complete =
-          !page.nextCursor ||
-          (boundary !== undefined &&
-            boundary !== null &&
-            (await this.posts.has(channel.id, boundary)));
+          !page.nextCursor || (await this.posts.hasAny(channel.id, page.boundary ?? oldest(page)));
         cursor = page.nextCursor;
       }
       const result = await this.posts.insertMany(channel.id, fetched, topics);
@@ -312,12 +308,31 @@ export class ChannelService {
       const provider = this.sources.get(channel.provider);
       const page = await provider.fetchPage(channel, channel.historyCursor, HISTORY_SIZE);
       await this.posts.insertMany(channel.id, page.posts, page.topics);
-      await this.channels.setHistoryCursor(channel.id, page.nextCursor);
+      await this.channels.setHistoryCursor(
+        channel.id,
+        page.nextCursor,
+        historyReach(channel, page),
+      );
     } catch (error) {
       await this.channels.markChecked(channel.id, errorMessage(error));
       throw error;
     }
   }
+}
+
+/** By default the oldest post decides: a known one above it (a bumped thread) proves nothing. */
+function oldest({ posts }: PostPage): string[] {
+  return posts.slice(-1).map((post) => post.externalId);
+}
+
+/**
+ * How far back the history is complete once `page` is stored, for a source that lists posts out of
+ * order: an old pinned post comes with the newest page, long before the posts around it.
+ */
+function historyReach(channel: Channel, { boundary, posts }: PostPage): Date | null {
+  const last = boundary && posts.findLast((post) => boundary.includes(post.externalId));
+  const known = channel.historyReach;
+  return last && (!known || last.publishedAt < known) ? last.publishedAt : known;
 }
 
 const MAX_COLLECTION_NAME = 100;

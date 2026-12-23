@@ -41,7 +41,16 @@ export class PostFeed {
       filter.statuses?.length ||
       filter.contentType,
     );
-    let rows = await this.posts.page(channel.id, FEED_PAGE_SIZE + 1, before, filter);
+    // A post older than the history read so far (pinned) waits for its place: as the page's last, it
+    // would send the next page past everything between.
+    const read = ({ historyExhausted, historyReach }: Channel) =>
+      this.posts.page(
+        channel.id,
+        FEED_PAGE_SIZE + 1,
+        before,
+        filtered || historyExhausted || !historyReach ? filter : { ...filter, since: historyReach },
+      );
+    let rows = await read(channel);
     let current = channel;
     // Storage cannot fill the page: pull a few older pages from the source (unfiltered views
     // only). A full page is served from storage alone; the next "Load more" fetches if needed.
@@ -59,7 +68,7 @@ export class PostFeed {
         break;
       }
       current = (await this.channels.get(channel.id)) ?? current;
-      rows = await this.posts.page(channel.id, FEED_PAGE_SIZE + 1, before, filter);
+      rows = await read(current);
     }
     const posts = rows.slice(0, FEED_PAGE_SIZE);
     const last = posts.at(-1);

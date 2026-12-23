@@ -130,7 +130,12 @@ export function PostCard({
       <div class={thumbnail ? 'post-body with-thumb' : 'post-body'}>
         {thumbnail ? (
           <a class="thumb" href={href(thumbnail.url)} target="_blank" rel="noopener">
-            <img src={href(thumbnail.thumbnailUrl!)} alt="" loading="lazy" />
+            <img
+              src={href(thumbnail.thumbnailUrl!)}
+              referrerpolicy="no-referrer"
+              alt=""
+              loading="lazy"
+            />
           </a>
         ) : null}
         <div>

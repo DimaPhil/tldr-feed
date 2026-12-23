@@ -1,5 +1,6 @@
 import { type Article, formatTimestamp } from '../../../article/article.js';
 import type { Channel, Post, Section } from '../../../domain/models.js';
+import { isAlbumSource } from '../../../lib/album-sources.js';
 import { youtubeWatchUrl } from '../../../sources/youtube/timestamps.js';
 import { ArticleSections, Inline, Takeaways, articleUrl } from '../components/article.js';
 import { ArticleFooter, PostHeader } from '../components/article-frame.js';
@@ -27,7 +28,7 @@ export function ArticlePage({ post, article, channel, sections }: Props) {
       >
         <PostHeader post={post} channel={channel} sections={sections} current="article" />
         {article.dek ? (
-          <p class={post.channelProvider === 'telegram' ? 'dek summary' : 'dek'}>
+          <p class={isAlbumSource(post.channelProvider) ? 'dek summary' : 'dek'}>
             <Inline text={article.dek} />
           </p>
         ) : null}

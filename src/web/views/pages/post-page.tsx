@@ -90,7 +90,12 @@ export function PostView({ post, channel, sections, neighbors }: PostViewProps) 
         <section class={thumbnail ? 'post-source with-thumb' : 'post-source'}>
           {thumbnail ? (
             <a class="thumb" href={href(thumbnail.url)} target="_blank" rel="noopener">
-              <img src={href(thumbnail.thumbnailUrl!)} alt="" loading="lazy" />
+              <img
+                src={href(thumbnail.thumbnailUrl!)}
+                referrerpolicy="no-referrer"
+                alt=""
+                loading="lazy"
+              />
             </a>
           ) : null}
           <div>

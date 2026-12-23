@@ -144,7 +144,7 @@ describe('differential tests: JS vs Postgres SQL', () => {
       ],
     ];
     for (let i = 0; i < 25; i++) {
-      const kind = rng.pick(['http', 'telegram', 'youtube'] as const);
+      const kind = rng.pick(['http', 'telegram', 'youtube', 'instagram'] as const);
       const base = `https://cdn.test/${rng.pick(['a', 'b'])}`;
       const q1 = rng.bool() ? `?s=${rng.hex(4)}` : '';
       const q2 = rng.bool() ? `?s=${rng.hex(4)}` : '';
@@ -272,7 +272,7 @@ describe('model-based tests: stateful repo invariants against Postgres', () => {
       if (op === 'create' && ids.length < 8) {
         seq++;
         const ch = await repo.create({
-          provider: rng.pick(['telegram', 'youtube', 'x', 'discord']),
+          provider: rng.pick(['telegram', 'youtube', 'x', 'discord', 'instagram']),
           externalId: `ext-${seq}`,
           handle: `@h${seq}`,
           title: `Ch ${seq}`,

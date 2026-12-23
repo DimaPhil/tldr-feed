@@ -117,12 +117,12 @@ export class XProvider implements SourceProvider {
  * The oldest kept post, unless it is the page's first entry while others follow: that can be the
  * pinned post (any age), shown above reposts and replies this channel skips.
  */
-function syncBoundary(posts: FetchedPost[], entries: FxTimelineEntry[]): string | null {
+function syncBoundary(posts: FetchedPost[], entries: FxTimelineEntry[]): string[] {
   const oldest = posts.at(-1);
-  if (!oldest) return null;
+  if (!oldest) return [];
   const first = entries[0];
   const firstId = first?.type === 'thread' ? first.statuses?.[0]?.id : first?.id;
-  return entries.length > 1 && oldest.externalId === firstId ? null : oldest.externalId;
+  return entries.length > 1 && oldest.externalId === firstId ? [] : [oldest.externalId];
 }
 
 function bareHandle(channel: ChannelRef): string {

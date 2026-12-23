@@ -356,8 +356,8 @@ describe('x provider', () => {
       },
     });
     const provider = new XProvider('https://fx.test/2');
-    expect((await provider.fetchPage(channel, null, 20)).boundary).toBeNull();
-    expect((await provider.fetchPage(channel, 'B1', 20)).boundary).toBe('58');
+    expect((await provider.fetchPage(channel, null, 20)).boundary).toEqual([]);
+    expect((await provider.fetchPage(channel, 'B1', 20)).boundary).toEqual(['58']);
   });
 
   it('marks each channel by its newest page, leaving out failed ones', async () => {

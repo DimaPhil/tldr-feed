@@ -298,7 +298,7 @@ describe('property-based & fuzz tests', () => {
   it('mediaKey is idempotent and strips query strings only for http sources', () => {
     forAll(
       (rng): MediaSource => ({
-        kind: rng.pick(['http', 'telegram', 'youtube'] as const),
+        kind: rng.pick(['http', 'telegram', 'youtube', 'instagram'] as const),
         uri: `https://cdn.test/a/b${rng.bool() ? `?sig=${rng.hex(8)}&x=1` : ''}`,
       }),
       (source) => {

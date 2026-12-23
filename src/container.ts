@@ -22,6 +22,7 @@ import { ChannelMonitor } from './monitor/channel-monitor.js';
 import type { SecretBox } from './settings/secret-box.js';
 import { SettingsStore } from './settings/settings-store.js';
 import { DiscordProvider } from './sources/discord/discord-provider.js';
+import { InstagramProvider } from './sources/instagram/instagram-provider.js';
 import { SourceRegistry } from './sources/source-registry.js';
 import { TelegramProvider } from './sources/telegram/telegram-provider.js';
 import { WebProvider } from './sources/web/web-provider.js';
@@ -59,6 +60,7 @@ export function createContainer(sql: Sql, box: SecretBox, config: Config): Conta
     new YouTubeProvider(settings),
     new DiscordProvider(settings),
     new XProvider(),
+    new InstagramProvider(),
     new WebProvider(),
   ]);
   const mediaIngest = new MediaIngestClient(settings);

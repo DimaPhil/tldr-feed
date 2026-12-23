@@ -1,5 +1,5 @@
 import { CONTENT_TYPES } from '../../domain/content-type.js';
-import type { FetchedMedia, Post } from '../../domain/models.js';
+import { type MediaSource, type Post, mediaKey } from '../../domain/models.js';
 import { UserError } from '../../lib/errors.js';
 import { fetchJson } from '../../lib/http.js';
 import { RequestGate } from '../../lib/request-gate.js';
@@ -65,11 +65,11 @@ export class DiscordProvider implements SourceProvider {
   }
 
   /** Discord CDN links are signed and expire, so they are re-read before analysis. */
-  async refreshMedia(channel: ChannelRef, post: Post): Promise<FetchedMedia[]> {
+  async refreshMedia(channel: ChannelRef, post: Post): Promise<Map<string, MediaSource>> {
     const message = await this.get<DiscordMessage>(
       `/channels/${channel.externalId}/messages/${post.externalId}`,
     );
-    return discordMedia(message);
+    return new Map(discordMedia(message).map(({ source }) => [mediaKey(source), source]));
   }
 
   /** Channels have no picture of their own; the server icon identifies them. */

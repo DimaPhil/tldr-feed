@@ -1265,7 +1265,7 @@ button.read-article {
   background: var(--surface-2);
 }
 .segmented label {
-  flex: 1;
+  flex: 1 1 auto;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -1573,7 +1573,7 @@ button.read-article {
   .toolbar {
     flex-wrap: wrap;
   }
-  /* Five sources fit as icons; the chosen one keeps its name. */
+  /* The sources fit as icons; the chosen one keeps its name. */
   .segmented label:not(:has(input:checked)) .segment-name {
     display: none;
   }

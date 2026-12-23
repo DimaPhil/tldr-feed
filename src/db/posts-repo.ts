@@ -444,9 +444,17 @@ export class PostsRepo {
     return { inserted: await this.getMany(inserted), changed };
   }
 
-  /** Whether a post with this external id is stored for the channel. */
-  async has(channelId: number, externalId: string): Promise<boolean> {
-    return (await this.idOf(channelId, externalId)) !== null;
+  /** Whether a post with any of these external ids is stored for the channel. */
+  async hasAny(channelId: number, externalIds: string[]): Promise<boolean> {
+    if (externalIds.length === 0) return false;
+    const row = await this.db
+      .selectFrom('posts')
+      .select('id')
+      .where('channelId', '=', channelId)
+      .where('externalId', 'in', externalIds)
+      .limit(1)
+      .executeTakeFirst();
+    return row !== undefined;
   }
 
   /** The id of the channel's post with this external id; null when it has none. */
@@ -502,7 +510,7 @@ export class PostsRepo {
     channelId: number,
     limit: number,
     before: PostPageCursor | null,
-    filter: PostFilter = {},
+    filter: Omit<PostListFilter, 'channelId'> = {},
   ): Promise<PostPreview[]> {
     return this.list(limit, before, { ...filter, channelId });
   }

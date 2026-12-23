@@ -1,5 +1,8 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { mediaJobKey } from '../../src/analysis/post-analyzer.js';
+import type { AvatarService } from '../../src/channels/avatar-service.js';
+import { ChannelService } from '../../src/channels/channel-service.js';
+import { PostFeed } from '../../src/channels/post-feed.js';
 import { CategoriesRepo } from '../../src/db/categories-repo.js';
 import { ChannelsRepo } from '../../src/db/channels-repo.js';
 import { type Sql, createSql } from '../../src/db/client.js';
@@ -8,6 +11,8 @@ import { type PostClaim, PostsRepo } from '../../src/db/posts-repo.js';
 import { SectionsRepo } from '../../src/db/sections-repo.js';
 import type { Channel, FetchedMedia, FetchedPost, MediaSource } from '../../src/domain/models.js';
 import { UserError } from '../../src/lib/errors.js';
+import type { SourceProvider } from '../../src/sources/source-provider.js';
+import { SourceRegistry } from '../../src/sources/source-registry.js';
 
 const url =
   process.env.TEST_DATABASE_URL ?? 'postgres://postgres:test-only@127.0.0.1:54331/tldr_test';
@@ -263,6 +268,44 @@ describe('categories', () => {
   });
 });
 
+const dated = (day: number) =>
+  post(String(day), { publishedAt: new Date(Date.UTC(2026, 0, 1 + day)) });
+
+describe('history of a source with pinned posts', () => {
+  it('shows every post once, in order, though an old pinned one came first', async () => {
+    // Days 100 to 40, 20 posts a page, with the pinned post of day 50 on top.
+    const timeline = Array.from({ length: 61 }, (_, i) => 100 - i).filter((day) => day !== 50);
+    const source = {
+      id: 'instagram',
+      resolve: async () => ({ externalId: '178', handle: '@c', title: 'C', url: 'u' }),
+      fetchPage: async (_channel: unknown, cursor: string | null) => {
+        const from = Number(cursor ?? 0);
+        // The pinned post takes one of the newest page's 20 places.
+        const size = cursor ? 20 : 19;
+        const days = timeline.slice(from, from + size);
+        return {
+          posts: [...(cursor ? [] : [dated(50)]), ...days.map(dated)],
+          boundary: days.map(String),
+          nextCursor: from + size < timeline.length ? String(from + size) : null,
+        };
+      },
+    } as unknown as SourceProvider;
+    const avatars = { refresh: async () => {} } as unknown as AvatarService;
+    const service = new ChannelService(new SourceRegistry([source]), channels, posts, avatars);
+    const feed = new PostFeed(posts, channels, service);
+    const { id } = await service.add('instagram', '@c');
+
+    const shown: string[] = [];
+    let cursor: string | null = null;
+    do {
+      const page = await feed.page((await channels.get(id))!, cursor);
+      shown.push(...page.posts.map(({ externalId }) => externalId));
+      cursor = page.next;
+    } while (cursor !== null && shown.length < 200);
+    expect(shown).toEqual(Array.from({ length: 61 }, (_, i) => String(100 - i)));
+  });
+});
+
 describe('media identity', () => {
   it('stores one row per media item within a post and across syncs, by kind and link', async () => {
     const ch = await channel();
@@ -289,6 +332,24 @@ describe('media identity', () => {
     ]);
     expect(again.changed).toEqual([p!.id]);
     expect((await media(p!.id)).map((m) => m.position)).toEqual([0, 1, 2]);
+  });
+
+  it('keeps every item of an Instagram carousel apart and unchanged across syncs', async () => {
+    const ch = await channels.create({
+      provider: 'instagram',
+      externalId: '178',
+      handle: '@c',
+      title: 'C',
+      url: 'https://www.instagram.com/c/',
+      sectionId: null,
+    });
+    const [first, second] = [1, 2].map((index) =>
+      item(`https://www.instagram.com/p/C9/?img_index=${index}`, 'instagram'),
+    );
+    const carousel = post('9', { media: [first!, second!] });
+    const [p] = (await posts.insertMany(ch.id, [carousel])).inserted;
+    expect(p!.media.map((m) => m.source)).toEqual([first!.source, second!.source]);
+    expect(await posts.insertMany(ch.id, [carousel])).toEqual({ inserted: [], changed: [] });
   });
 
   it('appends media of concurrent syncs one at a time and locks posts in one order', async () => {

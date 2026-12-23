@@ -3,6 +3,7 @@ import { AnalysisQueue } from '../../src/analysis/analysis-queue.js';
 import type { PostsRepo } from '../../src/db/posts-repo.js';
 import { type Post, RETRY_DELAYS_MS } from '../../src/domain/models.js';
 import { HttpError } from '../../src/lib/http.js';
+import { WaitError } from '../../src/lib/request-gate.js';
 
 const MINUTE = 60_000;
 
@@ -215,6 +216,25 @@ describe('AnalysisQueue', () => {
       RETRY_DELAYS_MS.length + 1,
     );
     expect(posts.retryLater).toHaveBeenCalledTimes(RETRY_DELAYS_MS.length);
+  });
+
+  it('waits out a pause the source asked for that is longer than the planned delay', async () => {
+    const posts = fakePosts();
+    const until = Date.now() + 2 * 60 * 60_000;
+    const queue = new AnalysisQueue(
+      posts as unknown as PostsRepo,
+      {
+        analyze: async () => {
+          throw new WaitError('Instagram', until);
+        },
+      },
+      { concurrency: 1 },
+    );
+    posts.queued.push(4);
+    await queue.runOnce();
+    const [, , delay] = posts.retryLater.mock.calls[0] as unknown as [number, string, number];
+    expect(delay).toBeGreaterThan(until - Date.now() - 1000);
+    expect(delay).toBeLessThanOrEqual(2 * 60 * 60_000);
   });
 
   it('never recovers its own running posts as stale', async () => {
