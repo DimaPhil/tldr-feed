@@ -27,6 +27,8 @@ function fakeDigests(stored: DigestSettings[] = [settings]) {
     settings: stored,
     through: new Map(stored.map((item) => [item.sectionId, Date.now()])),
     queries: 0,
+    /** The posts a new digest would be given, by the earlier digest that had them. */
+    posts: [{ coveredIn: null }] as { coveredIn: number | null }[],
     rows: [] as { claim: DigestClaim; status: string; retryAt: number; error: string | null }[],
   };
   const row = (claim: DigestClaim) => state.rows.find((item) => item.claim.id === claim.id)!;
@@ -38,6 +40,11 @@ function fakeDigests(stored: DigestSettings[] = [settings]) {
   const repo = {
     settings: async () => (state.queries++, state.settings),
     settingsOf: async (id: number) => state.settings.find((item) => item.sectionId === id) ?? null,
+    latest: async (id: number) => {
+      const last = state.rows.findLast((item) => item.claim.sectionId === id);
+      return last ? { id: last.claim.id, status: last.status } : null;
+    },
+    posts: async () => state.posts,
     saveSettings: vi.fn(async (next: DigestSettings) => {
       state.settings = [...state.settings.filter((s) => s.sectionId !== next.sectionId), next];
       state.through.set(next.sectionId, Date.now());
@@ -218,13 +225,15 @@ describe('DigestScheduler', () => {
   });
 
   it('writes a digest asked for while another is written, and requeues one cut short', async () => {
-    const { state, write, scheduler } = setup();
+    const { state, write, scheduler } = setup(
+      fakeDigests([settings, { ...settings, sectionId: 2 }]),
+    );
     const { promise, resolve } = Promise.withResolvers<typeof result>();
     write.mockImplementationOnce(() => promise);
     scheduler.start();
     await scheduler.create(1);
     await vi.advanceTimersByTimeAsync(0);
-    await scheduler.create(1);
+    await scheduler.create(2);
     expect(write).toHaveBeenCalledTimes(1);
     write.mockImplementationOnce(
       (_claim, signal) =>
@@ -235,6 +244,28 @@ describe('DigestScheduler', () => {
     expect(write).toHaveBeenCalledTimes(2);
     await scheduler.stop();
     expect(state.rows.map((row) => row.status)).toEqual(['done', 'queued']);
+  });
+
+  it('starts a digest by hand only when there is something new and none is being written', async () => {
+    const { state, write, scheduler } = setup();
+    state.posts = [];
+    await expect(scheduler.create(1)).rejects.toThrow('No analyzed posts');
+    state.posts = [{ coveredIn: null }];
+    expect(await scheduler.create(1)).toBe(1);
+    expect(await scheduler.create(1)).toBe(1);
+    scheduler.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(write).toHaveBeenCalledTimes(1);
+
+    state.posts = [{ coveredIn: 1 }];
+    await expect(scheduler.create(1)).rejects.toThrow('use Regenerate');
+    await scheduler.rewrite(1);
+    await vi.advanceTimersByTimeAsync(0);
+    expect(write).toHaveBeenCalledTimes(2);
+
+    state.posts = [{ coveredIn: 1 }, { coveredIn: null }];
+    expect(await scheduler.create(1)).toBe(2);
+    await scheduler.stop();
   });
 
   it('survives a database that is away', async () => {
@@ -316,9 +347,11 @@ describe('DigestWriter', () => {
   });
 
   it('asks nobody when there is nothing to write about', async () => {
-    const { writer, complete } = setupWriter([]);
-    expect(await writer.write(claim, signal)).toMatchObject({ provider: null, postIds: [] });
-    expect(complete).not.toHaveBeenCalled();
+    for (const posts of [[], [post(1, 4)]]) {
+      const { writer, complete } = setupWriter(posts);
+      expect(await writer.write(claim, signal)).toMatchObject({ provider: null, postIds: [] });
+      expect(complete).not.toHaveBeenCalled();
+    }
   });
 });
 

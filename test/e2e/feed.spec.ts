@@ -1037,7 +1037,7 @@ test('each section has digests of its own, with images, a list of past ones and 
 
   await page.getByRole('link', { name: 'Digest', exact: true }).click();
   await tabs.getByRole('link', { name: 'Digested' }).click();
-  await page.getByRole('button', { name: 'Write now' }).click();
+  await page.getByRole('button', { name: 'New digest' }).click();
   await expect(page).toHaveURL(/\/digests\/\d+$/);
   const digest = page.locator('#digest-view');
   await expect(digest).toHaveAttribute('data-status', 'done');
@@ -1055,8 +1055,22 @@ test('each section has digests of its own, with images, a list of past ones and 
   await expect(digest.locator('.digest-sources')).toContainText('Album caption');
   const first = page.url();
 
+  // With nothing new there is no next digest, but this one can be written again in full.
+  await page.getByRole('button', { name: 'New digest' }).click();
+  await expect(page.locator('#toast')).toContainText('Nothing new since the last digest');
+  await expect(page).toHaveURL(first);
+  await digest.getByRole('button', { name: 'Regenerate' }).click();
+  await expect(digest).toHaveAttribute('data-status', 'done');
+  await expect(digest.locator('h1')).toHaveText('Widgets arrive');
+  await expect(digest.locator('figure')).toHaveCount(2);
+
   // The next digest knows the first one, which stays one click away.
-  await page.getByRole('button', { name: 'Write now' }).click();
+  await query(
+    (db) => db`insert into posts (channel_id, external_id, published_at, text, url, status, summary)
+      select id, 'later', now(), 'Later', 'https://x.test', 'done', 'More widgets'
+      from channels where title = 'Album'`,
+  );
+  await page.getByRole('button', { name: 'New digest' }).click();
   await expect(page).not.toHaveURL(first);
   await expect(digest.locator('h1')).toHaveText('Widgets again');
   await page.reload();
@@ -1072,7 +1086,7 @@ test('each section has digests of its own, with images, a list of past ones and 
   await expect(page).toHaveURL(first);
 
   // A digest written while nobody looks is unread until it is opened.
-  await digest.getByRole('button', { name: 'Write again' }).click();
+  await digest.getByRole('button', { name: 'Regenerate' }).click();
   await expect(digest).toHaveAttribute('data-status', 'done');
   await query((db) => db`update digests set read_at = null where id = ${first.split('/').at(-1)!}`);
   await tabs.getByRole('link', { name: 'Overview' }).click();

@@ -8,7 +8,7 @@ import { digestInput, digestInstructions } from './digest-prompt.js';
 
 /** Enough to follow a story over the last days without the past outweighing today. */
 const PREVIOUS_DIGESTS = 5;
-const NOTHING_NEW = 'Nothing new in this section in these 24 hours.';
+const NOTHING_NEW = 'Nothing new in this section.';
 
 interface WrittenDigest {
   title: string | null;
@@ -38,7 +38,9 @@ export class DigestWriter {
     ]);
     if (!settings) throw new UserError('This digest is turned off (Admin → Digests)');
     const { provider, model, section } = settings;
-    if (posts.length === 0)
+    // What an earlier digest was given is at most mentioned again: alone it makes no digest.
+    const fresh = posts.filter((post) => post.coveredIn === null).map((post) => post.id);
+    if (fresh.length === 0)
       return {
         title: null,
         content: NOTHING_NEW,
@@ -47,8 +49,6 @@ export class DigestWriter {
         postIds: [],
         images: [],
       };
-    // What an earlier digest was given is at most mentioned again: its analysis is enough.
-    const fresh = posts.filter((post) => post.coveredIn === null).map((post) => post.id);
     const [transcripts, images] = await Promise.all([
       this.digests.transcripts(fresh),
       this.digests.imageCandidates(fresh),

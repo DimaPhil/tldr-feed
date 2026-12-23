@@ -106,10 +106,10 @@ function CreateButton({ section }: { section: DigestSection }) {
       class="btn"
       hx-post={sectionUrl(section)}
       hx-disabled-elt="this"
-      data-tip="Write a digest of the last 24 hours"
+      data-tip="Write about what came since the last digest"
     >
       <Icon name="sparkles" />
-      Write now
+      New digest
     </button>
   );
 }
@@ -316,14 +316,15 @@ export function DigestView(props: DigestViewProps) {
         {digest.status === 'running' ? null : (
           <button
             type="button"
-            class="icon-btn"
+            class="btn"
             hx-post={`${url}/rewrite`}
             hx-target="#digest-view"
             hx-swap="outerHTML"
-            data-tip="Write it again with the current settings"
-            aria-label="Write again"
+            hx-disabled-elt="this"
+            data-tip="Replace this digest, using the current posts, channels and settings"
           >
             <Icon name="refresh" />
+            Regenerate
           </button>
         )}
         <button

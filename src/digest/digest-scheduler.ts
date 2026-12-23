@@ -61,16 +61,30 @@ export class DigestScheduler {
     this.wake();
   }
 
-  /** Starts a digest of a section's last 24 hours; returns its id. */
+  /**
+   * Starts a digest of what came since the section's earlier ones; returns its id, or that of the
+   * newest digest while it is still being written.
+   */
   async create(sectionId: number): Promise<number> {
-    if (!(await this.digests.settingsOf(sectionId)))
-      throw new UserError('Set up this digest first (Admin → Digests)');
+    const [settings, latest, posts] = await Promise.all([
+      this.digests.settingsOf(sectionId),
+      this.digests.latest(sectionId),
+      this.digests.posts({ id: 0, sectionId, windowEnd: new Date(this.clock.now()) }),
+    ]);
+    if (!settings) throw new UserError('Set up this digest first (Admin → Digests)');
+    if (latest?.status === 'queued' || latest?.status === 'running') return latest.id;
+    if (posts.length === 0) throw new UserError('No analyzed posts in the last 24 hours');
+    if (posts.every((post) => post.coveredIn !== null))
+      throw new UserError('Nothing new since the last digest. To redo that one, use Regenerate.');
     const id = await this.digests.create(sectionId);
     this.wake();
     return id;
   }
 
-  /** Writes a digest again, for the same 24 hours, with the current settings. */
+  /**
+   * Writes a digest again for the same 24 hours, from the posts, channels and settings of now. It
+   * replaces the old text, which does not count as already told.
+   */
   async rewrite(id: number): Promise<void> {
     await this.digests.requeue(id);
     this.wake();
