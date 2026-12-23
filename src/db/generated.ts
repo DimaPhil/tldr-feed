@@ -11,6 +11,8 @@ export type ChannelTranscriptionFallback = 'auto' | 'off';
 
 export type ChannelWriterFallback = 'claude-code' | 'codex' | 'off';
 
+export type DigestStatus = 'done' | 'failed' | 'queued' | 'running';
+
 export type Generated<T> =
   T extends ColumnType<infer S, infer I, infer U>
     ? ColumnType<S, I | undefined, U>
@@ -64,6 +66,49 @@ export interface ChannelTopics {
   title: string;
   topicId: number;
   visible: boolean;
+}
+
+export interface DigestImages {
+  atMs: number | null;
+  digestId: number;
+  height: number;
+  path: string;
+  postId: number;
+  ref: number;
+  width: number;
+}
+
+export interface DigestPosts {
+  digestId: number;
+  postId: number;
+}
+
+export interface Digests {
+  attempts: Generated<number>;
+  claimedAt: Timestamp | null;
+  claimToken: Generated<number>;
+  content: string | null;
+  error: string | null;
+  id: Generated<number>;
+  model: string | null;
+  provider: string | null;
+  readAt: Timestamp | null;
+  retryAt: Timestamp | null;
+  sectionId: number;
+  status: Generated<DigestStatus>;
+  title: string | null;
+  windowEnd: Timestamp;
+  writtenAt: Timestamp | null;
+}
+
+export interface DigestSettings {
+  model: string;
+  prompt: string | null;
+  provider: string;
+  scheduledThrough: Generated<Timestamp>;
+  sectionId: number;
+  times: string[];
+  timeZone: string;
 }
 
 export interface PostArticles {
@@ -201,6 +246,10 @@ export interface DB {
   categories: Categories;
   channels: Channels;
   channelTopics: ChannelTopics;
+  digestImages: DigestImages;
+  digestPosts: DigestPosts;
+  digests: Digests;
+  digestSettings: DigestSettings;
   postArticles: PostArticles;
   postArticleSections: PostArticleSections;
   postArticleTakeaways: PostArticleTakeaways;

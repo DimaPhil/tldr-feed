@@ -125,7 +125,7 @@ describe('peerValue', () => {
 });
 
 function setup(...responses: unknown[]) {
-  const fetch = vi.fn(async () => Response.json(responses.shift()));
+  const fetch = vi.fn(async (_url?: unknown) => Response.json(responses.shift()));
   vi.stubGlobal('fetch', fetch);
   const provider = new TelegramProvider({
     get: async () => null,
@@ -262,6 +262,31 @@ describe('Telegram limits', () => {
     );
     await expect(provider.avatarImage(channel)).rejects.toThrow(/asked to wait/);
     await expect(provider.latestMarkers([channel])).rejects.toThrow(/asked to wait/);
+  });
+
+  it('reads a post picture with its size, and none for anything but a photo', async () => {
+    const photo = { media_id: '7:0', mime_type: 'image/jpeg', width: 640, height: 360 };
+    const { fetch, provider } = setup();
+    fetch.mockImplementation(async (input) => {
+      const url = String(input);
+      return url.endsWith('/media/7%3A0')
+        ? new Response(new Uint8Array([1, 2]), { headers: { 'content-type': 'image/jpeg' } })
+        : Response.json({ data: url.includes('/7/') ? [photo] : [{ media_id: '8:0' }], meta: {} });
+    });
+    const picture = (uri: string) => provider.postPicture({ kind: 'telegram', uri });
+    expect(await picture('tg://chat/-1001/7')).toEqual({
+      contentType: 'image/jpeg',
+      data: new Uint8Array([1, 2]),
+      width: 640,
+      height: 360,
+    });
+    expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+      'https://proxy.test/chats/-1001/messages/7/media',
+      'https://proxy.test/chats/-1001/messages/7/media/7%3A0',
+    ]);
+    expect(await picture('tg://chat/-1001/8')).toBeNull();
+    expect(await picture('https://t.me/demo/7')).toBeNull();
+    expect(fetch).toHaveBeenCalledTimes(3);
   });
 
   it('stops everything, the update stream included, on a flood wait', async () => {

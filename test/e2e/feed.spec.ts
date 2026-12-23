@@ -969,3 +969,142 @@ test('Telegram mixed album keeps image findings and separates both video clocks'
     await sql.end();
   }
 });
+
+async function query(run: (sql: ReturnType<typeof createSql>) => Promise<unknown>) {
+  const url =
+    process.env.TEST_DATABASE_URL ?? 'postgres://postgres:test-only@127.0.0.1:54331/tldr_test';
+  if (!/^\/\w*_test$/.test(new URL(url).pathname)) throw new Error('Expected test database');
+  const sql = createSql(url);
+  try {
+    await run(sql);
+  } finally {
+    await sql.end();
+  }
+}
+
+test('each section has digests of its own, with images, a list of past ones and unread marks', async ({
+  page,
+}) => {
+  await query(
+    (db) => db`with section as (
+        insert into sections (name, position) values ('Digested', 98), ('Trading desk', 99)
+        returning id, name)
+      update channels set section_id = section.id from section
+      where title = 'Album' and section.name = 'Digested'`,
+  );
+
+  await page.goto('/digests');
+  await page.getByRole('link', { name: 'choose sections and times' }).click();
+  await expect(page).toHaveURL(/\/admin#digests$/);
+  const row = (name: string) => page.locator('.digest-row', { hasText: name });
+  const setUp = async (name: string, times: string[]) => {
+    const form = row(name);
+    await form.locator('summary').click();
+    for (const [index, time] of times.entries()) {
+      if (index > 0) await form.getByRole('button', { name: 'Add a time' }).click();
+      await form.getByLabel('Time', { exact: true }).last().fill(time);
+    }
+    await form.getByLabel('Prompt').fill('Write a digest');
+    await form.getByRole('button', { name: 'Save' }).click();
+    await expect(page.locator('#toast')).toHaveText(`${name} digest saved`);
+  };
+  // The browser's zone, the text prompt's agent and a prompt for the topic are suggested.
+  const trading = row('Trading desk');
+  await trading.locator('summary').click();
+  await expect(trading.getByLabel('Time zone')).not.toHaveValue('');
+  await expect(trading.getByLabel('Model')).toHaveValue('fake-model');
+  await expect(trading.getByLabel('Prompt')).toHaveValue(/## Setups/);
+  await trading.locator('summary').click();
+  await setUp('Trading desk', ['06:45']);
+  await setUp('Digested', ['20:30', '08:00']);
+  await expect(row('Digested').locator('summary')).toContainText(
+    '08:00, 20:30 · Claude Code · fake-model',
+  );
+  await row('Digested').getByRole('button', { name: 'Remove this time' }).first().click();
+  await row('Digested').getByRole('button', { name: 'Save' }).click();
+  await expect(row('Digested').locator('summary')).toContainText(/Digested\s*20:30 · /);
+
+  await page.getByRole('link', { name: 'Digest', exact: true }).click();
+  const tabs = page.getByRole('navigation', { name: 'Sections' });
+  await expect(tabs.getByRole('link')).toHaveText(['Overview', 'Digested', 'Trading desk']);
+  await tabs.getByRole('link', { name: 'Trading desk' }).click();
+  await expect(page.locator('.empty-state')).toContainText(/The first digest comes .*06:45/);
+  // The gear leads to this section's settings, opened.
+  await page.getByRole('link', { name: 'Digest settings' }).click();
+  await expect(row('Trading desk')).toHaveAttribute('open', '');
+  await expect(row('Trading desk').getByLabel('Prompt')).toBeInViewport();
+  await expect(row('Digested')).not.toHaveAttribute('open', '');
+
+  await page.getByRole('link', { name: 'Digest', exact: true }).click();
+  await tabs.getByRole('link', { name: 'Digested' }).click();
+  await page.getByRole('button', { name: 'Write now' }).click();
+  await expect(page).toHaveURL(/\/digests\/\d+$/);
+  const digest = page.locator('#digest-view');
+  await expect(digest).toHaveAttribute('data-status', 'done');
+  await expect(digest.locator('h1')).toHaveText('Widgets arrive');
+  await expect(digest.locator('li').first()).toHaveText(/^Widgets ship\s*$/);
+  // A stored video frame and a picture copied from Telegram; an unknown image is left out.
+  await expect(digest.locator('figure')).toHaveCount(2);
+  await expect(digest.locator('figcaption')).toHaveText([/^The build/, /^The chart/]);
+  await expect(digest.locator('img').nth(0)).toHaveAttribute('src', /^\/frames\/\w+\.webp$/);
+  const picture = digest.locator('img').nth(1);
+  await expect(picture).toHaveAttribute('src', /^\/pictures\/\w+\.jpg$/);
+  const served = await page.request.get((await picture.getAttribute('src'))!);
+  expect(served.headers()['content-type']).toBe('image/jpeg');
+  await digest.getByText('1 source').click();
+  await expect(digest.locator('.digest-sources')).toContainText('Album caption');
+  const first = page.url();
+
+  // The next digest knows the first one, which stays one click away.
+  await page.getByRole('button', { name: 'Write now' }).click();
+  await expect(page).not.toHaveURL(first);
+  await expect(digest.locator('h1')).toHaveText('Widgets again');
+  await page.reload();
+  const list = page.getByRole('navigation', { name: 'Digested digests' });
+  await expect(list.getByRole('link')).toHaveText([/Widgets again/, /Widgets arrive/]);
+  await expect(list).toContainText(/Next .*20:30/);
+  await list.getByRole('link', { name: /Widgets arrive/ }).click();
+  await expect(page).toHaveURL(first);
+  await expect(list.locator('[aria-current=page]')).toContainText('Widgets arrive');
+  await page.getByRole('navigation', { name: 'Other digests' }).getByRole('link').click();
+  await expect(digest.locator('h1')).toHaveText('Widgets again');
+  await digest.locator('.cite').last().click();
+  await expect(page).toHaveURL(first);
+
+  // A digest written while nobody looks is unread until it is opened.
+  await digest.getByRole('button', { name: 'Write again' }).click();
+  await expect(digest).toHaveAttribute('data-status', 'done');
+  await query((db) => db`update digests set read_at = null where id = ${first.split('/').at(-1)!}`);
+  await tabs.getByRole('link', { name: 'Overview' }).click();
+  await expect(tabs.getByLabel('Unread')).toHaveCount(1);
+  const cards = page.locator('.digest-card');
+  await expect(cards).toHaveCount(2);
+  await expect(cards.first()).toContainText('Widgets ship');
+  await expect(cards.first()).not.toContainText('They are built');
+  await expect(cards.first().locator('.frame-thumb img')).toHaveCount(0);
+  await page.goto(first);
+  await expect(tabs.getByLabel('Unread')).toHaveCount(0);
+  await page.reload();
+  await expect(tabs.getByLabel('Unread')).toHaveCount(0);
+
+  await page.setViewportSize({ width: 360, height: 700 });
+  await expect(list.locator('[aria-current=page]')).toBeInViewport();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(360);
+
+  page.once('dialog', (dialog) => void dialog.accept());
+  await digest.getByRole('button', { name: 'Delete digest' }).click();
+  await expect(page).toHaveURL(/\/digests\/sections\/\d+$/);
+  await expect(list.getByRole('link')).toHaveCount(1);
+
+  await page.goto('/admin');
+  await row('Digested').locator('summary').click();
+  page.once('dialog', (dialog) => void dialog.accept());
+  await row('Digested').getByRole('button', { name: 'Reset prompt' }).click();
+  await expect(row('Digested').getByLabel('Prompt')).toHaveValue(/## What's new/);
+  page.once('dialog', (dialog) => void dialog.accept());
+  await row('Digested').getByRole('button', { name: 'Turn off' }).click();
+  await expect(row('Digested').locator('summary')).toContainText('Off');
+  // What was written stays.
+  await page.goto('/digests');
+  await expect(cards.first()).toContainText('Widgets again');
+});

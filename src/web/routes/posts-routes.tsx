@@ -120,7 +120,8 @@ export function postsRoutes(deps: WebDeps): Hono {
   /** Stored images; the name is the content's hash, so it never changes. */
   for (const [route, extension, type, store] of [
     ['/frames/:file', '.webp', 'image/webp', deps.frames],
-    ['/avatars/:file', '.jpg', 'image/jpeg', deps.pictures],
+    ['/avatars/:file', '.jpg', 'image/jpeg', deps.avatarImages],
+    ['/pictures/:file', '.jpg', 'image/jpeg', deps.pictures],
   ] as const)
     app.get(route, async (c) => {
       const file = c.req.param('file');

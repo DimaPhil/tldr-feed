@@ -21,6 +21,7 @@ const container = createContainer(sql, box, config);
 
 container.queue.start();
 container.monitor.start();
+container.digestScheduler.start();
 container.avatars
   .backfill()
   .catch((error: unknown) => logEvent('warn', 'avatar.backfillFailed', errorFields(error)));
@@ -42,7 +43,11 @@ async function runMigrations(url: string) {
 async function shutdown(signal: string) {
   logEvent('info', 'app.shutdown', { signal });
   server.close();
-  await Promise.all([container.monitor.stop(), container.queue.stop()]);
+  await Promise.all([
+    container.monitor.stop(),
+    container.queue.stop(),
+    container.digestScheduler.stop(),
+  ]);
   await sql.end({ timeout: 5 });
   process.exit(0);
 }

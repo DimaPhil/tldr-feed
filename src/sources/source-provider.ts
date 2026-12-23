@@ -26,6 +26,11 @@ export interface PostPage {
   nextCursor: string | null;
 }
 
+export interface Picture extends Image {
+  width: number;
+  height: number;
+}
+
 /** Preview and add use the default of excluding reposts. */
 export type ChannelRef = Pick<Channel, 'externalId' | 'handle' | 'url'> &
   Partial<Pick<Channel, 'reposts'>>;
@@ -65,6 +70,8 @@ export interface SourceProvider {
    * `null` when the channel has none.
    */
   avatarImage?(channel: ChannelRef): Promise<Image | null>;
+  /** A picture of a post, for sources without a public link that lasts; `null` when it is gone. */
+  postPicture?(source: MediaSource): Promise<Picture | null>;
   /**
    * Cheap, batched change detection: a marker of each channel's newest item, keyed by
    * `externalId`. Equal markers mean nothing new; `null` means the source knows no marker for the

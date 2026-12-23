@@ -1,4 +1,4 @@
-import type { ChannelTopic } from '../../domain/models.js';
+import type { ChannelTopic, MediaSource } from '../../domain/models.js';
 import { CONTENT_TYPES } from '../../domain/content-type.js';
 import { UserError } from '../../lib/errors.js';
 import {
@@ -13,7 +13,13 @@ import { logEvent } from '../../lib/log.js';
 import { RequestGate } from '../../lib/request-gate.js';
 import { readEventStream } from '../../lib/sse.js';
 import type { SettingsReader } from '../../settings/settings-store.js';
-import type { ChannelRef, PostPage, ResolvedChannel, SourceProvider } from '../source-provider.js';
+import type {
+  ChannelRef,
+  Picture,
+  PostPage,
+  ResolvedChannel,
+  SourceProvider,
+} from '../source-provider.js';
 import { type TelegramMessage, telegramPosts } from './telegram-mapper.js';
 
 interface Envelope<T> {
@@ -25,6 +31,13 @@ interface ChatLatest {
   chat_id: string;
   member: boolean;
   top_message_id: number | null;
+}
+
+interface TelegramMedia {
+  media_id: string;
+  mime_type: string | null;
+  width: number | null;
+  height: number | null;
 }
 
 /** `chats_latest` answers up to this many chats in one call. */
@@ -157,6 +170,18 @@ export class TelegramProvider implements SourceProvider {
       () => fetchImage(url, { service: this.id, headers, timeoutMs: AVATAR_TIMEOUT_MS }),
       'read',
     );
+  }
+
+  async postPicture(source: MediaSource): Promise<Picture | null> {
+    const match = /^tg:\/\/chat\/(-?\d+)\/(\d+)$/.exec(source.uri);
+    if (!match) return null;
+    const path = `/chats/${match[1]}/messages/${match[2]}/media`;
+    const { data } = await this.get<TelegramMedia[]>(path);
+    const photo = data.find((item) => item.mime_type === 'image/jpeg' && item.width && item.height);
+    if (!photo) return null;
+    const { url, headers } = await this.request(`${path}/${encodeURIComponent(photo.media_id)}`);
+    const image = await this.gate.run(() => fetchImage(url, { service: this.id, headers }), 'read');
+    return image && { ...image, width: photo.width!, height: photo.height! };
   }
 
   /** One proxy call per 100 channels; only joined channels report their newest message. */

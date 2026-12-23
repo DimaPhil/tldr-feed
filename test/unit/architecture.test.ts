@@ -83,8 +83,9 @@ const LAYER_DEPS: Record<string, readonly string[]> = {
   settings: ['db', 'lib', 'media-ingest'],
   channels: ['lib'],
   analysis: ['article', 'domain', 'lib', 'media-ingest', 'sources'],
+  digest: ['article', 'domain', 'lib'],
   monitor: ['lib'],
-  web: ['article', 'channels', 'domain', 'lib', 'media-ingest', 'settings', 'sources'],
+  web: ['article', 'channels', 'digest', 'domain', 'lib', 'media-ingest', 'settings', 'sources'],
 };
 
 const layerOf = (file: string): string => {

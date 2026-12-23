@@ -9,17 +9,19 @@ import { formFields, intParam, renderPage } from '../http-helpers.js';
 import { llmOptions } from '../llm-options.js';
 import { CategoriesSection, CategoryRow } from '../views/components/categories-section.js';
 import { SettingRow, type SettingView } from '../views/components/setting-row.js';
+import { digestSettingsViews } from './digest-routes.js';
 import { AdminPage } from '../views/pages/admin-page.js';
 
 export function adminRoutes(deps: WebDeps): Hono {
   const app = new Hono();
 
   app.get('/admin', async (c) => {
-    const [prompts, categories, settings, llmProviders] = await Promise.all([
+    const [prompts, categories, settings, llmProviders, digests] = await Promise.all([
       deps.prompts.list(null),
       deps.categories.list(),
       Promise.all(SETTINGS.map((setting) => settingView(deps.settings, setting.key))),
       llmOptions(deps.llms),
+      digestSettingsViews(deps),
     ]);
     return renderPage(
       c,
@@ -27,6 +29,7 @@ export function adminRoutes(deps: WebDeps): Hono {
         prompts={prompts}
         categories={categories}
         settings={settings}
+        digests={digests}
         llmProviders={llmProviders}
       />,
     );

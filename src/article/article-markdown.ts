@@ -6,7 +6,7 @@ import {
   timestampSeconds,
   youtubeWatchUrl,
 } from '../sources/youtube/timestamps.js';
-import { formatTimestamp } from './article.js';
+import { type Article, formatTimestamp } from './article.js';
 
 const MAX_TITLE = 120;
 
@@ -19,7 +19,9 @@ const target = (url: string) =>
 const link = (text: string, url: string) => `[${label(text)}](${target(url)})`;
 
 /** What a post is called: its article's title, else the first line of its text. */
-export function postTitle(post: Pick<PostPreview, 'id' | 'title' | 'text' | 'article'>): string {
+export function postTitle(
+  post: Pick<PostPreview, 'id' | 'title' | 'text'> & { article: Pick<Article, 'title'> | null },
+): string {
   // A name given by hand wins over the article's own.
   const title = post.title ?? post.article?.title ?? oneLine(post.text.trim().split('\n')[0] ?? '');
   if (!title) return `Post ${post.id}`;

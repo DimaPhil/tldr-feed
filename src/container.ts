@@ -12,9 +12,13 @@ import type { Config } from './config.js';
 import { CategoriesRepo } from './db/categories-repo.js';
 import { ChannelsRepo } from './db/channels-repo.js';
 import type { Sql } from './db/client.js';
+import { DigestsRepo } from './db/digests-repo.js';
 import { PostsRepo } from './db/posts-repo.js';
 import { PromptsRepo } from './db/prompts-repo.js';
 import { SectionsRepo } from './db/sections-repo.js';
+import { DigestImages } from './digest/digest-images.js';
+import { DigestScheduler } from './digest/digest-scheduler.js';
+import { DigestWriter } from './digest/digest-writer.js';
 import { LlmRegistry } from './llm/llm-registry.js';
 import { AgentProvider } from './llm/agent-provider.js';
 import { MediaIngestClient } from './media-ingest/media-ingest-client.js';
@@ -35,6 +39,7 @@ export interface Container extends WebDeps {
   avatars: AvatarService;
   queue: AnalysisQueue;
   monitor: ChannelMonitor;
+  digestScheduler: DigestScheduler;
 }
 
 /** Composition root: the only place that knows concrete implementations. */
@@ -54,8 +59,10 @@ export function createContainer(sql: Sql, box: SecretBox, config: Config): Conta
   const prompts = new PromptsRepo(sql);
   const categories = new CategoriesRepo(sql);
   const sections = new SectionsRepo(sql);
+  const digests = new DigestsRepo(sql);
   const frames = new FrameStore(config.FRAMES_DIR);
-  const pictures = new FrameStore(path.join(config.FRAMES_DIR, 'avatars'), 'jpg');
+  const avatarImages = new FrameStore(path.join(config.FRAMES_DIR, 'avatars'), 'jpg');
+  const pictures = new FrameStore(path.join(config.FRAMES_DIR, 'pictures'), 'jpg');
 
   const sources = new SourceRegistry([
     new TelegramProvider(settings),
@@ -90,12 +97,14 @@ export function createContainer(sql: Sql, box: SecretBox, config: Config): Conta
     idleMs: config.ANALYSIS_IDLE_POLL_SECONDS * 1000,
     cancelJob: (jobId) => mediaIngest.cancel(jobId),
   });
-  const avatars = new AvatarService(sources, channels, pictures);
+  const avatars = new AvatarService(sources, channels, avatarImages);
   const channelService = new ChannelService(sources, channels, posts, avatars);
   const monitor = new ChannelMonitor(channels, sources, channelService, queue, {
     intervalMs: config.POLL_INTERVAL_SECONDS * 1000,
     dbRefreshMs,
   });
+  const digestWriter = new DigestWriter(digests, llms, new DigestImages(sources, pictures));
+  const digestScheduler = new DigestScheduler(digests, digestWriter, llms);
 
   return {
     channels,
@@ -103,7 +112,10 @@ export function createContainer(sql: Sql, box: SecretBox, config: Config): Conta
     prompts,
     categories,
     sections,
+    digests,
+    digestScheduler,
     frames,
+    avatarImages,
     pictures,
     settings,
     publicUrl: config.PUBLIC_URL ?? null,

@@ -23,3 +23,7 @@ export function youtubeWatchUrl(post: Pick<Post, 'externalId' | 'url' | 'media'>
     ? url
     : null;
 }
+
+/** Whether a link is the canonical page of a YouTube video, which takes a `&t=` position. */
+export const isWatchUrl = (url: string): boolean =>
+  /^https:\/\/www\.youtube\.com\/watch\?v=[\w-]{11}$/u.test(url);

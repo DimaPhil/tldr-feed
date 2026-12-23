@@ -343,7 +343,8 @@ describe('article views', () => {
     },
     sections: { list: async () => [{ id: 4, name: 'AI <section>', position: 0 }] },
     frames: { read: async (id: string) => (id === FRAME ? new Uint8Array([9]) : null) },
-    pictures: { read: async (id: string) => (id === FRAME ? new Uint8Array([8]) : null) },
+    avatarImages: { read: async (id: string) => (id === FRAME ? new Uint8Array([8]) : null) },
+    pictures: { read: async (id: string) => (id === FRAME ? new Uint8Array([7]) : null) },
     queue,
     publicUrl: null,
   } as unknown as WebDeps);
@@ -586,6 +587,8 @@ describe('article views', () => {
     const picture = await app.request(`/avatars/${FRAME}.jpg`);
     expect(picture.headers.get('content-type')).toBe('image/jpeg');
     expect([...new Uint8Array(await picture.arrayBuffer())]).toEqual([8]);
+    const posted = await app.request(`/pictures/${FRAME}.jpg`);
+    expect([...new Uint8Array(await posted.arrayBuffer())]).toEqual([7]);
     expect((await app.request(`/avatars/${FRAME}.webp`)).status).toBe(404);
 
     const response = await app.request(`/frames/${FRAME}.webp`);

@@ -290,6 +290,42 @@ function markDays() {
   }
 }
 
+// Admin → Digest: times of day, and the browser's zone and zone list.
+document.addEventListener('click', (event) => {
+  const add = event.target.closest('[data-add-time]');
+  if (add) {
+    const field = add.parentNode.querySelector('template[data-time]').content.cloneNode(true);
+    add.before(field);
+    add.previousElementSibling.querySelector('input').focus();
+  }
+  event.target.closest('[data-remove-time]')?.closest('.time').remove();
+});
+function fillTimeZones() {
+  const list = document.getElementById('time-zones');
+  if (!list) return;
+  if (!list.options.length)
+    list.append(...Intl.supportedValuesOf('timeZone').map((zone) => new Option(zone, zone)));
+  for (const input of document.querySelectorAll('input[list=time-zones]'))
+    input.value ||= Intl.DateTimeFormat().resolvedOptions().timeZone;
+}
+
+// A link to a settings row (`/admin#digest-3`) opens it.
+function openTarget() {
+  const target = location.hash && document.getElementById(location.hash.slice(1));
+  if (!(target instanceof HTMLDetailsElement) || target.open) return;
+  target.open = true;
+  target.scrollIntoView();
+}
+
+// On a phone the digests are a strip that scrolls sideways: start at the one being read.
+function showCurrentDigest() {
+  const current = document.querySelector('.digest-list [aria-current=page]');
+  const strip = current?.closest('ol');
+  if (!strip) return;
+  strip.scrollLeft = current.offsetLeft - strip.offsetLeft - 16;
+  strip.scrollTop = current.offsetTop - strip.offsetTop - strip.clientHeight / 3;
+}
+
 // A dropdown that submits its form when changed (Jobs → Finished: the channel).
 document.addEventListener('change', (event) => {
   if (event.target.matches('select[data-autosubmit]')) event.target.form.requestSubmit();
@@ -297,17 +333,25 @@ document.addEventListener('change', (event) => {
 
 document.addEventListener('DOMContentLoaded', () => {
   syncFallbackChoices();
+  fillTimeZones();
   formatTimes(document);
   applyCollapsed(document);
   filterChannels();
   markDays();
+  openTarget();
+  showCurrentDigest();
 });
-document.addEventListener('htmx:afterSettle', () => {
+document.addEventListener('htmx:afterSettle', (event) => {
   filterChannels();
   markDays();
+  // Navigation swaps the body; a refreshing fragment must not move anything.
+  if (event.detail.elt !== document.body) return;
+  openTarget();
+  showCurrentDigest();
 });
 document.addEventListener('htmx:load', (event) => {
   syncFallbackChoices();
+  fillTimeZones();
   formatTimes(event.detail.elt);
   applyCollapsed(event.detail.elt.parentNode ?? event.detail.elt);
   // A dialog fetched on demand (Edit link) opens once added and is dropped when closed.

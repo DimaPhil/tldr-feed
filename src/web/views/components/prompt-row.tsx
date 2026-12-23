@@ -49,36 +49,7 @@ export function PromptRow(props: PromptRowProps) {
         <PromptState prompt={prompt} inherited={inherited} providers={isText ? providers : null} />
       </summary>
       <form hx-post={url} hx-target="closest details" hx-swap="outerHTML">
-        {isText ? (
-          <div class="prompt-fields">
-            <select
-              name="provider"
-              required
-              aria-label="Provider"
-              hx-get="/llm/models"
-              // Only when the row is (or gets) opened, not for every collapsed row on the page.
-              hx-trigger="load[this.closest('details').open], toggle[this.closest('details').open] from:closest details, change"
-              hx-target={`#${listId}`}
-              hx-swap="innerHTML"
-            >
-              {providers.map((provider) => (
-                <option value={provider.id} selected={provider.id === shown?.provider}>
-                  {provider.label}
-                </option>
-              ))}
-            </select>
-            <input
-              name="model"
-              list={listId}
-              required
-              placeholder="Model"
-              aria-label="Model"
-              value={shown?.model ?? ''}
-              autocomplete="off"
-            />
-            <datalist id={listId}></datalist>
-          </div>
-        ) : null}
+        {isText ? <AgentFields listId={listId} providers={providers} chosen={shown} /> : null}
         <textarea name="prompt" rows={4} required placeholder="Instructions…" aria-label="Prompt">
           {shown?.prompt ?? ''}
         </textarea>
@@ -102,6 +73,51 @@ export function PromptRow(props: PromptRowProps) {
         </div>
       </form>
     </details>
+  );
+}
+
+/**
+ * The agent that answers a prompt and its model. Belongs inside a `<details>`: the models are
+ * asked for only when it is (or gets) opened, not for every collapsed row on the page.
+ */
+export function AgentFields({
+  listId,
+  providers,
+  chosen,
+}: {
+  /** Id for the model list, unique on the page. */
+  listId: string;
+  providers: ProviderOption[];
+  chosen: { provider: string; model: string | null } | null;
+}) {
+  return (
+    <div class="prompt-fields">
+      <select
+        name="provider"
+        required
+        aria-label="Provider"
+        hx-get="/llm/models"
+        hx-trigger="load[this.closest('details').open], toggle[this.closest('details').open] from:closest details, change"
+        hx-target={`#${listId}`}
+        hx-swap="innerHTML"
+      >
+        {providers.map((provider) => (
+          <option value={provider.id} selected={provider.id === chosen?.provider}>
+            {provider.label}
+          </option>
+        ))}
+      </select>
+      <input
+        name="model"
+        list={listId}
+        required
+        placeholder="Model"
+        aria-label="Model"
+        value={chosen?.model ?? ''}
+        autocomplete="off"
+      />
+      <datalist id={listId}></datalist>
+    </div>
   );
 }
 

@@ -1549,6 +1549,12 @@ button.read-article {
   .topbar {
     gap: 12px;
   }
+  .topbar nav {
+    gap: 0;
+  }
+  .topbar nav a {
+    padding-inline: 6px;
+  }
   .post-source.with-thumb {
     grid-template-columns: minmax(0, 1fr);
   }
@@ -1985,4 +1991,243 @@ a.tag:hover {
 }
 .post-nav a:hover {
   color: var(--accent);
+}
+
+/* Digests */
+.tabs .dot,
+.tabs .spinner,
+.digest-date .dot,
+.digest-date .spinner {
+  display: inline-block;
+  flex: none;
+  margin: 0 0 0 6px;
+  vertical-align: middle;
+}
+.digest-layout {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 208px;
+  gap: 32px;
+  align-items: start;
+}
+.digest-list {
+  position: sticky;
+  top: 68px;
+  font-size: 13px;
+}
+.digest-list p {
+  margin: 0 0 8px;
+  padding: 0 10px;
+}
+.digest-list ol {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  max-height: calc(100vh - 120px);
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+.digest-list li a {
+  display: block;
+  padding: 7px 10px;
+  border-radius: 8px;
+}
+.digest-list li a:hover {
+  background: var(--surface-2);
+}
+.digest-list li a[aria-current='page'] {
+  background: var(--accent-soft);
+}
+.digest-date {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-weight: 500;
+}
+.digest-date .muted {
+  font-weight: 400;
+}
+.digest-headline {
+  display: -webkit-box;
+  overflow: hidden;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 2;
+  color: var(--muted);
+  line-height: 1.4;
+}
+.digest-nav {
+  max-width: 68ch;
+}
+.digest > .post-actions {
+  margin-top: 0;
+}
+.digest h1 {
+  margin-bottom: 20px;
+}
+.digest h3 {
+  margin: 22px 0 6px;
+  font-size: 16px;
+  text-transform: none;
+  letter-spacing: normal;
+  color: var(--text);
+}
+.digest p,
+.digest ul,
+.digest ol {
+  margin: 0 0 12px;
+  overflow-wrap: anywhere;
+}
+.digest ul,
+.digest ol {
+  padding-left: 20px;
+}
+.digest li {
+  margin-bottom: 6px;
+}
+.digest li > ul,
+.digest li > ol {
+  margin: 6px 0 0;
+}
+.digest figure img {
+  width: auto;
+  max-width: 100%;
+  height: auto;
+  max-height: 480px;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+}
+.digest .table-scroll {
+  overflow-x: auto;
+  margin-bottom: 12px;
+}
+.digest th,
+.digest td {
+  padding: 4px 10px 4px 0;
+  text-align: left;
+  vertical-align: top;
+}
+.digest-card .article-meta a {
+  color: var(--accent);
+  font-weight: 500;
+}
+.digest-card h2 {
+  margin-bottom: 8px;
+  font-size: 18px;
+  line-height: 1.3;
+}
+.digest-card h2 a:hover {
+  color: var(--accent);
+}
+.digest-card .brief {
+  margin: 0;
+}
+.cite {
+  display: inline-flex;
+  align-items: center;
+  height: 18px;
+  margin-left: 3px;
+  padding: 0 5px;
+  border-radius: 5px;
+  background: var(--surface-2);
+  color: var(--muted);
+  font-size: 11px;
+  font-weight: 400;
+  font-variant-numeric: tabular-nums;
+  line-height: 1;
+  vertical-align: 1px;
+  white-space: nowrap;
+}
+.cite:hover {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.digest-sources {
+  margin-top: 28px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  font-size: 13px;
+}
+.digest-sources summary {
+  color: var(--muted);
+  cursor: pointer;
+}
+.digest-sources .media-list {
+  margin: 10px 0 0;
+  padding: 0;
+}
+.digest-sources li {
+  flex-wrap: nowrap;
+  margin: 0;
+}
+.digest-row {
+  scroll-margin-top: 64px;
+}
+.digest-row .prompt-type {
+  width: 150px;
+}
+.field {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.field > input {
+  flex: 1;
+}
+.times {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 14px;
+}
+.time {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+@media (max-width: 760px) {
+  .page-head > .tabs {
+    order: 1;
+    flex-basis: 100%;
+    overflow-x: auto;
+  }
+  .page-head:has(> .tabs[aria-label='Sections']) {
+    flex-wrap: wrap;
+  }
+  .tabs a {
+    white-space: nowrap;
+  }
+  .digest-layout {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 14px;
+  }
+  .digest-list {
+    position: static;
+    order: -1;
+    min-width: 0;
+  }
+  .digest-list p {
+    padding: 0;
+  }
+  .digest-list ol {
+    flex-direction: row;
+    gap: 8px;
+    max-height: none;
+    /* To the edges of the screen, so it reads as something that scrolls. */
+    margin: 0 -16px;
+    padding: 0 16px;
+    overflow: auto hidden;
+    scrollbar-width: none;
+  }
+  .digest-list li {
+    flex: 0 0 160px;
+  }
+  .digest-list li a {
+    height: 100%;
+    background: var(--surface);
+    border: 1px solid var(--border);
+  }
+  .digest-row .prompt-type {
+    width: auto;
+  }
 }

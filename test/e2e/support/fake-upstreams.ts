@@ -132,6 +132,16 @@ function telegram(url: URL, req: IncomingMessage, res: ServerResponse) {
       ],
       meta: { total: 3 },
     });
+  const media = /^\/tg\/chats\/-100123456\/messages\/2\/media(\/2%3A0)?$/.exec(url.pathname);
+  if (media?.[1]) {
+    res.writeHead(200, { 'content-type': 'image/jpeg' });
+    return res.end(PHOTO_JPEG);
+  }
+  if (media)
+    return send(res, 200, {
+      data: [{ media_id: '2:0', mime_type: 'image/jpeg', width: 640, height: 360 }],
+      meta: {},
+    });
   const join = /^\/tg\/chats\/(-?\d+)\/join$/.exec(url.pathname);
   if (req.method === 'POST' && join) {
     const already = joined.has(join[1]!);
@@ -235,6 +245,20 @@ function agent(url: URL, body: unknown, res: ServerResponse) {
   if (url.pathname === '/mi/v1/agents/claude-code/models')
     return send(res, 200, { models: [{ id: 'fake-model', name: 'Fake model' }] });
   const { instructions, input } = body as { instructions: string; input: string };
+  if (instructions.includes('Write a digest')) {
+    const id = /<post id="(P\d+)"/.exec(input)?.[1];
+    const before = /<digest id="(D\d+)"/.exec(input)?.[1];
+    const frame = /^(I\d+) \[/m.exec(input)?.[1];
+    const picture = /^(I\d+): /m.exec(input)?.[1];
+    return send(res, 200, {
+      text: [
+        `# Widgets ${before ? 'again' : 'arrive'}`,
+        `## In short\n\n- **Widgets** ship [${id}]${before ? ` after a delay [${before}]` : ''} [P999]`,
+        `## Details\n\nThey are built like this.`,
+        ...(frame ? [`![The build](${frame})`, `![The chart](${picture})`, '![Lost](I999)'] : []),
+      ].join('\n\n'),
+    });
+  }
   const title = /Post:\n(.*)/.exec(input)?.[1] ?? 'post';
   const media = input.includes('Attached media analysis') ? ' with video' : '';
   const citation =

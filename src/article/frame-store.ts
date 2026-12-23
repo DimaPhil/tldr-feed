@@ -10,8 +10,8 @@ export function matchesFrameId(id: FrameId, data: Uint8Array): boolean {
 }
 
 /**
- * Images on disk, one `<sha256>.<extension>` each: video frames (WebP) and, in a store of their
- * own, channel pictures (JPEG). Content-addressed: a frame shared by several analyses is stored
+ * Images on disk, one `<sha256>.<extension>` each: video frames (WebP) and, in stores of their
+ * own, channel pictures and the pictures of posts that digests show (JPEG). Content-addressed: a frame shared by several analyses is stored
  * once. Nothing deletes files, so frames of replaced articles stay.
  */
 export class FrameStore {

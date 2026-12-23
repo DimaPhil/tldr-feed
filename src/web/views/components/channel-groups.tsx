@@ -133,7 +133,7 @@ function SectionActions({ section }: { section: Section }) {
           hx-delete={`/sections/${section.id}`}
           hx-target="#channel-groups"
           hx-swap="outerHTML"
-          hx-confirm={`Delete section “${section.name}”? Its channels move to Channels.`}
+          hx-confirm={`Delete section “${section.name}”? Its channels move to Channels; its digests are deleted.`}
         >
           <Icon name="trash" size={13} />
         </button>
