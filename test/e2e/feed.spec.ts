@@ -94,8 +94,9 @@ test('adding a channel previews its latest posts', async ({ page }) => {
   await expect(page).toHaveURL(/\/channels\/\d+$/);
   await expect(page.locator('h1')).toContainText('Demo Channel');
   await expect(page.locator('article.post')).toHaveCount(20);
-  await expect(page.locator('h1 .channel-avatar svg')).toBeVisible();
-  await expect(page.locator('h1 .channel-avatar img')).toHaveCount(0);
+  // The proxy is private: the page shows the app's own copy of the photo.
+  const avatar = page.locator('h1 .channel-avatar img.loaded');
+  await expect(avatar).toHaveAttribute('src', /^\/avatars\/[0-9a-f]{64}\.jpg$/);
   // Adding reuses the preview's posts and the first page renders from storage.
   await page.reload();
   expect(await historyCalls()).toBe(beforeAdd);

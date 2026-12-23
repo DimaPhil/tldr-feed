@@ -349,6 +349,24 @@ describe('InstagramProvider', () => {
       expect(fetch.mock.calls[0]![0]).toBe('https://www.instagram.com/nasa/');
     });
 
+    it('fetches the picture, but not of an account that took over the name', async () => {
+      const provider = new InstagramProvider();
+      const picture = { username: 'nasa', profile_pic_url: 'https://cdn.test/me.jpg?oe=1' };
+      fetch.mockResolvedValueOnce(profile({ ...picture, id: '178' }));
+      fetch.mockResolvedValueOnce(
+        new Response(new Uint8Array([7]), { headers: { 'content-type': 'image/jpeg' } }),
+      );
+      const image = await provider.avatarImage(channel);
+      expect(image).toEqual({ contentType: 'image/jpeg', data: new Uint8Array([7]) });
+      expect(fetch.mock.calls.map(([url]) => url)).toEqual([
+        'https://www.instagram.com/nasa/',
+        'https://cdn.test/me.jpg?oe=1',
+      ]);
+      fetch.mockReset().mockResolvedValueOnce(profile({ ...picture, id: '999' }));
+      expect(await provider.avatarImage(channel)).toBeNull();
+      expect(fetch).toHaveBeenCalledTimes(1);
+    });
+
     it('explains private and missing accounts', async () => {
       const provider = new InstagramProvider();
       fetch.mockResolvedValueOnce(profile({ id: '178', username: 'nasa', is_private: true }));

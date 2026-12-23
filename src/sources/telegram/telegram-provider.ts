@@ -1,7 +1,14 @@
 import type { ChannelTopic } from '../../domain/models.js';
 import { CONTENT_TYPES } from '../../domain/content-type.js';
 import { UserError } from '../../lib/errors.js';
-import { fetchJson, httpError, joinUrl } from '../../lib/http.js';
+import {
+  AVATAR_TIMEOUT_MS,
+  type Image,
+  fetchImage,
+  fetchJson,
+  httpError,
+  joinUrl,
+} from '../../lib/http.js';
 import { logEvent } from '../../lib/log.js';
 import { RequestGate } from '../../lib/request-gate.js';
 import { readEventStream } from '../../lib/sse.js';
@@ -139,6 +146,17 @@ export class TelegramProvider implements SourceProvider {
       }),
       nextCursor,
     };
+  }
+
+  /** The proxy is private, so the browser never gets a link to it. */
+  async avatarImage(channel: ChannelRef): Promise<Image | null> {
+    const { url, headers } = await this.request(
+      `/chats/${encodeURIComponent(channel.externalId)}/photo`,
+    );
+    return this.gate.run(
+      () => fetchImage(url, { service: this.id, headers, timeoutMs: AVATAR_TIMEOUT_MS }),
+      'read',
+    );
   }
 
   /** One proxy call per 100 channels; only joined channels report their newest message. */

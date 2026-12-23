@@ -1,5 +1,6 @@
 import type { ContentType } from '../domain/content-type.js';
 import type { Channel, ChannelTopic, FetchedPost, MediaSource, Post } from '../domain/models.js';
+import type { Image } from '../lib/http.js';
 import type { ChannelToggle } from './channel-options.js';
 
 export interface ResolvedChannel {
@@ -59,6 +60,11 @@ export interface SourceProvider {
   refreshMedia?(channel: ChannelRef, post: Post): Promise<Map<string, MediaSource>>;
   /** Small channel picture; `null` when the channel has none. */
   avatarUrl?(channel: ChannelRef): Promise<string | null>;
+  /**
+   * The picture itself, for sources without a public link that lasts: the app keeps a copy.
+   * `null` when the channel has none.
+   */
+  avatarImage?(channel: ChannelRef): Promise<Image | null>;
   /**
    * Cheap, batched change detection: a marker of each channel's newest item, keyed by
    * `externalId`. Equal markers mean nothing new; `null` means the source knows no marker for the

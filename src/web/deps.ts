@@ -21,6 +21,8 @@ export interface WebDeps {
   categories: CategoriesRepo;
   sections: SectionsRepo;
   frames: Pick<FrameStore, 'read'>;
+  /** Channel pictures the app keeps a copy of. */
+  pictures: Pick<FrameStore, 'read'>;
   settings: SettingsStore;
   /** Configured origin for absolute links (`PUBLIC_URL`); null: derived from the request. */
   publicUrl: string | null;

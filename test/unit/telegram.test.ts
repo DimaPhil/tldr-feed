@@ -246,6 +246,24 @@ describe('Telegram limits', () => {
     expect(fetch).toHaveBeenCalledTimes(2);
   });
 
+  it('reads a chat photo, none on 404, and heeds a flood wait on it', async () => {
+    const { fetch, provider } = setup();
+    const photo = { headers: { 'content-type': 'image/jpeg' } };
+    fetch.mockResolvedValueOnce(new Response(new Uint8Array([7]), photo));
+    expect(await provider.avatarImage(channel)).toEqual({
+      contentType: 'image/jpeg',
+      data: new Uint8Array([7]),
+    });
+    expect(fetch).toHaveBeenCalledWith('https://proxy.test/chats/-1001/photo', expect.anything());
+    fetch.mockResolvedValueOnce(new Response('', { status: 404 }));
+    expect(await provider.avatarImage(channel)).toBeNull();
+    fetch.mockResolvedValueOnce(
+      new Response('', { status: 429, headers: { 'retry-after': '60' } }),
+    );
+    await expect(provider.avatarImage(channel)).rejects.toThrow(/asked to wait/);
+    await expect(provider.latestMarkers([channel])).rejects.toThrow(/asked to wait/);
+  });
+
   it('stops everything, the update stream included, on a flood wait', async () => {
     const { fetch, provider } = limited('flood-wait');
     await expect(provider.latestMarkers([channel])).rejects.toThrow(/asked to wait/);

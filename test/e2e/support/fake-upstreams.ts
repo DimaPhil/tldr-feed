@@ -48,6 +48,12 @@ for (let i = 1; i <= 25; i++) {
 const FRAME_WEBP = Buffer.from('UklGRhoAAABXRUJQVlA4TA0AAAAvAAAAEAcQERGIiP4HAA==', 'base64');
 const FRAME_ID = createHash('sha256').update(FRAME_WEBP).digest('hex');
 
+// 1×1 JPEG: the first chat's photo.
+const PHOTO_JPEG = Buffer.from(
+  '/9j/4AAQSkZJRgABAQAAAQABAAD/2wBDABsSFBcUERsXFhceHBsgKEIrKCUlKFE6PTBCYFVlZF9VXVtqeJmBanGQc1tdhbWGkJ6jq62rZ4C8ybqmx5moq6T/2wBDARweHigjKE4rK06kbl1upKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKSkpKT/wAARCAABAAEDASIAAhEBAxEB/8QAFQABAQAAAAAAAAAAAAAAAAAAAAT/xAAUEAEAAAAAAAAAAAAAAAAAAAAA/8QAFQEBAQAAAAAAAAAAAAAAAAAABAX/xAAUEQEAAAAAAAAAAAAAAAAAAAAA/9oADAMBAAIRAxEAPwCEAdYf/9k=',
+  'base64',
+);
+
 const articleResult = {
   kind: 'article',
   article: {
@@ -111,6 +117,10 @@ function push(message: Message) {
 }
 
 function telegram(url: URL, req: IncomingMessage, res: ServerResponse) {
+  if (url.pathname === `/tg/chats/${CHAT_ID}/photo`) {
+    res.writeHead(200, { 'content-type': 'image/jpeg' });
+    return res.end(PHOTO_JPEG);
+  }
   if (url.pathname === `/tg/chats/${CHAT_ID}` || url.pathname === `/tg/chats/${SECOND_CHAT_ID}`)
     return send(res, 200, { data: { forum: url.pathname.endsWith(CHAT_ID) }, meta: {} });
   if (url.pathname === `/tg/chats/${CHAT_ID}/topics`)

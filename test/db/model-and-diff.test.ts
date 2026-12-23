@@ -197,6 +197,10 @@ describe('model-based tests: stateful repo invariants against Postgres', () => {
     await repo.setOption(account.id, 'reposts', true);
     const photo = 'https://pbs.twimg.com/a.jpg';
     const icon = 'https://cdn.discordapp.com/icons/1/i.png?size=64';
+    const save = (avatar: string) => repo.saveAvatars([{ id: account.id, url: avatar }]);
+    await save(`/avatars/${'a'.repeat(64)}.jpg`);
+    for (const avatar of ['/avatars/a.jpg', '//evil.test/a.jpg', 'https://proxy.internal/photo'])
+      await expect(save(avatar)).rejects.toMatchObject({ code: '23514' });
     await repo.saveAvatars([
       { id: account.id, url: photo },
       { id: guild.id, url: icon },

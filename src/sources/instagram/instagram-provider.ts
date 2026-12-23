@@ -1,6 +1,14 @@
 import { type FetchedPost, type MediaSource, type Post, mediaKey } from '../../domain/models.js';
 import { UserError } from '../../lib/errors.js';
-import { HttpError, type RequestOptions, fetchTimed, httpError } from '../../lib/http.js';
+import {
+  AVATAR_TIMEOUT_MS,
+  HttpError,
+  type Image,
+  type RequestOptions,
+  fetchImage,
+  fetchTimed,
+  httpError,
+} from '../../lib/http.js';
 import { logEvent } from '../../lib/log.js';
 import { RequestGate } from '../../lib/request-gate.js';
 import type { ChannelRef, PostPage, ResolvedChannel, SourceProvider } from '../source-provider.js';
@@ -8,6 +16,7 @@ import {
   type IgPost,
   type IgPostDetails,
   type IgTimelineNode,
+  type IgUser,
   instagramDetails,
   instagramFiles,
   instagramMarker,
@@ -68,6 +77,28 @@ export class InstagramProvider implements SourceProvider {
 
   async resolve(input: string): Promise<ResolvedChannel> {
     const username = instagramUsername(input);
+    const user = await this.profile(username);
+    if (!user?.id || !user.username)
+      throw new UserError(`Instagram account @${username} not found or not public`);
+    if (user.is_private) throw new UserError('Private Instagram accounts are not supported');
+    return {
+      externalId: user.id,
+      handle: `@${user.username}`,
+      title: user.full_name || user.username,
+      url: `${SITE}/${user.username}/`,
+    };
+  }
+
+  /** Read from the CDN, whose link is only good for days. */
+  async avatarImage(channel: ChannelRef): Promise<Image | null> {
+    const user = await this.profile(channel.handle.replace(/^@/, ''));
+    // After a rename the old name may belong to somebody else.
+    if (user?.id !== channel.externalId || !user.profile_pic_url) return null;
+    return fetchImage(user.profile_pic_url, { service: this.id, timeoutMs: AVATAR_TIMEOUT_MS });
+  }
+
+  /** The account a profile page shows; null when it shows none. */
+  private async profile(username: string): Promise<IgUser | null> {
     const html = await this.request(`/${username}/`, {
       headers: {
         ...BROWSER_HEADERS,
@@ -80,16 +111,7 @@ export class InstagramProvider implements SourceProvider {
       if (error instanceof HttpError && error.status === 404) return null;
       throw error;
     });
-    const user = html === null ? null : instagramUser(html);
-    if (!user?.id || !user.username)
-      throw new UserError(`Instagram account @${username} not found or not public`);
-    if (user.is_private) throw new UserError('Private Instagram accounts are not supported');
-    return {
-      externalId: user.id,
-      handle: `@${user.username}`,
-      title: user.full_name || user.username,
-      url: `${SITE}/${user.username}/`,
-    };
+    return html === null ? null : instagramUser(html);
   }
 
   async fetchPage(channel: ChannelRef, cursor: string | null, limit: number): Promise<PostPage> {

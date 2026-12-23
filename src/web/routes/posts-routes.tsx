@@ -117,18 +117,22 @@ export function postsRoutes(deps: WebDeps): Hono {
     );
   });
 
-  /** A stored video frame; the name is its content hash, so it never changes. */
-  app.get('/frames/:file', async (c) => {
-    const file = c.req.param('file');
-    const stem = file.endsWith('.webp') ? file.slice(0, -5) : '';
-    const data = isFrameId(stem) ? await deps.frames.read(stem) : null;
-    if (!data) throw new HTTPException(404);
-    return c.body(data, 200, {
-      'Content-Type': 'image/webp',
-      'Cache-Control': 'public, max-age=31536000, immutable',
-      'X-Content-Type-Options': 'nosniff',
+  /** Stored images; the name is the content's hash, so it never changes. */
+  for (const [route, extension, type, store] of [
+    ['/frames/:file', '.webp', 'image/webp', deps.frames],
+    ['/avatars/:file', '.jpg', 'image/jpeg', deps.pictures],
+  ] as const)
+    app.get(route, async (c) => {
+      const file = c.req.param('file');
+      const stem = file.endsWith(extension) ? file.slice(0, -extension.length) : '';
+      const data = isFrameId(stem) ? await store.read(stem) : null;
+      if (!data) throw new HTTPException(404);
+      return c.body(data, 200, {
+        'Content-Type': type,
+        'Cache-Control': 'public, max-age=31536000, immutable',
+        'X-Content-Type-Options': 'nosniff',
+      });
     });
-  });
 
   app.post('/posts/:id/stop', async (c) => {
     const id = intParam(c, 'id');

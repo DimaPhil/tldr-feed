@@ -195,6 +195,14 @@ describe('FrameStore', () => {
       /does not match its SHA-256 id/,
     );
   });
+
+  it('names an added image by its content and keeps one copy', async () => {
+    const dir = await mkdtemp(path.join(tmpdir(), 'tldr-pictures-'));
+    const store = new FrameStore(dir, 'jpg');
+    expect(await store.add(FRAME_BYTES)).toBe(FRAME);
+    expect(await store.add(FRAME_BYTES)).toBe(FRAME);
+    expect(await readdir(dir)).toEqual([`${FRAME}.jpg`]);
+  });
 });
 
 const [source] = youtubePosts([
@@ -335,6 +343,7 @@ describe('article views', () => {
     },
     sections: { list: async () => [{ id: 4, name: 'AI <section>', position: 0 }] },
     frames: { read: async (id: string) => (id === FRAME ? new Uint8Array([9]) : null) },
+    pictures: { read: async (id: string) => (id === FRAME ? new Uint8Array([8]) : null) },
     queue,
     publicUrl: null,
   } as unknown as WebDeps);
@@ -574,6 +583,11 @@ describe('article views', () => {
   });
 
   it('serves stored frames immutably and nothing for other names', async () => {
+    const picture = await app.request(`/avatars/${FRAME}.jpg`);
+    expect(picture.headers.get('content-type')).toBe('image/jpeg');
+    expect([...new Uint8Array(await picture.arrayBuffer())]).toEqual([8]);
+    expect((await app.request(`/avatars/${FRAME}.webp`)).status).toBe(404);
+
     const response = await app.request(`/frames/${FRAME}.webp`);
     expect(response.status).toBe(200);
     expect(response.headers.get('content-type')).toBe('image/webp');

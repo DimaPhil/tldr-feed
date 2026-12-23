@@ -16,6 +16,8 @@ export interface IgUser {
   username?: string;
   full_name?: string | null;
   is_private?: boolean | null;
+  /** Small picture; the link expires within days. */
+  profile_pic_url?: string | null;
 }
 
 /** A post as the timeline lists it: neither its time nor a carousel's items. */

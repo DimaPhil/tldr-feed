@@ -10,11 +10,22 @@ export function matchesFrameId(id: FrameId, data: Uint8Array): boolean {
 }
 
 /**
- * Video frames on disk, one `<sha256>.webp` per frame. Content-addressed: a frame shared by
- * several analyses is stored once. Nothing deletes files, so frames of replaced articles stay.
+ * Images on disk, one `<sha256>.<extension>` each: video frames (WebP) and, in a store of their
+ * own, channel pictures (JPEG). Content-addressed: a frame shared by several analyses is stored
+ * once. Nothing deletes files, so frames of replaced articles stay.
  */
 export class FrameStore {
-  constructor(private readonly dir: string) {}
+  constructor(
+    private readonly dir: string,
+    private readonly extension: 'webp' | 'jpg' = 'webp',
+  ) {}
+
+  /** Stores an image under the id of its content, and returns that id. */
+  async add(data: Uint8Array): Promise<FrameId> {
+    const id = parseFrameId(createHash('sha256').update(data).digest('hex'));
+    if (!(await this.has(id))) await this.write(id, data);
+    return id;
+  }
 
   async has(id: FrameId): Promise<boolean> {
     return access(this.file(id)).then(
@@ -50,6 +61,6 @@ export class FrameStore {
   }
 
   private file(id: FrameId): string {
-    return path.join(this.dir, `${parseFrameId(id)}.webp`);
+    return path.join(this.dir, `${parseFrameId(id)}.${this.extension}`);
   }
 }

@@ -104,6 +104,8 @@ export interface Image {
   data: Uint8Array<ArrayBuffer>;
 }
 
+/** How long a channel picture may take: adding a channel waits for it. */
+export const AVATAR_TIMEOUT_MS = 10_000;
 const MAX_IMAGE_BYTES = 1_000_000;
 
 /** Downloads a small image; `null` when the source has none (404). */
@@ -116,8 +118,7 @@ export async function fetchImage(
 
 async function readImage(response: Response): Promise<Image | null> {
   if (response.status === 404) return null;
-  if (!response.ok)
-    throw new HttpError(response.status, `${response.status} ${response.statusText}`);
+  if (!response.ok) throw await httpError(response);
   const contentType = response.headers.get('content-type')?.split(';')[0]?.trim() ?? '';
   if (!contentType.startsWith('image/'))
     throw new Error(`Not an image: ${contentType || 'unknown type'}`);

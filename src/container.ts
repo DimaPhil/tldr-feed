@@ -1,3 +1,4 @@
+import path from 'node:path';
 import { FrameStore } from './article/frame-store.js';
 import { AnalysisQueue } from './analysis/analysis-queue.js';
 import { MediaAnalyzer } from './analysis/media-analyzer.js';
@@ -54,6 +55,7 @@ export function createContainer(sql: Sql, box: SecretBox, config: Config): Conta
   const categories = new CategoriesRepo(sql);
   const sections = new SectionsRepo(sql);
   const frames = new FrameStore(config.FRAMES_DIR);
+  const pictures = new FrameStore(path.join(config.FRAMES_DIR, 'avatars'), 'jpg');
 
   const sources = new SourceRegistry([
     new TelegramProvider(settings),
@@ -88,7 +90,7 @@ export function createContainer(sql: Sql, box: SecretBox, config: Config): Conta
     idleMs: config.ANALYSIS_IDLE_POLL_SECONDS * 1000,
     cancelJob: (jobId) => mediaIngest.cancel(jobId),
   });
-  const avatars = new AvatarService(sources, channels);
+  const avatars = new AvatarService(sources, channels, pictures);
   const channelService = new ChannelService(sources, channels, posts, avatars);
   const monitor = new ChannelMonitor(channels, sources, channelService, queue, {
     intervalMs: config.POLL_INTERVAL_SECONDS * 1000,
@@ -102,6 +104,7 @@ export function createContainer(sql: Sql, box: SecretBox, config: Config): Conta
     categories,
     sections,
     frames,
+    pictures,
     settings,
     publicUrl: config.PUBLIC_URL ?? null,
     sources,
