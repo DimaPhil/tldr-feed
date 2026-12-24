@@ -317,7 +317,28 @@ describe('article views', () => {
     { startMs: 90_000, endMs: 99_000, text: 'After a pause.' },
   ];
   const spoken: Post = { ...post, id: 11, transcript: info };
+  const telegram: Post = {
+    ...post,
+    id: 15,
+    channelProvider: 'telegram',
+    topic: { id: 42, title: 'Notes' },
+    url: 'https://t.me/example/15',
+    media: [],
+    frames: [],
+    summary: null,
+    article: {
+      ...article,
+      takeaways: [{ label: '', text: 'Key point', atMs: 0 }],
+      sections: article.sections.map(({ heading, paragraphs }) => ({
+        heading,
+        paragraphs,
+        atMs: 0,
+      })),
+    },
+  };
   const stored: Record<number, Post> = {
+    15: telegram,
+    16: { ...telegram, id: 16, media: post.media },
     11: spoken,
     7: post,
     8: { ...post, article: null },
@@ -472,6 +493,22 @@ describe('article views', () => {
     expect(postMarkdown(spoken, { title: 'C' }, ORIGIN)).toContain(
       `[Transcript](${ORIGIN}/posts/11/transcript.md)`,
     );
+  });
+
+  it('opens Telegram text articles without timestamps and links back to their topic', async () => {
+    const card = PostCard({ post: telegram }).toString();
+    expect(card).toContain('href="/posts/15/article"');
+    expect(card).toContain('Key point');
+    const body = await (await app.request('/posts/15/article/body')).text();
+    const page = await (await app.request('/posts/15/article')).text();
+    expect(page).toContain('href="/channels/3?topic=42">Notes</a>');
+    expect(page).toContain('href="#section-2"');
+    expect(page).toContain('id="section-2"');
+    for (const html of [body, page]) expect(html).toContain('Use <code>pnpm check</code> often.');
+    for (const html of [card, body, page]) expect(html).not.toMatch(/\[0:00\]|toc-time/);
+    const video = await (await app.request('/posts/16/article')).text();
+    expect(video).toContain('Key point [0:00]');
+    expect(video).toContain('Why [0:00]');
   });
 
   it('shows the dek, takeaways, first frame and audience on the card', () => {

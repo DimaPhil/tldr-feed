@@ -25,20 +25,29 @@ export function AtLink({ watchUrl, atMs }: { watchUrl: string | null; atMs: numb
   );
 }
 
+export function hasArticleTimestamps(post: Pick<Post, 'channelProvider' | 'media'>) {
+  return (
+    post.channelProvider !== 'telegram' ||
+    post.media.some(({ contentType }) => contentType === 'video' || contentType === 'audio')
+  );
+}
+
 export function Takeaways({
   article,
-  watchUrl,
+  post,
 }: {
   article: Pick<Article, 'takeaways'>;
-  watchUrl: string | null;
+  post: PostPreview;
 }) {
   if (article.takeaways.length === 0) return null;
+  const timed = hasArticleTimestamps(post);
+  const watchUrl = youtubeWatchUrl(post);
   return (
     <ul class="takeaways">
       {article.takeaways.map(({ label, text, atMs }) => (
         <li>
           {label ? <strong>{label}</strong> : null} <Inline text={text} />{' '}
-          <AtLink watchUrl={watchUrl} atMs={atMs} />
+          {timed ? <AtLink watchUrl={watchUrl} atMs={atMs} /> : null}
         </li>
       ))}
     </ul>
@@ -70,17 +79,18 @@ export function ArticleSections({
   article,
   anchors = true,
 }: {
-  post: Pick<Post, 'url' | 'frames'> & Parameters<typeof youtubeWatchUrl>[0];
+  post: Pick<Post, 'channelProvider' | 'frames'> & Parameters<typeof youtubeWatchUrl>[0];
   article: Pick<Article, 'sections'>;
   anchors?: boolean;
 }) {
   const watchUrl = youtubeWatchUrl(post);
+  const timed = hasArticleTimestamps(post);
   return (
     <>
       {article.sections.map((section, index) => (
         <section id={anchors ? `section-${index + 1}` : undefined}>
           <h2>
-            {section.heading} <AtLink watchUrl={watchUrl} atMs={section.atMs} />
+            {section.heading} {timed ? <AtLink watchUrl={watchUrl} atMs={section.atMs} /> : null}
           </h2>
           {section.paragraphs.map((paragraph) => (
             <p>
@@ -92,7 +102,7 @@ export function ArticleSections({
               <FrameImage figure={section.figure} frames={post.frames} />
               <figcaption>
                 <Inline text={section.figure.caption} />{' '}
-                <AtLink watchUrl={watchUrl} atMs={section.figure.atMs} />
+                {timed ? <AtLink watchUrl={watchUrl} atMs={section.figure.atMs} /> : null}
               </figcaption>
             </figure>
           ) : null}
@@ -112,7 +122,6 @@ export function ArticleBrief({
   post: PostPreview;
   article: NonNullable<PostPreview['article']>;
 }) {
-  const watchUrl = youtubeWatchUrl(post);
   const figure = article.sections
     .map((section) => section.figure)
     .find((item) => item && post.frames.some((frame) => frame.frameId === item.frameId));
@@ -124,7 +133,7 @@ export function ArticleBrief({
             <Inline text={article.dek} />
           </p>
         ) : null}
-        <Takeaways article={article} watchUrl={watchUrl} />
+        <Takeaways article={article} post={post} />
         {article.audience ? (
           <p class="audience">
             <Inline text={article.audience} />

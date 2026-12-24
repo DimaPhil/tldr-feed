@@ -1,8 +1,13 @@
 import { type Article, formatTimestamp } from '../../../article/article.js';
 import type { Channel, Post, Section } from '../../../domain/models.js';
 import { isAlbumSource } from '../../../lib/album-sources.js';
-import { youtubeWatchUrl } from '../../../sources/youtube/timestamps.js';
-import { ArticleSections, Inline, Takeaways, articleUrl } from '../components/article.js';
+import {
+  ArticleSections,
+  Inline,
+  Takeaways,
+  articleUrl,
+  hasArticleTimestamps,
+} from '../components/article.js';
 import { ArticleFooter, PostHeader } from '../components/article-frame.js';
 import { Layout } from '../layout.js';
 
@@ -13,9 +18,9 @@ interface Props {
   sections: Section[];
 }
 
-/** A video's analysis as a readable article: rendered from the stored JSON, never as markup. */
+/** A post's analysis as a readable article: rendered from the stored JSON, never as markup. */
 export function ArticlePage({ post, article, channel, sections }: Props) {
-  const watchUrl = youtubeWatchUrl(post);
+  const timed = hasArticleTimestamps(post);
   return (
     <Layout
       title={article.title}
@@ -32,7 +37,7 @@ export function ArticlePage({ post, article, channel, sections }: Props) {
             <Inline text={article.dek} />
           </p>
         ) : null}
-        <Takeaways article={article} watchUrl={watchUrl} />
+        <Takeaways article={article} post={post} />
         {article.sections.length >= 2 ? (
           <nav class="article-toc" aria-label="Contents">
             <ol>
@@ -40,7 +45,7 @@ export function ArticlePage({ post, article, channel, sections }: Props) {
                 <li>
                   <a href={`#section-${index + 1}`}>
                     <span class="toc-title">{section.heading}</span>
-                    <span class="toc-time">{formatTimestamp(section.atMs)}</span>
+                    {timed ? <span class="toc-time">{formatTimestamp(section.atMs)}</span> : null}
                   </a>
                 </li>
               ))}
