@@ -8,6 +8,9 @@
     "coverage/**",
     "public/vendor/**",
     "test-results/**",
-    "playwright-report/**"
+    "playwright-report/**",
+    "**/.next/**",
+    "packages/*/dist/**",
+    "showcase/next-env.d.ts"
   ]
 }

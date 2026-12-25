@@ -1,2 +1,6 @@
+packages:
+  - 'packages/*'
+  - showcase
 allowBuilds:
   esbuild: true
+  sharp: true

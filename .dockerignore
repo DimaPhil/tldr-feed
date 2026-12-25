@@ -1,6 +1,8 @@
 .git
 node_modules
+**/node_modules
 dist
+**/dist
 coverage
 .env
 .env.*
@@ -11,3 +13,5 @@ test
 cli
 test-results
 playwright-report
+# The public site is deployed on its own (Vercel) and never enters the private image.
+showcase

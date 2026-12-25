@@ -4,15 +4,18 @@
   "private": true,
   "type": "module",
   "scripts": {
-    "build": "tsc -p tsconfig.build.json",
+    "prepare": "pnpm build:contract",
+    "build:contract": "pnpm --filter @tldr-feed/showcase-contract build",
+    "build": "pnpm build:contract && tsc -p tsconfig.build.json",
     "db:types": "tsx scripts/db-types.ts",
     "start": "node dist/main.js",
     "dev": "tsx watch --env-file-if-exists=.env.local src/main.ts",
-    "typecheck": "tsc -p tsconfig.json --noEmit",
-    "lint": "oxlint --deny-warnings src test cli scripts",
+    "typecheck": "pnpm build:contract && tsc -p tsconfig.json --noEmit",
+    "lint": "oxlint --deny-warnings src test cli scripts packages",
     "format": "oxfmt --write .",
     "format:check": "oxfmt --check .",
-    "test": "vitest run && pnpm test:cli",
+    "test": "vitest run && pnpm test:contract && pnpm test:cli",
+    "test:contract": "pnpm --filter @tldr-feed/showcase-contract typecheck && pnpm --filter @tldr-feed/showcase-contract test",
     "test:cli": "node --test \"cli/test/*.test.js\"",
     "test:e2e": "playwright test",
     "check": "pnpm check:migrations && pnpm check:deadcode && pnpm check:evals && pnpm typecheck && pnpm lint && pnpm format:check && pnpm test",
@@ -25,6 +28,7 @@
   },
   "dependencies": {
     "@hono/node-server": "^1.19.18",
+    "@tldr-feed/showcase-contract": "workspace:*",
     "hono": "^4.13.16",
     "htmx.org": "^2.0.11",
     "kysely": "^0.29.9",
@@ -32,6 +36,7 @@
     "marked": "^18.4.1",
     "pino": "^10.4.0",
     "postgres": "^3.4.9",
+    "sharp": "^0.35.6",
     "zod": "^4.6.7"
   },
   "devDependencies": {
