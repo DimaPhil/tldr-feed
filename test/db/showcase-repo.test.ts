@@ -116,6 +116,8 @@ async function showcase(sources: SourceRef[], fields: ShowcaseFields = {}): Prom
 }
 
 const whole = (channelId: number): SourceRef => ({ channelId, topicId: null });
+const sourceKeys = (sources: SourceRef[]) =>
+  sources.map((source) => `${source.channelId}:${source.topicId ?? '*'}`).toSorted();
 
 interface Row {
   showcaseId: number;
@@ -137,6 +139,7 @@ interface Row {
   skipReason: string | null;
   payloadHash: string | null;
   publishedHash: string | null;
+  derivedInputHash: string | null;
   error: string | null;
   retryAt: Date | null;
 }
@@ -158,6 +161,13 @@ async function analyzed(postId: number, summary = 'A new analysis.') {
   const claim = (await posts.claimNext())!;
   expect(claim.id).toBe(postId);
   return posts.complete(postId, summary, [], null, claim.claimToken);
+}
+
+/** Publishes a post by hand, as the Publish button does; returns the entry's key. */
+async function publishedBy(showcaseId: number, postId: number): Promise<string> {
+  const outcome = await repo.publish(showcaseId, postId);
+  if ('refused' in outcome) throw new Error(`publishing was refused: ${outcome.refused}`);
+  return outcome.itemKey;
 }
 
 /** Marks a row as published at its generation, as the publisher's completion does. */
@@ -453,6 +463,112 @@ describe('consistency hooks', () => {
     expect(stored!.categories).toEqual([]);
   });
 
+  it('changes categories, finishes analyses and deletes a channel at once without a deadlock', async () => {
+    // Each of the three locks posts and their entries: in one order, or two of them wait for
+    // each other until Postgres ends one (40P01).
+    for (let round = 0; round < 8; round++) {
+      const [gone, kept] = [await channel(), await channel()];
+      const site = await showcase([whole(gone), whole(kept)]);
+      const names = [`Renamed ${round}`, `Deleted ${round}`];
+      for (const name of names) await categories.create(name, '');
+      const listed = await categories.list();
+      const [renamed, deleted] = names.map((name) => listed.find((item) => item.name === name)!);
+      const ids: number[] = [];
+      for (let index = 0; index < 12; index++)
+        ids.push(await post(index % 2 ? gone : kept, { categories: names }));
+      await repo.addItems(site, ids, 'auto', PRIORITY.auto);
+      // Two of three posts are being analyzed again; the new analysis names no category.
+      const claims = [];
+      for (const id of ids.filter((_, index) => index % 3 > 0)) {
+        await posts.enqueue(id);
+        claims.push((await posts.claimNext())!);
+      }
+      await Promise.all([
+        categories.update(renamed!.id, `Renamed ${round} again`, ''),
+        ...claims.map((claim) => posts.complete(claim.id, 'Again.', [], null, claim.claimToken)),
+        categories.delete(deleted!.id),
+        channels.delete(gone),
+      ]);
+      const left = await sql<{ id: number; categories: string[] }[]>`
+        select id, categories from posts where channel_id = ${kept} order by id`;
+      const analyzedAgain = new Set(claims.map((claim) => claim.id));
+      expect(left.map((row) => row.categories)).toEqual(
+        left.map((row) => (analyzedAgain.has(row.id) ? [] : [`Renamed ${round} again`])),
+      );
+      const entries = await rows(site);
+      expect(entries).toHaveLength(12);
+      // The deleted channel's entries are withheld under their keys, the others derived again.
+      expect(
+        entries.filter((row) => row.postId === null && row.intent === 'withhold'),
+      ).toHaveLength(6);
+      expect(entries.every((row) => row.dirty)).toBe(true);
+    }
+  });
+
+  it('withdraws what was published by rule from a source that is dropped', async () => {
+    const [kept, dropped] = [await channel('telegram'), await channel()];
+    await topic(kept, 1);
+    await topic(kept, 2);
+    const [first, second] = [1, 2].map((topicId) => ({ channelId: kept, topicId }));
+    const site = await showcase([first!, second!, whole(dropped)]);
+    const [inFirst, inSecond, plain, frozen, byHand, withheld] = [
+      await post(kept, { topicId: 1 }),
+      await post(kept, { topicId: 2 }),
+      await post(dropped),
+      await post(dropped),
+      await post(dropped),
+      await post(dropped),
+    ];
+    await repo.addItems(site, [inFirst, inSecond, plain, frozen, withheld], 'auto', PRIORITY.auto);
+    await repo.publish(site, byHand);
+    await sql`update showcase_items set observed_generation = generation, remote_revision = 1,
+      status = 'published' where showcase_id = ${site}`;
+    await set(frozen, { frozen: true });
+    await sql`update showcase_items set intent = 'withhold', remote_revision = null,
+      status = 'withdrawn' where post_id = ${withheld}`;
+
+    // The same sources, or more of them: nothing to withdraw.
+    expect(await repo.setSources(site, [second!, whole(dropped), first!])).toBe(0);
+    expect((await rows(site)).some((row) => row.dirty)).toBe(false);
+    // A topic and a channel go: their automatic entries are work, ahead of everything else.
+    expect(await repo.setSources(site, [first!])).toBe(2);
+    for (const id of [inSecond, plain])
+      expect(await rowOf(site, id)).toMatchObject({
+        generation: 2,
+        dirty: true,
+        priority: PRIORITY.withdraw,
+        intent: 'auto',
+      });
+    // Its other topic, a frozen entry, one published by hand and one withheld stay as they are.
+    for (const id of [inFirst, frozen, byHand, withheld])
+      expect(await rowOf(site, id)).toMatchObject({ dirty: false });
+    expect(await repo.setSources(site, [first!, whole(dropped)])).toBe(0);
+    expect(await rowOf(site, plain)).toMatchObject({ generation: 2 });
+  });
+
+  it('replaces sources one change at a time', async () => {
+    const [a, b] = [await channel('telegram'), await channel()];
+    await topic(a, 1);
+    await topic(a, 2);
+    const site = await showcase([whole(a)]);
+    const choices: SourceRef[][] = [
+      [whole(a)],
+      [
+        { channelId: a, topicId: 1 },
+        { channelId: a, topicId: 2 },
+      ],
+      [whole(b)],
+      [whole(a), whole(b)],
+      [{ channelId: a, topicId: 2 }, whole(b)],
+    ];
+    // Changes that run into each other mix their sources, or fail on "whole or by topics".
+    for (let round = 0; round < 10; round++) {
+      await Promise.all(choices.map((sources) => repo.setSources(site, sources)));
+      const stored = sourceKeys(await repo.sources(site));
+      expect(choices.map(sourceKeys)).toContainEqual(stored);
+    }
+  });
+
   it('takes a channel as a whole or by topics, never both', async () => {
     const source = await channel('telegram');
     await topic(source, 3);
@@ -521,6 +637,8 @@ describe('claims', () => {
     const claim = (await repo.claimNext(LEASE))!;
     expect(await repo.renew(claim)).toBe(true);
     expect(await repo.msUntilNext(LEASE, LEASE, null)).toBe(0);
+    // A publisher that sends nothing just now waits for drafts only.
+    expect(await repo.msUntilNext(LEASE, LEASE, null, true)).toBeNull();
     await repo.claimNext(LEASE);
     await repo.claimNext(LEASE);
     // All three are held: the next look is when the oldest lease runs out.
@@ -680,9 +798,10 @@ describe('changes made by hand', () => {
     const source = await channel();
     const site = await showcase([whole(source)], { auto: false });
     const id = await post(source);
-    const key = (await repo.publish(site, id))!;
-    expect(await repo.publish(site, id)).toBe(key);
-    expect(await repo.publish(site, 999_999)).toBeNull();
+    const key = await publishedBy(site, id);
+    expect(await repo.publish(site, id)).toEqual({ itemKey: key });
+    expect(await repo.publish(site, 999_999)).toEqual({ refused: 'missing' });
+    expect(await repo.publish(999_999, id)).toEqual({ refused: 'missing' });
     expect(await rowOf(site, id)).toMatchObject({ intent: 'publish', generation: 2, priority: 10 });
     await publishedRow(site, id);
 
@@ -704,11 +823,21 @@ describe('changes made by hand', () => {
       updateAvailable: true,
       dirty: false,
     });
+    // Accepting the update of a frozen entry asks for a new derivation and keeps the entry it
+    // has: that is what stays public when the new one cannot be made.
+    await sql`update showcase_items set derived_input_hash = 'before', derived =
+      '{"item":{"title":"As frozen"},"sourceHash":"s","extraction":null}' where post_id = ${id}`;
     await repo.change(site, key, { kind: 'acceptUpdate' });
     expect(await rowOf(site, id)).toMatchObject({
       updateAvailable: false,
       dirty: true,
       frozen: true,
+      derivedInputHash: null,
+      priority: PRIORITY.manual,
+    });
+    expect((await repo.itemContent(site, key))!.derived).toMatchObject({
+      item: { title: 'As frozen' },
+      sourceHash: 's',
     });
     await publishedRow(site, id);
     await set(id, { update_available: true });
@@ -760,7 +889,7 @@ describe('lists', () => {
     await analyzed(inTopic);
     await publishedRow(whole1, inTopic);
     // Published by hand on a showcase that does not take its channel.
-    const key = (await repo.publish(topical, elsewhere))!;
+    const key = await publishedBy(topical, elsewhere);
 
     const count = vi.fn();
     const counting = postgres(url, {
@@ -916,6 +1045,51 @@ describe('configurations and pushes', () => {
     ).toBeNull();
   });
 
+  it('numbers revisions one after the other when several are saved at once', async () => {
+    const source = await channel();
+    const site = await showcase([whole(source)], { live: false });
+    const save = (name: string) =>
+      repo.addRevision(site, {
+        config: presetConfig(name),
+        schemaVersion: 1,
+        origin: 'user',
+        note: name,
+        publish: null,
+        bumpItems: false,
+      });
+    // Agent drafts finish beside saves from the editor: each gets the next number as well.
+    const drafts = await Promise.all(
+      Array.from({ length: 4 }, async () => {
+        await repo.createDraft({
+          showcaseId: site,
+          brief: '',
+          baseRevision: null,
+          provider: 'codex',
+          model: 'm',
+        });
+        return (await repo.claimDraft(LEASE))!;
+      }),
+    );
+    const saved = await Promise.all([
+      ...Array.from({ length: 8 }, (_, index) => save(`Save ${index}`)),
+      ...drafts.map((claim) =>
+        repo.completeDraft(claim, {
+          config: presetConfig(`Draft ${claim.id}`),
+          schemaVersion: 1,
+          origin: 'agent',
+          note: null,
+        }),
+      ),
+    ]);
+    expect(saved.toSorted((a, b) => a! - b!)).toEqual(
+      Array.from({ length: 12 }, (_, index) => index + 2),
+    );
+    expect(await repo.get(site)).toMatchObject({ previewRevision: 13, configGeneration: 13 });
+    expect((await repo.revisions(site)).map((item) => item.revision)).toEqual(
+      Array.from({ length: 13 }, (_, index) => 13 - index),
+    );
+  });
+
   it('records pushes in one statement and skips a showcase that changed meanwhile', async () => {
     const source = await channel();
     const [a, b] = [
@@ -971,6 +1145,7 @@ describe('configurations and pushes', () => {
       model: 'm',
     });
     expect(await repo.msUntilNext(LEASE, LEASE, null)).toBe(0);
+    expect(await repo.msUntilNext(LEASE, LEASE, null, true)).toBe(0);
     expect(await repo.msUntilNext(LEASE, LEASE, draftId)).toBeNull();
     const claim = (await repo.claimDraft(LEASE))!;
     expect(claim).toMatchObject({
@@ -1023,14 +1198,76 @@ describe('configurations and pushes', () => {
       error: 'still wrong',
     });
   });
+
+  it('derives the entries of a draft showcase again when an agent draft is saved', async () => {
+    const source = await channel();
+    const sites = {
+      draft: await showcase([whole(source)], { live: false }),
+      live: await showcase([whole(source)]),
+    };
+    const [plain, failed, frozen, withheld] = [
+      await post(source),
+      await post(source),
+      await post(source),
+      await post(source),
+    ];
+    for (const site of Object.values(sites)) {
+      await repo.addItems(site, [plain, failed, frozen, withheld], 'auto', PRIORITY.auto);
+      await sql`update showcase_items set observed_generation = generation, remote_revision = 1,
+        status = 'published' where showcase_id = ${site}`;
+    }
+    await set(frozen, { frozen: true });
+    await set(failed, { status: 'failed', error: 'no', attempts: 4 });
+    await sql`update showcase_items set intent = 'withhold', remote_revision = null,
+      status = 'withdrawn' where post_id = ${withheld}`;
+    for (const site of [sites.draft, sites.live]) {
+      await repo.createDraft({
+        showcaseId: site,
+        brief: 'Make it a cookbook',
+        baseRevision: 1,
+        provider: 'codex',
+        model: 'm',
+      });
+      const claim = (await repo.claimDraft(LEASE))!;
+      expect(claim.showcaseId).toBe(site);
+      const revision = await repo.completeDraft(claim, {
+        config: presetConfig('Refined', 'cookbook'),
+        schemaVersion: 1,
+        origin: 'agent',
+        note: null,
+      });
+      expect(revision).toBe(2);
+    }
+    // A draft site's entries follow its draft: a preview shows them under the new archetype.
+    expect(await rowOf(sites.draft, plain)).toMatchObject({
+      generation: 2,
+      dirty: true,
+      priority: PRIORITY.backfill,
+    });
+    expect(await rowOf(sites.draft, failed)).toMatchObject({
+      generation: 2,
+      status: 'pending',
+      attempts: 0,
+      error: null,
+    });
+    for (const id of [frozen, withheld])
+      expect(await rowOf(sites.draft, id)).toMatchObject({ generation: 1, dirty: false });
+    // A live site's follow what readers see, which a draft does not change.
+    expect((await rows(sites.live)).map((row) => row.generation)).toEqual([1, 1, 1, 1]);
+    expect(await repo.get(sites.live)).toMatchObject({ liveRevision: 1, previewRevision: 2 });
+  });
 });
 
-function service(client: Partial<ShowcaseServiceDeps['client']> = {}) {
+/** A `ShowcaseService` over the database; `publisher`: a real one in place of the spies. */
+function service(
+  client: Partial<ShowcaseServiceDeps['client']> = {},
+  running?: ShowcaseServiceDeps['publisher'],
+) {
   const publisher = { wake: vi.fn(), resume: vi.fn(), syncNow: vi.fn(), stats: vi.fn() };
   const built = new ShowcaseService({
     repo,
     client: client as ShowcaseServiceDeps['client'],
-    publisher,
+    publisher: running ?? publisher,
     images: { add: async () => null },
     llms: { get: () => ({}) as never },
   });
@@ -1285,6 +1522,56 @@ describe('ShowcaseService on the database', () => {
     await showcases.remove(site);
     expect(deleteTenant).toHaveBeenCalledWith(expect.any(String), 6);
     expect(await repo.get(site)).toBeNull();
+
+    // Nothing recorded of a push is no proof that none arrived: the public app is asked anyway,
+    // above a revision it turns out to hold already.
+    const unrecorded = await showcase([whole(source)], { pushed: false });
+    await showcases.archive(unrecorded);
+    deleteTenant.mockClear();
+    deleteTenant.mockRejectedValueOnce(
+      new ShowcaseApiError(409, 'stale_revision', 'stale_revision', undefined, 11),
+    );
+    const { tenantId } = (await repo.get(unrecorded))!;
+    await service({ deleteTenant, isConfigured: async () => true }).service.remove(unrecorded);
+    expect(deleteTenant.mock.calls).toEqual([
+      [tenantId, 4],
+      [tenantId, 12],
+    ]);
+    expect(await repo.get(unrecorded)).toBeNull();
+
+    // Only with no public app set up at all does a showcase nothing was sent of go by itself.
+    const local = await showcase([whole(source)], { pushed: false });
+    await showcases.archive(local);
+    deleteTenant.mockClear();
+    await service({ deleteTenant, isConfigured: async () => false }).service.remove(local);
+    expect(deleteTenant).not.toHaveBeenCalled();
+    expect(await repo.get(local)).toBeNull();
+  });
+
+  it('refuses to publish a post by hand that has no finished analysis', async () => {
+    const source = await channel();
+    const site = await showcase([whole(source)], { auto: false });
+    const { service: showcases, publisher } = service();
+    const raw = await post(source, { summary: null });
+    const refusal = await showcases.publish(site, raw).catch((error: unknown) => error);
+    expect(refusal).toBeInstanceOf(UserError);
+    expect((refusal as Error).message).toMatch(/no finished analysis/);
+    await expect(showcases.publish(site, 999_999)).rejects.toThrow(/does not exist/);
+    await expect(showcases.publish(999_999, await post(source))).rejects.toThrow(/does not exist/);
+    expect(await rows(site)).toEqual([]);
+    expect(publisher.wake).not.toHaveBeenCalled();
+    // Analyzed, it goes out; and an entry that exists is not published over a lost analysis.
+    await analyzed(raw);
+    const key = await showcases.publish(site, raw);
+    expect(await rowOf(site, raw)).toMatchObject({
+      itemKey: key,
+      intent: 'publish',
+      generation: 1,
+    });
+    expect(publisher.wake).toHaveBeenCalledTimes(1);
+    await sql`update posts set summary = null where id = ${raw}`;
+    await expect(showcases.publish(site, raw)).rejects.toThrow(/no finished analysis/);
+    expect(await rowOf(site, raw)).toMatchObject({ generation: 1 });
   });
 });
 
@@ -1297,25 +1584,31 @@ async function until(reached: () => Promise<boolean>): Promise<void> {
   throw new Error('the publisher did not get there in 5 s');
 }
 
+/** The real publisher on the real ledger, pushing to `app`; stopped when the test ends. */
+function publisherOn(app: FakePublicApp): ShowcasePublisher {
+  const publisher = new ShowcasePublisher({
+    repo,
+    posts,
+    client: app,
+    images: {
+      frame: async () => null,
+      cover: async () => ({ cover: null, assetMap: {} }),
+      read: async () => null,
+    },
+    llms: { get: () => ({}) as never },
+    settings: { get: async () => null },
+    drafter: { run: async () => false },
+  });
+  onTestFinished(() => publisher.stop());
+  return publisher;
+}
+
 describe('ShowcasePublisher on the database', () => {
   it('publishes, updates, withdraws and forgets through the real ledger', async () => {
     const source = await channel();
     const site = await showcase([whole(source)], { pushed: false });
     const app = new FakePublicApp();
-    const publisher = new ShowcasePublisher({
-      repo,
-      posts,
-      client: app,
-      images: {
-        frame: async () => null,
-        cover: async () => ({ cover: null, assetMap: {} }),
-        read: async () => null,
-      },
-      llms: { get: () => ({}) as never },
-      settings: { get: async () => null },
-      drafter: { run: async () => false },
-    });
-    onTestFinished(() => publisher.stop());
+    const publisher = publisherOn(app);
     const { tenantId, slug } = (await repo.get(site))!;
     const id = await post(source, { summary: null });
     publisher.start();
@@ -1380,5 +1673,159 @@ describe('ShowcasePublisher on the database', () => {
       failed: 0,
       paused: null,
     });
+  });
+  it('keeps what a push recorded when a slower push of the same generation fails', async () => {
+    const source = await channel();
+    const site = await showcase([whole(source)], { pushed: false });
+    const id = await post(source);
+    await repo.publish(site, id);
+    const app = new FakePublicApp();
+    const publisher = publisherOn(app);
+    // Two pushes of the first generation, as when an operator asks for a preview during the
+    // publisher's round: the first to leave hangs and then fails, the other goes through.
+    let hang: (() => void) | null = null;
+    let first = true;
+    app.before = async (request) => {
+      if (request.kind !== 'putTenant' || !first) return;
+      first = false;
+      await new Promise<void>((resolve) => (hang = resolve));
+      throw new ShowcaseApiError(503, 'internal', 'internal: busy');
+    };
+    const slow = publisher.syncNow(site).catch((error: unknown) => error);
+    await until(async () => hang !== null);
+    await publisher.syncNow(site);
+    const recorded = { pushedRevision: 2, observedConfigGeneration: 2, configGeneration: 2 };
+    expect(await repo.get(site)).toMatchObject(recorded);
+    hang!();
+    expect(await slow).toBeInstanceOf(ShowcaseApiError);
+    // The failure of the slower one does not make the public app a stranger again: with
+    // `pushed_revision` null and nothing left to push, no entry would ever be claimed.
+    expect(await repo.get(site)).toMatchObject(recorded);
+    expect(await repo.unsynced()).toEqual([]);
+    expect(await repo.claimNext(LEASE)).toMatchObject({ postId: id });
+  });
+
+  it('takes an archived showcase down and deletes it whatever is recorded of its pushes', async () => {
+    const source = await channel();
+    const [site, other] = [
+      await showcase([whole(source)], { pushed: false }),
+      await showcase([whole(source)], { pushed: false }),
+    ];
+    const id = await post(source);
+    const app = new FakePublicApp();
+    const publisher = publisherOn(app);
+    const { service: showcases } = service(app, publisher);
+    const tenants = await Promise.all(
+      [site, other].map(async (showcaseId) => (await repo.get(showcaseId))!.tenantId),
+    );
+    const [tenantId, otherTenant] = tenants;
+    publisher.start();
+    for (const showcaseId of [site, other]) await showcases.publish(showcaseId, id);
+    await until(async () => (await rows()).every((row) => row.status === 'published'));
+    expect(app.liveTenants().toSorted()).toEqual(tenants.toSorted());
+
+    // Republish all forgets what was pushed; both are archived before anything was sent again.
+    await publisher.stop();
+    for (const showcaseId of [site, other]) {
+      await showcases.republishAll(showcaseId);
+      await showcases.archive(showcaseId);
+      expect(await repo.get(showcaseId)).toMatchObject({
+        status: 'archived',
+        pushedRevision: null,
+      });
+    }
+
+    // While the public app does not confirm the deletion, the showcase and its ledger stay.
+    app.before = (request) => {
+      if (request.kind === 'deleteTenant')
+        throw new ShowcaseApiError(503, 'internal', 'internal: busy');
+    };
+    await expect(showcases.remove(site)).rejects.toThrow(UserError);
+    expect(await repo.get(site)).toMatchObject({ status: 'archived' });
+    expect(await rows(site)).toHaveLength(1);
+    expect(app.liveTenants()).toContain(tenantId);
+    app.before = () => {};
+
+    // The publisher takes the site down, and sees it gone, although nothing says it ever was up.
+    app.log.length = 0;
+    publisher.start();
+    await until(async () => (await repo.unsynced()).length === 0);
+    expect(app.tenants.get(tenantId!)).toMatchObject({ status: 'archived', deleted: false });
+    expect(app.tenants.get(otherTenant!)).toMatchObject({ status: 'archived' });
+    expect(app.liveTenants()).toEqual([]);
+    expect(
+      app.log.filter((request) => 'tenantId' in request && request.tenantId === tenantId),
+    ).toEqual([{ kind: 'putTenant', tenantId }]);
+    expect(app.log.filter((request) => request.kind === 'publicStatus')).toHaveLength(2);
+    await publisher.stop();
+
+    // Deleted there first, at a revision above every push; then here.
+    const { configGeneration } = (await repo.get(site))!;
+    await showcases.remove(site);
+    expect(app.log.at(-1)).toEqual({
+      kind: 'deleteTenant',
+      tenantId,
+      revision: configGeneration + 1,
+    });
+    expect(app.tenants.get(tenantId!)).toMatchObject({ deleted: true });
+    expect(app.liveKeys(tenantId!)).toEqual([]);
+    expect(await repo.get(site)).toBeNull();
+    expect(await rows(site)).toEqual([]);
+  });
+
+  it('deletes a showcase in the public app that was never seen to arrive there', async () => {
+    const source = await channel();
+    const site = await showcase([whole(source)], { pushed: false });
+    const id = await post(source);
+    const app = new FakePublicApp();
+    const publisher = publisherOn(app);
+    const { service: showcases } = service(app, publisher);
+    const { tenantId } = (await repo.get(site))!;
+    publisher.start();
+    await showcases.publish(site, id);
+    await until(async () => (await rowOf(site, id))!.status === 'published');
+    await publisher.stop();
+    // Open for readers, and the record of it gone; archived and deleted without another push.
+    await showcases.republishAll(site);
+    await showcases.archive(site);
+    expect(app.liveTenants()).toEqual([tenantId]);
+    await showcases.remove(site);
+    expect(app.liveTenants()).toEqual([]);
+    expect(app.tenants.get(tenantId)).toMatchObject({ deleted: true });
+    expect(app.liveKeys(tenantId)).toEqual([]);
+    expect(await repo.get(site)).toBeNull();
+  });
+
+  it('takes down what was published by rule once its source is no longer one', async () => {
+    const [kept, gone] = [await channel(), await channel()];
+    const site = await showcase([whole(kept), whole(gone)], { pushed: false });
+    const [staying, leaving] = [await post(kept), await post(gone)];
+    const app = new FakePublicApp();
+    const publisher = publisherOn(app);
+    const { service: showcases } = service(app, publisher);
+    const { tenantId } = (await repo.get(site))!;
+    publisher.start();
+    expect(await showcases.backfill(site)).toBe(2);
+    await until(async () => (await rows(site)).every((row) => row.status === 'published'));
+    const keys = {
+      staying: (await rowOf(site, staying))!.itemKey,
+      leaving: (await rowOf(site, leaving))!.itemKey,
+    };
+    expect(app.liveKeys(tenantId).toSorted()).toEqual(Object.values(keys).toSorted());
+
+    // The publisher is told, so the entry does not stay up until its next idle look.
+    const told = vi.spyOn(publisher, 'wake');
+    await showcases.setSources(site, [whole(kept)]);
+    expect(told).toHaveBeenCalledTimes(1);
+    await until(async () => (await rowOf(site, leaving))!.remoteRevision === null);
+    expect(await rowOf(site, leaving)).toMatchObject({
+      status: 'skipped',
+      skipReason: 'Its channel or topic is not a source of this showcase',
+      dirty: false,
+    });
+    expect(app.itemOf(tenantId, keys.leaving)).toMatchObject({ deleted: true });
+    expect(app.liveKeys(tenantId)).toEqual([keys.staying]);
+    expect(await rowOf(site, staying)).toMatchObject({ status: 'published', generation: 1 });
+    expect(app.violations).toEqual([]);
   });
 });

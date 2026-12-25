@@ -37,25 +37,33 @@ function request(badge: PublishBadge, state: PublishState) {
   };
 }
 
+/** Seconds until a button looks again after a click, and the longest it waits between looks. */
+const FIRST_LOOK = 4;
+const LONGEST_WAIT = 60;
+
 /**
  * A post's Publish control: nothing for a post no showcase takes, one button that publishes or
- * unpublishes for a single showcase, a small menu for several. `settle` looks once more a few
- * seconds after a click, when the publisher has usually finished.
+ * unpublishes for a single showcase, a small menu for several. `settle` (after a click) looks
+ * again while something is under way, until nothing is: a few seconds later at first, when the
+ * publisher has usually finished, then at twice the last wait (`waited`, in seconds), so a
+ * publisher that is paused is not asked every few seconds. A button at rest does not look.
  */
 export function PublishButton(props: {
   postId: number;
   badges: PublishBadge[] | undefined;
   settle?: boolean;
+  waited?: number;
 }) {
-  const { postId, badges = [], settle = false } = props;
+  const { postId, badges = [], settle = false, waited = 0 } = props;
   if (badges.length === 0) return null;
   const states = badges.map(publishState);
   const shown = ORDER.find((state) => states.includes(state)) ?? 'none';
+  const wait = Math.min(Math.max(Math.round(waited) * 2, FIRST_LOOK), LONGEST_WAIT);
   const again =
     settle && states.some((state) => state === 'pending' || state === 'withdrawing')
       ? {
-          'hx-get': `/posts/${postId}/publish`,
-          'hx-trigger': 'load delay:4s',
+          'hx-get': `/posts/${postId}/publish?waited=${wait}`,
+          'hx-trigger': `load delay:${wait}s`,
           'hx-target': 'this',
           'hx-swap': 'outerHTML',
         }

@@ -1,4 +1,4 @@
-import { sql, type Kysely } from 'kysely';
+import { type Kysely, type RawBuilder, sql } from 'kysely';
 import { PRIORITY } from '../domain/showcase.js';
 import type { DB } from './generated.js';
 
@@ -57,7 +57,8 @@ export async function markAnalyzed(tx: Kysely<DB>, postId: number): Promise<numb
 }
 
 /**
- * Before a channel is deleted, in the same transaction: the entries of its posts are withheld
+ * Before a channel is deleted, in the same transaction and after its posts were locked (the order
+ * every writer keeps: a post, then its entries): the entries of its posts are withheld
  * ahead of other work and taken from any publisher working on them, and a showcase about to lose
  * its last source is paused, which takes its other entries from their publishers too. The rows
  * keep their key and revision, so the publisher can still withdraw them once the posts are gone.
@@ -96,17 +97,10 @@ export async function withdrawChannel(tx: Kysely<DB>, channelId: number): Promis
 }
 
 /**
- * A category was renamed or is about to be deleted (same transaction): the entries of the posts
- * carrying it are derived again, since rules and mappings name categories. Call it while the posts
- * carry `name`. Frozen and withheld entries stay as they are.
+ * The update that derives the entries of `postIds` (an `int[]` expression) again; frozen and
+ * withheld ones stay as they are. For a statement that changes those posts first: a writer locks a
+ * post before its entries, as `markAnalyzed` does after the post's `done`, or two of them deadlock.
  */
-export async function markCategory(tx: Kysely<DB>, name: string): Promise<number> {
-  const { rows } = await sql<{ marked: number }>`
-    with bumped as (
-      update showcase_items set generation = generation + 1, ${requeued(PRIORITY.backfill)}
-      where not frozen and intent <> 'withhold' and post_id in (
-        select id from posts where categories @> array[${name}]::text[])
-      returning 1)
-    select count(*)::int as marked from bumped`.execute(tx);
-  return rows[0]?.marked ?? 0;
-}
+export const rederivePosts = (postIds: RawBuilder<unknown>) => sql`
+  update showcase_items set generation = generation + 1, ${requeued(PRIORITY.backfill)}
+  where not frozen and intent <> 'withhold' and post_id = any(${postIds})`;

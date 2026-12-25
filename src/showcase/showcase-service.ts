@@ -156,7 +156,10 @@ export interface SourceTopic {
 
 export interface ShowcaseServiceDeps {
   repo: ShowcaseRepo;
-  client: Pick<ShowcaseClient, 'platform' | 'previewLink' | 'state' | 'deleteTenant'>;
+  client: Pick<
+    ShowcaseClient,
+    'isConfigured' | 'platform' | 'previewLink' | 'state' | 'deleteTenant'
+  >;
   publisher: Pick<ShowcasePublisher, 'wake' | 'resume' | 'syncNow' | 'stats'>;
   images: Pick<ShowcaseImages, 'add'>;
   llms: Pick<LlmRegistry, 'get'>;
@@ -272,9 +275,13 @@ export class ShowcaseService {
     };
   }
 
-  /** Replaces a showcase's sources: whole channels (`topicId` null) or single topics of one. */
+  /**
+   * Replaces a showcase's sources: whole channels (`topicId` null) or single topics of one. The
+   * entries published by rule from a source that is dropped are withdrawn.
+   */
   async setSources(id: number, sources: SourceRef[]): Promise<void> {
-    await this.repo.setSources(id, checkedSources(sources));
+    const withdrawn = await this.repo.setSources(id, checkedSources(sources));
+    if (withdrawn > 0) this.deps.publisher.wake();
   }
 
   /** Moves the showcase to another subdomain; the public app follows at the next push. */
@@ -340,17 +347,28 @@ export class ShowcaseService {
 
   /**
    * A link that shows the draft site for 24 hours. Pushes the draft first and waits for it, so
-   * the link shows what the editor shows.
+   * the link shows what the editor shows. The link is handed to a browser, so it has to lead to
+   * the showcase's own public address, as the public app reported it with the push: anything else
+   * is refused with a `UserError`.
    */
   async previewLink(id: number): Promise<PreviewLinkResponse> {
     const showcase = await this.repo.get(id);
     if (!showcase) throw new UserError('This showcase does not exist');
+    let link: PreviewLinkResponse;
+    let pushed: Showcase | null;
     try {
       await this.deps.publisher.syncNow(id);
-      return await this.deps.client.previewLink(showcase.tenantId);
+      // The push may just have told the address for the first time.
+      [link, pushed] = await Promise.all([
+        this.deps.client.previewLink(showcase.tenantId),
+        this.repo.get(id),
+      ]);
     } catch (error) {
       throw explained(error);
     }
+    if (!pushed?.siteUrl || !leadsTo(link.url, pushed.siteUrl))
+      throw new UserError('The showcase answered with a preview link that is not on its own site');
+    return link;
   }
 
   /**
@@ -396,15 +414,28 @@ export class ShowcaseService {
 
   /**
    * Deletes an archived showcase: from the public app first (everything it holds of it), then
-   * here, which frees the subdomain.
+   * here, which frees the subdomain. The public app is always asked, whatever is recorded of
+   * earlier pushes: the record can be behind it, and it notes the deletion of a showcase it never
+   * saw, so a late push cannot bring one back. While it has not confirmed, the showcase and its
+   * ledger stay here. Only a showcase nothing was ever sent of goes without it, when no public
+   * app is set up at all.
    */
   async remove(id: number): Promise<void> {
     const showcase = await this.repo.get(id);
     if (!showcase) return;
     if (showcase.status !== 'archived') throw new UserError('Archive the showcase first');
-    if (showcase.pushedRevision !== null) {
+    const { client } = this.deps;
+    const unsent = showcase.pushedRevision === null && showcase.siteUrl === null;
+    if (!unsent || (await client.isConfigured())) {
       try {
-        await this.deps.client.deleteTenant(showcase.tenantId, showcase.configGeneration + 1);
+        await client.deleteTenant(showcase.tenantId, showcase.configGeneration + 1).catch(
+          // The public app is ahead (a restored database on this side): delete above it.
+          (error: unknown) => {
+            const ahead = error instanceof ShowcaseApiError && error.code === 'stale_revision';
+            if (!ahead || error.currentRevision === undefined) throw error;
+            return client.deleteTenant(showcase.tenantId, error.currentRevision + 1);
+          },
+        );
       } catch (error) {
         const unknown = error instanceof ShowcaseApiError && error.code === 'not_found';
         if (!unknown) throw explained(error);
@@ -435,13 +466,19 @@ export class ShowcaseService {
 
   /**
    * The Publish button of a post: publishes it on the showcase whatever the rules and the fit
-   * check say. Returns the entry's key.
+   * check say. Returns the entry's key. A post without a finished analysis has nothing to publish
+   * and is refused with a `UserError`.
    */
   async publish(showcaseId: number, postId: number): Promise<string> {
-    const key = await this.repo.publish(showcaseId, postId);
-    if (key === null) throw new UserError('This post or showcase does not exist');
+    const outcome = await this.repo.publish(showcaseId, postId);
+    if ('refused' in outcome)
+      throw new UserError(
+        outcome.refused === 'unanalyzed'
+          ? 'This post has no finished analysis yet; publish it once it is analyzed'
+          : 'This post or showcase does not exist',
+      );
     this.deps.publisher.wake();
-    return key;
+    return outcome.itemKey;
   }
 
   /** Withdraws an entry and keeps it from being published again by itself. */
@@ -753,6 +790,28 @@ export class ShowcaseService {
         .map((facts) => facts.postId),
     };
   }
+}
+
+/**
+ * Whether `link` is a web page of the site at `siteUrl`: the same origin, and under the site's
+ * path when the public app serves every showcase from one host (`/s/<slug>`).
+ */
+function leadsTo(link: string, siteUrl: string): boolean {
+  let target: URL;
+  let site: URL;
+  try {
+    target = new URL(link);
+    site = new URL(siteUrl);
+  } catch {
+    return false;
+  }
+  // Only these have an origin to compare: a `javascript:` or `data:` address has none.
+  if (!['https:', 'http:'].includes(site.protocol)) return false;
+  const base = site.pathname.replace(/\/+$/u, '');
+  return (
+    target.origin === site.origin &&
+    (target.pathname === base || target.pathname.startsWith(`${base}/`))
+  );
 }
 
 /** A stored config that still reads as one; null otherwise. */

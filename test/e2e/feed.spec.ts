@@ -1140,8 +1140,11 @@ test('a showcase is made from a channel, designed in the browser and shown where
   await dialog.getByRole('button', { name: 'Add a source' }).click();
   await expect(dialog.locator('.source-rows [data-row]')).toHaveCount(2);
   await dialog.locator('.source-rows [data-row]').last().getByLabel('Remove').click();
-  await dialog.getByRole('button', { name: 'Create', exact: true }).click();
+  // Enter presses the first submit button: the plain Create, which asks no agent.
+  await expect(dialog.getByRole('button', { name: 'Create', exact: true })).toBeVisible();
+  await dialog.getByLabel('Site name').press('Enter');
   await expect(page).toHaveURL(/\/showcases\/\d+\/design$/);
+  await expect(page.locator('#draft-status')).not.toHaveAttribute('data-status');
 
   // A preset fills in its colors; home blocks are added and moved before saving.
   const form = page.locator('#design-form');
@@ -1170,6 +1173,45 @@ test('a showcase is made from a channel, designed in the browser and shown where
   await page.goto(`/channels/${channelId}`);
   await page.getByRole('link', { name: 'Showcase e2e-site' }).click();
   await expect(page.locator('.showcase-title')).toHaveText('e2e-site');
+  // Preview asks for its link with a write, and the link takes the button's place. No public app
+  // runs here, so the answer is given in its stead.
+  const asked: string[] = [];
+  await page.route('**/showcases/*/preview', async (route) => {
+    const request = route.request();
+    asked.push(`${request.method()} ${request.headers()['hx-request']}`);
+    await route.fulfill({
+      contentType: 'text/html',
+      body: '<a class="btn" href="https://e2e-site.e2e.invalid/?preview=t" target="_blank" rel="noopener noreferrer">Open preview</a>',
+    });
+  });
+  await page.getByRole('button', { name: 'Preview' }).click();
+  await expect(page.getByRole('link', { name: 'Open preview' })).toHaveAttribute(
+    'target',
+    '_blank',
+  );
+  await expect(page.getByRole('button', { name: 'Preview' })).toHaveCount(0);
+  expect(asked).toEqual(['POST true']);
+  await page.unroute('**/showcases/*/preview');
   await page.goto('/jobs/publishing');
   await expect(page.locator('#publishing-board')).toContainText('Paused: unconfigured');
+
+  // The ingest key is for one address: a path may change under it, another origin starts without.
+  await page.goto('/admin');
+  const setting = (id: string) => page.locator('form.setting', { has: page.locator(`#${id}`) });
+  const key = setting('showcase_ingest_key');
+  await saveSetting(page, 'showcase_url', 'https://ingest.e2e.invalid/api');
+  await saveSetting(page, 'showcase_ingest_key', 'e2e-key');
+  await saveSetting(page, 'showcase_url', 'https://ingest.e2e.invalid/v2');
+  await expect(key.locator('.dot.on')).toBeVisible();
+  await saveSetting(page, 'showcase_url', 'https://elsewhere.e2e.invalid/v2');
+  await expect(key.locator('input[name=value]')).toHaveAttribute('placeholder', 'Not set');
+  await expect(key.locator('.dot.on')).toHaveCount(0);
+  await expect(page.locator('#toast')).toContainText('Ingest key cleared');
+  await page.reload();
+  await expect(key.locator('input[name=value]')).toHaveAttribute('placeholder', 'Not set');
+  await expect(setting('showcase_url').locator('input[name=value]')).toHaveValue(
+    'https://elsewhere.e2e.invalid/v2',
+  );
+  await setting('showcase_url').getByRole('button', { name: 'Clear Showcase URL' }).click();
+  await expect(setting('showcase_url').locator('.dot.on')).toHaveCount(0);
 });

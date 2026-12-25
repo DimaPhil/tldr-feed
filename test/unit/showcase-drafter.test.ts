@@ -230,6 +230,42 @@ describe('ShowcaseDrafter', () => {
     expect(repo.addItems).not.toHaveBeenCalled();
   });
 
+  it('never lets the agent widen the links to sources', async () => {
+    type Links = ShowcaseConfigV1['site']['item']['sourceLinks'];
+    const answering = (links: Links) =>
+      proposal((config) => {
+        config.site.item.sourceLinks = links;
+      });
+    const saved = async (stored: Links | null, answer: Links, baseRevision: number | null) => {
+      const current = stored === null ? null : presetConfig('Cooking');
+      if (current && stored) current.site.item.sourceLinks = stored;
+      const { llm, repo, drafter, signal } = harness('live', current);
+      llm.answers = [answering(answer)];
+      expect(await drafter.run({ ...claim, baseRevision }, signal)).toBe(true);
+      return (repo.completeDraft.mock.calls[0]![1].config as ShowcaseConfigV1).site.item
+        .sourceLinks;
+    };
+    // A new draft links to public YouTube videos at most, and to less when the operator said so.
+    expect(await saved(null, 'all', null)).toBe('public-youtube');
+    expect(await saved('public-youtube', 'all', null)).toBe('public-youtube');
+    expect(await saved('all', 'all', null)).toBe('public-youtube');
+    expect(await saved('none', 'all', null)).toBe('none');
+    expect(await saved('none', 'public-youtube', null)).toBe('none');
+    expect(await saved('public-youtube', 'none', null)).toBe('none');
+    // A refinement keeps what its base says, whatever the agent answers.
+    expect(await saved('none', 'all', 1)).toBe('none');
+    expect(await saved('public-youtube', 'all', 1)).toBe('public-youtube');
+    expect(await saved('all', 'none', 1)).toBe('all');
+    // The same rule, straight from the check.
+    const agent = { provider: 'codex', model: 'm' };
+    const all = structuredClone(cookbook);
+    all.site.item.sourceLinks = 'all';
+    expect(checkDraft(all, evidence, null, agent)).toMatchObject({
+      ok: true,
+      config: { site: { item: { sourceLinks: 'public-youtube' } } },
+    });
+  });
+
   it('retries when the agent is busy, fails for good otherwise, and stops when its claim is lost', async () => {
     const busy = harness();
     busy.llm.answers = [new TransientError('agent busy')];

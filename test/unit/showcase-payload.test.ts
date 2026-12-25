@@ -299,7 +299,7 @@ describe('the published entry', () => {
   it('links to the source only as far as the showcase allows', () => {
     const telegram = videoPost({
       channelProvider: 'telegram',
-      url: 'https://t.me/c/123/45',
+      url: 'https://t.me/workshop/45',
       media: [],
     });
     expect(sourceOf('none', videoPost(), false)).toEqual({ provider: 'youtube', channelTitle: '' });
@@ -307,7 +307,7 @@ describe('the published entry', () => {
       provider: 'telegram',
       channelTitle: 'Workshop',
     });
-    expect(sourceOf('all', telegram)).toMatchObject({ url: 'https://t.me/c/123/45' });
+    expect(sourceOf('all', telegram)).toMatchObject({ url: 'https://t.me/workshop/45' });
     expect(sourceOf('all', videoPost({ url: 'http://insecure.example/x', media: [] }))).toEqual({
       provider: 'youtube',
       channelTitle: 'Workshop',
@@ -315,6 +315,68 @@ describe('the published entry', () => {
     expect(
       sourceOf('all', videoPost({ url: 'javascript:alert(1)', media: [] })).url,
     ).toBeUndefined();
+  });
+
+  it('never links to a private or signed address, even when every source is linked', () => {
+    const linked = (url: string) => sourceOf('all', videoPost({ url, media: [] })).url;
+    for (const url of [
+      'https://t.me/workshop/45',
+      'https://t.me/s/workshop/45?single',
+      'https://x.com/workshop/status/1890000000000000000?s=20&t=abc',
+      'https://www.youtube.com/watch?v=dQw4w9WgXcQ&t=42s',
+      'https://www.instagram.com/p/Cabc123/',
+      'https://blog.example/posts/channels/?page=2',
+      'https://discord.com/invite/workshop',
+      'https://example.com/c/123/45',
+    ])
+      expect(linked(url), url).toBe(url);
+    for (const url of [
+      // Private Telegram chats and invitations.
+      'https://t.me/c/1234567890/45',
+      'https://t.me/c/1234567890/7/45',
+      'https://T.ME/c/1234567890/45',
+      'https://telegram.me/c/1234567890/45',
+      'https://t.me/+AbCdEfGhIjK',
+      'https://t.me/joinchat/AbCdEfGhIjK',
+      // Discord messages: for members of the server.
+      'https://discord.com/channels/111/222/333',
+      'https://discordapp.com/channels/111/222/333',
+      'https://ptb.discord.com/channels/111/222',
+      'https://canary.discordapp.com/channels/@me/222/333',
+      // Signed and expiring addresses, and whatever carries a token.
+      'https://cdn.discordapp.com/attachments/1/2/a.png?ex=66aa&is=66bb&hm=abcdef',
+      'https://bucket.s3.amazonaws.com/a.mp4?X-Amz-Algorithm=AWS4&X-Amz-Signature=abc',
+      'https://bucket.s3.amazonaws.com/a.mp4?x-amz-credential=abc',
+      'https://storage.googleapis.com/b/a.mp4?X-Goog-Signature=abc',
+      'https://d1.cloudfront.net/a.mp4?Expires=1&Policy=abc&Key-Pair-Id=K1',
+      'https://account.blob.core.windows.net/c/a.mp4?sv=2024&sig=abc',
+      'https://files.example/a?Signature=abc',
+      'https://files.example/a?token=abc',
+      'https://files.example/a?TOKEN=abc',
+      'https://files.example/a?page=1&auth=abc',
+      'https://files.example/a?key=abc',
+      'https://files.example/a?access_token=abc',
+      'https://files.example/a?api_key=abc',
+      // Not an open https address at all.
+      'https://user:pw@files.example/a',
+      'http://t.me/workshop/45',
+    ])
+      expect(linked(url), url).toBeUndefined();
+    // Whatever the post's own address, a public YouTube video it shows is still linked.
+    const privateChat = videoPost({ channelProvider: 'telegram', url: 'https://t.me/c/123/45' });
+    expect(sourceOf('all', privateChat)).toEqual({
+      provider: 'telegram',
+      channelTitle: 'Workshop',
+      videoUrl: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+    });
+    // Nothing of a withheld address is published anywhere in the entry.
+    const entry = build(
+      videoPost({ url: 'https://discord.com/channels/111/222/333', media: [] }),
+      config((value) => {
+        value.site.item.sourceLinks = 'all';
+      }),
+    );
+    expect(JSON.stringify(entry)).not.toContain('discord.com');
   });
 
   it('keeps each video’s clock in an album and drops positions that mean nothing', () => {

@@ -307,21 +307,37 @@ export class ShowcaseRepo {
   }
 
   /**
-   * Replaces a showcase's sources; entries are judged against them at their next derivation. Two
-   * statements: what is dropped must be gone before the rule "whole or by topics" sees the rest.
+   * Replaces a showcase's sources, one change at a time per showcase. When a source is dropped, the
+   * automatic entries whose post no longer comes from a source become work ahead of everything
+   * else, so the publisher withdraws them; frozen ones and the ones published by hand stay. Three
+   * statements: the lock is taken before the others look, and what is dropped must be gone before
+   * the rule "whole or by topics" sees the rest. Returns how many entries became work.
    */
-  async setSources(id: number, sources: SourceRef[]): Promise<void> {
+  async setSources(id: number, sources: SourceRef[]): Promise<number> {
     const rows = sources.map((source) => ({
       channel_id: source.channelId,
       topic_id: source.topicId,
     }));
     const wanted = sql`jsonb_to_recordset(${json(rows)}) as wanted(channel_id int, topic_id int)`;
     try {
-      await this.db.transaction().execute(async (tx) => {
-        await sql`
-          delete from showcase_sources old where old.showcase_id = ${id} and not exists (
-            select 1 from ${wanted} where wanted.channel_id = old.channel_id
-              and wanted.topic_id is not distinct from old.topic_id)`.execute(tx);
+      return await this.db.transaction().execute(async (tx) => {
+        await sql`select id from showcases where id = ${id} for update`.execute(tx);
+        const dropped = await sql<{ marked: number }>`
+          with dropped as (
+            delete from showcase_sources old where old.showcase_id = ${id} and not exists (
+              select 1 from ${wanted} where wanted.channel_id = old.channel_id
+                and wanted.topic_id is not distinct from old.topic_id)
+            returning 1),
+          bumped as (
+            update showcase_items set ${bump(PRIORITY.withdraw)}
+            where exists (select 1 from dropped) and showcase_id = ${id}
+              and intent = 'auto' and not frozen
+              and exists (
+                select 1 from posts p where p.id = showcase_items.post_id and not exists (
+                  select 1 from ${wanted} where wanted.channel_id = p.channel_id
+                    and (wanted.topic_id is null or wanted.topic_id = p.topic_id)))
+            returning 1)
+          select count(*)::int as marked from bumped`.execute(tx);
         await sql`
           insert into showcase_sources (showcase_id, channel_id, topic_id)
           select ${id}, wanted.channel_id, wanted.topic_id from ${wanted}
@@ -329,6 +345,7 @@ export class ShowcaseRepo {
             select 1 from showcase_sources old where old.showcase_id = ${id}
               and old.channel_id = wanted.channel_id
               and old.topic_id is not distinct from wanted.topic_id)`.execute(tx);
+        return dropped.rows[0]?.marked ?? 0;
       });
     } catch (error) {
       throw sourceError(error);
@@ -338,29 +355,30 @@ export class ShowcaseRepo {
   /**
    * Adds a config revision as the showcase's draft, and as what readers see when `publish` is
    * given; with `bumpItems`, every entry that is neither frozen nor withheld is derived again.
-   * One statement. Returns the revision's number, or null when the showcase does not exist.
+   * One statement. The revision's number comes from the showcase's row (`preview_revision` is
+   * always the newest one), whose lock makes revisions saved at the same time wait for each other:
+   * a `max(revision) + 1` would be read from before the wait and collide. Returns the number, or
+   * null when the showcase does not exist.
    */
   async addRevision(id: number, input: NewRevision): Promise<number | null> {
     const publish = input.publish !== null;
     const { rows } = await sql<{ revision: number }>`
-      with next as (
-        select s.id, coalesce(max(c.revision), 0) + 1 as revision
-        from showcases s left join showcase_configs c on c.showcase_id = s.id
-        where s.id = ${id} group by s.id),
-      added as (
-        insert into showcase_configs (showcase_id, revision, schema_version, config, origin, note)
-        select id, revision, ${input.schemaVersion}, ${json(input.config)}, ${input.origin},
-          ${input.note}
-        from next returning showcase_id, revision),
-      moved as (
-        update showcases s set preview_revision = added.revision,
-          live_revision = case when ${publish} then added.revision else s.live_revision end,
+      with moved as (
+        update showcases s set preview_revision = coalesce(s.preview_revision, 0) + 1,
+          live_revision = case when ${publish} then coalesce(s.preview_revision, 0) + 1
+            else s.live_revision end,
           auto_publish = case when ${publish} then ${input.publish?.autoPublish ?? false}
             else s.auto_publish end,
           auto_since = case when ${publish} then ${input.publish?.autoSince ?? null}::timestamptz
             else s.auto_since end,
           config_generation = s.config_generation + 1, sync_error = null, updated_at = now()
-        from added where s.id = added.showcase_id),
+        where s.id = ${id}
+        returning s.id, s.preview_revision as revision),
+      added as (
+        insert into showcase_configs (showcase_id, revision, schema_version, config, origin, note)
+        select id, revision, ${input.schemaVersion}, ${json(input.config)}, ${input.origin},
+          ${input.note}
+        from moved returning revision),
       bumped as (
         update showcase_items set generation = generation + 1, ${requeued(PRIORITY.backfill)}
         where ${input.bumpItems} and showcase_id = ${id} and post_id is not null
@@ -450,7 +468,10 @@ export class ShowcaseRepo {
     }
   }
 
-  /** Forgets a showcase with its ledger; the caller removed it from the public app first. */
+  /**
+   * Forgets a showcase with its ledger. Only once the public app deleted it: afterwards nothing
+   * here knows what is still to be taken down.
+   */
   async delete(id: number): Promise<void> {
     await this.db.deleteFrom('showcases').where('id', '=', id).execute();
   }
@@ -473,7 +494,9 @@ export class ShowcaseRepo {
 
   /**
    * Records what pushes left in the public app, all in one statement. A showcase that changed
-   * since its push started keeps what it had: it is pushed again anyway.
+   * since its push started keeps what it had: it is pushed again anyway. So does one whose
+   * generation another push already brought home: the slower of two pushes of one generation (an
+   * operator's `syncNow` beside the round) must not undo what the faster one recorded.
    */
   async savePushes(pushes: TenantPush[]): Promise<void> {
     if (pushes.length === 0) return;
@@ -503,7 +526,8 @@ export class ShowcaseRepo {
       from jsonb_to_recordset(${json(rows)}) as r(
         id int, generation int, revision int, slug text, status text, live_site text,
         preview_site text, site_url text, caught_up boolean, sync_error text, raise_above int)
-      where s.id = r.id and s.config_generation = r.generation`.execute(this.db);
+      where s.id = r.id and s.config_generation = r.generation
+        and s.observed_config_generation < r.generation`.execute(this.db);
   }
 
   /**
@@ -552,19 +576,20 @@ export class ShowcaseRepo {
   /**
    * Time until there may be work for the publisher: an item or a draft is due, or the lease of one
    * taken by a run that died expires; null when nothing waits. `exceptDraft`: the draft this
-   * process is writing.
+   * process is writing. `draftsOnly`: items do not count (the publisher sends nothing just now).
    */
   async msUntilNext(
     leaseMs: number,
     draftLeaseMs: number,
     exceptDraft: number | null,
+    draftsOnly = false,
   ): Promise<number | null> {
     const { rows } = await sql<{ ms: number | null }>`
       select (extract(epoch from least(
         (select min(case when i.claimed_at >= now() - ${interval(leaseMs)}
             then i.claimed_at + ${interval(leaseMs)} else coalesce(i.retry_at, now()) end)
           from showcase_items i join showcases s on s.id = i.showcase_id
-          where ${CLAIMABLE}),
+          where not ${draftsOnly} and ${CLAIMABLE}),
         (select min(case when d.status = 'queued' then coalesce(d.retry_at, now())
             else d.claimed_at + ${interval(draftLeaseMs)} end)
           from showcase_drafts d
@@ -781,31 +806,44 @@ export class ShowcaseRepo {
 
   /**
    * Publishes a post on a showcase by hand, whatever the rules say: its row is made or changed to
-   * `publish` and becomes work ahead of automatic items. Returns the row's key; null when the
-   * post does not exist.
+   * `publish` and becomes work ahead of automatic items. One statement. `unanalyzed`: the post has
+   * no analysis to publish, and nothing changed; `missing`: the post or the showcase does not exist.
    */
-  async publish(showcaseId: number, postId: number): Promise<string | null> {
-    const { rows } = await sql<{ itemKey: string }>`
-      with existing as (
+  async publish(
+    showcaseId: number,
+    postId: number,
+  ): Promise<{ itemKey: string } | { refused: 'unanalyzed' | 'missing' }> {
+    const { rows } = await sql<{ itemKey: string | null }>`
+      with post as (
+        select p.id, p.external_id, c.provider, c.external_id as channel_external_id,
+          (p.summary is not null) as analyzed
+        from posts p join channels c on c.id = p.channel_id
+        where p.id = ${postId}),
+      existing as (
         update showcase_items set intent = 'publish', manual_exception = false,
           update_available = false, skip_reason = null, generation = generation + 1,
           ${requeued(PRIORITY.manual)}
-        where showcase_id = ${showcaseId} and post_id = ${postId}
+        where showcase_id = ${showcaseId}
+          and post_id = (select id from post where analyzed)
         returning item_key),
       added as (
         insert into showcase_items (showcase_id, item_key, post_id, intent, priority)
-        select ${showcaseId}, showcase_item_key(c.provider, c.external_id, p.external_id), p.id,
+        select ${showcaseId},
+          showcase_item_key(post.provider, post.channel_external_id, post.external_id), post.id,
           'publish', ${PRIORITY.manual}
-        from posts p join channels c on c.id = p.channel_id
-        where p.id = ${postId} and not exists (select 1 from existing)
+        from post
+        where post.analyzed and not exists (select 1 from existing)
           and exists (select 1 from showcases where id = ${showcaseId})
         on conflict (showcase_id, item_key) do update set
           post_id = excluded.post_id, intent = 'publish', manual_exception = false,
           generation = showcase_items.generation + 1, ${requeued(PRIORITY.manual)}
         where showcase_items.post_id is null
         returning item_key)
-      select item_key from existing union all select item_key from added`.execute(this.db);
-    return rows[0]?.itemKey ?? null;
+      select item_key from existing union all select item_key from added
+      union all select null from post where not analyzed`.execute(this.db);
+    const row = rows[0];
+    if (!row) return { refused: 'missing' };
+    return row.itemKey === null ? { refused: 'unanalyzed' } : { itemKey: row.itemKey };
   }
 
   /** Applies a change made by hand to one row; false when the row does not exist. */
@@ -841,9 +879,10 @@ export class ShowcaseRepo {
               queued_at = case when update_available then now() else queued_at end`;
         break;
       case 'acceptUpdate':
-        // Forgetting what the entry was derived from makes the next run derive it anew.
+        // Forgetting what the entry was derived from makes the next run derive it anew, a frozen
+        // one too. The entry itself stays: it is what remains public if that run comes to nothing.
         set = sql`update_available = false, skip_reason = null, derived_input_hash = null,
-          derived = case when frozen then null else derived end, ${bump(PRIORITY.manual)}`;
+          ${bump(PRIORITY.manual)}`;
         break;
       case 'overrides':
         set = sql`overrides = ${json(change.overrides)}, ${bump(PRIORITY.manual)}`;
@@ -1176,8 +1215,11 @@ export class ShowcaseRepo {
   }
 
   /**
-   * Saves what a draft wrote as the showcase's new draft revision and ends the draft. Returns the
-   * revision; null when the claim was lost, and nothing is saved then.
+   * Saves what a draft wrote as the showcase's new draft revision and ends the draft; numbered
+   * like `addRevision`. The entries of a showcase that is still a draft follow its draft config,
+   * so they are derived again (not the frozen and withheld ones) and a preview shows them as the
+   * new config makes them. Returns the revision; null when the claim was lost, and nothing is
+   * saved then.
    */
   async completeDraft(
     claim: DraftClaim,
@@ -1188,23 +1230,24 @@ export class ShowcaseRepo {
         select d.id, d.showcase_id from showcase_drafts d
         where d.id = ${claim.id} and d.status = 'running' and d.claim_token = ${claim.claimToken}
         for update),
-      next as (
-        select draft.showcase_id, coalesce(max(c.revision), 0) + 1 as revision
-        from draft left join showcase_configs c on c.showcase_id = draft.showcase_id
-        group by draft.showcase_id),
+      moved as (
+        update showcases s set preview_revision = coalesce(s.preview_revision, 0) + 1,
+          config_generation = s.config_generation + 1, sync_error = null, updated_at = now()
+        from draft where s.id = draft.showcase_id
+        returning s.id as showcase_id, s.preview_revision as revision, s.live_revision),
       added as (
         insert into showcase_configs (showcase_id, revision, schema_version, config, origin, note)
         select showcase_id, revision, ${revision.schemaVersion}, ${json(revision.config)},
           ${revision.origin}, ${revision.note}
-        from next returning showcase_id, revision),
-      moved as (
-        update showcases s set preview_revision = added.revision,
-          config_generation = s.config_generation + 1, sync_error = null, updated_at = now()
-        from added where s.id = added.showcase_id),
+        from moved returning revision),
       done as (
         update showcase_drafts d set status = 'done', claimed_at = null, error = null,
           result_revision = added.revision, finished_at = now()
-        from added where d.id = ${claim.id})
+        from added where d.id = ${claim.id}),
+      bumped as (
+        update showcase_items set generation = generation + 1, ${requeued(PRIORITY.backfill)}
+        where showcase_id in (select showcase_id from moved where live_revision is null)
+          and post_id is not null and not frozen and intent <> 'withhold')
       select revision from added`.execute(this.db);
     return rows[0]?.revision ?? null;
   }

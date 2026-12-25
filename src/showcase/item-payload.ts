@@ -55,12 +55,34 @@ function plain(text: string): string {
     .trim();
 }
 
-/** A public `https:` link without credentials, or nothing. */
+const TELEGRAM_HOST = /(^|\.)(t\.me|telegram\.me|telegram\.dog)$/u;
+const DISCORD_HOST = /(^|\.)(discord|discordapp)\.com$/u;
+/**
+ * Query parameters that sign a link or let its holder in: storage signatures (S3, Google, Azure,
+ * CloudFront), the expiring links of Discord's and Instagram's file servers, tokens and keys.
+ */
+const SIGNED_PARAMETER =
+  /^(x-amz-.+|x-goog-.+|sig|signature|token|access_token|id_token|auth|authorization|key|api_?key|key-pair-id|awsaccesskeyid|googleaccessid|secret|password|jwt|ex|is|hm|oh|oe|expires|policy)$/iu;
+
+/** Whether a link opens only for members or for whoever holds it, so that it must stay private. */
+function isPrivateLink(url: URL): boolean {
+  // A private chat's message (`t.me/c/<chat>/<message>`) or an invitation.
+  if (TELEGRAM_HOST.test(url.hostname) && /^\/(c\/|joinchat\/|\+)/u.test(url.pathname)) return true;
+  // A message of a server: readable by its members only.
+  if (DISCORD_HOST.test(url.hostname) && url.pathname.startsWith('/channels/')) return true;
+  return [...url.searchParams.keys()].some((name) => SIGNED_PARAMETER.test(name));
+}
+
+/**
+ * A link any reader can follow: `https:` without credentials, and neither a private Telegram or
+ * Discord address nor a signed one. Nothing for anything else.
+ */
 function publicLink(value: string | null | undefined): string | undefined {
   if (!value || value.length > 2000) return undefined;
   try {
     const url = new URL(value);
-    return url.protocol === 'https:' && !url.username && !url.password ? value : undefined;
+    const open = url.protocol === 'https:' && !url.username && !url.password;
+    return open && !isPrivateLink(url) ? value : undefined;
   } catch {
     return undefined;
   }

@@ -57,6 +57,16 @@ const envelope = (status: number, error: object, headers: Record<string, string>
 
 const put = () => failure(client().putTenant(TENANT, fixtures.tenantPut));
 
+/** Where `/assets/missing` says to send an image: straight to storage, at `uploadUrl`. */
+const presigned = (uploadUrl: string) => ({
+  sha256: 'a'.repeat(64),
+  ext: 'webp' as const,
+  via: 'presigned' as const,
+  uploadUrl,
+  headers: { 'content-type': 'image/webp' },
+  expiresAt: '2026-12-25T00:00:00Z',
+});
+
 describe('ShowcaseClient', () => {
   afterEach(() => vi.unstubAllGlobals());
 
@@ -222,6 +232,55 @@ describe('ShowcaseClient', () => {
     await expect(
       client().uploadAsset(TENANT, { ...target!, uploadUrl: 'http://bucket.example/a' }, data),
     ).rejects.toThrow(UserError);
+  });
+
+  it('uploads only to public https storage, unless the public app is on this machine', async () => {
+    const data = new Uint8Array([1, 2, 3]);
+    const inside = [
+      'http://bucket.r2.example/a.webp?sig=1',
+      'http://127.0.0.1:9000/bucket/a.webp',
+      'https://127.0.0.1:9000/bucket/a.webp',
+      'http://localhost:9000/bucket/a.webp',
+      'https://localhost/bucket/a.webp',
+      'https://10.0.0.5/bucket/a.webp',
+      'https://172.16.4.1/a.webp',
+      'https://192.168.1.10/a.webp',
+      'https://169.254.169.254/latest/meta-data',
+      'https://[::1]/a.webp',
+      'https://[fd00::5]/a.webp',
+      'https://[fe80::1]/a.webp',
+      'https://[::ffff:10.0.0.5]/a.webp',
+      'https://2130706433/a.webp',
+      'https://minio/a.webp',
+      'https://storage.internal/a.webp',
+    ];
+    const fetch = respond();
+    for (const url of inside)
+      await expect(client().uploadAsset(TENANT, presigned(url), data), url).rejects.toThrow(
+        UserError,
+      );
+    for (const url of ['ftp://bucket.example/a', 'https://user:pw@bucket.example/a', 'nope'])
+      for (const base of ['https://ingest.example.page', 'http://localhost:3000/api'])
+        await expect(client(base).uploadAsset(TENANT, presigned(url), data), url).rejects.toThrow(
+          UserError,
+        );
+    expect(fetch).not.toHaveBeenCalled();
+
+    // Development and tests: a public app on this machine keeps its storage wherever it likes.
+    const local = [...inside, 'https://bucket.r2.example/a.webp?sig=1'];
+    for (const base of ['http://localhost:3000/api', 'http://127.0.0.1:3000']) {
+      const sent = respond(...local.map(() => new Response(null, { status: 200 })));
+      for (const url of local) await client(base).uploadAsset(TENANT, presigned(url), data);
+      expect(sent.mock.calls.map((call) => String(call[0]))).toEqual(
+        local.map((url) => new URL(url).href),
+      );
+      // Straight to storage: the ingest key stays home.
+      expect(JSON.stringify(sent.mock.calls.map((call) => call[1]))).not.toContain('k3y');
+    }
+    // A public https address is taken as before.
+    const stored = respond(new Response(null, { status: 200 }));
+    await client().uploadAsset(TENANT, presigned('https://bucket.r2.example/a.webp?sig=1'), data);
+    expect(stored).toHaveBeenCalledTimes(1);
   });
 
   it('withdraws, pages through the state and asks a public page for its status', async () => {

@@ -1,4 +1,5 @@
 import { errorFields, logEvent } from './log.js';
+import { publicHttpUrl } from './public-url.js';
 
 export class HttpError extends Error {
   constructor(
@@ -107,22 +108,56 @@ export interface Image {
 /** How long a channel picture may take: adding a channel waits for it. */
 export const AVATAR_TIMEOUT_MS = 10_000;
 const MAX_IMAGE_BYTES = 1_000_000;
+const MAX_REDIRECTS = 5;
+const REDIRECTS = new Set([301, 302, 303, 307, 308]);
+
+interface ImageOptions extends RequestOptions {
+  /** The largest image accepted, in bytes: 1 MB unless more is asked for. */
+  maxBytes?: number;
+  /**
+   * Only public servers: the address and every redirect on the way must be http(s) and must not
+   * name this machine or a private network (`publicHttpUrl`). Redirects are then followed here, one
+   * checked hop at a time, and the request's headers go to the first address only.
+   */
+  publicOnly?: boolean;
+}
 
 /** Downloads a small image; `null` when the source has none (404). */
 export async function fetchImage(
   url: string | URL,
-  options: RequestOptions = {},
+  options: ImageOptions = {},
 ): Promise<Image | null> {
-  return fetchTimed(url, options, readImage);
+  const { maxBytes = MAX_IMAGE_BYTES, publicOnly = false, ...request } = options;
+  const read = (response: Response) => readImage(response, maxBytes);
+  if (!publicOnly) return fetchTimed(url, request, read);
+  let next = publicHttpUrl(url);
+  for (let hop = 0; hop <= MAX_REDIRECTS; hop++) {
+    const { headers, ...rest } = request;
+    const from = next;
+    // An image (or none), or the checked address a redirect points to.
+    const answer = await fetchTimed<Image | URL | null>(
+      from,
+      { ...rest, ...(hop === 0 && headers ? { headers } : {}), redirect: 'manual' },
+      async (response) => {
+        const location = REDIRECTS.has(response.status) ? response.headers.get('location') : null;
+        if (location === null) return read(response);
+        await response.body?.cancel();
+        return publicHttpUrl(new URL(location, from));
+      },
+    );
+    if (!(answer instanceof URL)) return answer;
+    next = answer;
+  }
+  throw new Error('Too many redirects');
 }
 
-async function readImage(response: Response): Promise<Image | null> {
+async function readImage(response: Response, maxBytes: number): Promise<Image | null> {
   if (response.status === 404) return null;
   if (!response.ok) throw await httpError(response);
   const contentType = response.headers.get('content-type')?.split(';')[0]?.trim() ?? '';
   if (!contentType.startsWith('image/'))
     throw new Error(`Not an image: ${contentType || 'unknown type'}`);
-  return { contentType, data: await readLimited(response, MAX_IMAGE_BYTES) };
+  return { contentType, data: await readLimited(response, maxBytes) };
 }
 
 /** Reads a body, giving up (and closing the connection) as soon as it exceeds `limit` bytes. */

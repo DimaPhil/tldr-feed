@@ -2,6 +2,7 @@ import { ARCHETYPE_IDS, type ShowcaseConfigV1, slugProblem } from '@tldr-feed/sh
 import { type Context, Hono } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import { UserError } from '../../lib/errors.js';
+import { isHttpUrl } from '../../lib/links.js';
 import type { SaveResult, ShowcaseDetail } from '../../showcase/showcase-service.js';
 import type { WebDeps } from '../deps.js';
 import { found, intParam, renderPage, toast } from '../http-helpers.js';
@@ -35,6 +36,7 @@ import { RulesTab, type RulesTabProps } from '../views/components/showcase-rules
 import { type SourceChoice, TopicOptions } from '../views/components/showcase-sources.js';
 import {
   BackfillResult,
+  PreviewLink,
   ShowcaseHeader,
   ShowcasePage,
   VerifyResult,
@@ -363,11 +365,15 @@ export function showcaseRoutes(deps: WebDeps): Hono {
     return c.html(<DraftStatus id={id} draft={draft} />);
   });
 
-  /** Opens the draft site: pushes the draft, mints a 24-hour link and goes there. */
-  app.get('/showcases/:id/preview', async (c) => {
+  /**
+   * Pushes the draft and mints a 24-hour link to the draft site. A write, so it is a guarded POST;
+   * the answer is the link itself, which opens the site in a new tab and is never cached.
+   */
+  app.post('/showcases/:id/preview', async (c) => {
     const { url } = await showcases.previewLink(intParam(c, 'id'));
-    if (!/^https?:\/\//u.test(url)) throw new UserError('The showcase answered an unusable link');
-    return c.redirect(url);
+    if (!isHttpUrl(url)) throw new UserError('The showcase answered an unusable link');
+    c.header('Cache-Control', 'no-store');
+    return c.html(<PreviewLink url={url} />);
   });
 
   const header = async (c: Context, id: number) =>
@@ -501,18 +507,24 @@ export function showcaseRoutes(deps: WebDeps): Hono {
     return itemRow(c, id, key);
   });
 
-  /** A post's Publish button as it stands; `settle` makes it look once more after a change. */
-  const publishButton = async (c: Context, postId: number, settle = false) => {
+  /**
+   * A post's Publish button as it stands. `waited` is how long its last look waited, in seconds:
+   * while something is under way it looks again, a little later each time.
+   */
+  const publishButton = async (c: Context, postId: number, waited = 0) => {
     const badges = (await showcases.badges([postId])).get(postId);
-    return c.html(<PublishButton postId={postId} badges={badges} settle={settle} />);
+    return c.html(<PublishButton postId={postId} badges={badges} settle waited={waited} />);
   };
 
-  app.get('/posts/:id/publish', (c) => publishButton(c, intParam(c, 'id')));
+  app.get('/posts/:id/publish', (c) => {
+    const waited = Number(c.req.query('waited'));
+    return publishButton(c, intParam(c, 'id'), waited > 0 ? waited : 0);
+  });
 
   app.post('/posts/:id/showcases/:showcase/publish', async (c) => {
     const postId = intParam(c, 'id');
     await showcases.publish(intParam(c, 'showcase'), postId);
-    return publishButton(c, postId, true);
+    return publishButton(c, postId);
   });
 
   app.post('/posts/:id/showcases/:showcase/unpublish', async (c) => {
@@ -520,7 +532,7 @@ export function showcaseRoutes(deps: WebDeps): Hono {
     const key = field(await body(c), 'key');
     if (!/^[0-9a-f]{16}$/u.test(key)) throw new HTTPException(400);
     await showcases.unpublish(intParam(c, 'showcase'), key);
-    return publishButton(c, postId, true);
+    return publishButton(c, postId);
   });
 
   return app;

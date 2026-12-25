@@ -122,17 +122,44 @@ function referenceIssues(config: ShowcaseConfigV1, evidence: DraftEvidence): Iss
   return issues;
 }
 
+/** How far a site links to its sources, from nothing to every post's own address. */
+const SOURCE_LINKS = ['none', 'public-youtube', 'all'] as const;
+type SourceLinks = ShowcaseConfigV1['site']['item']['sourceLinks'];
+
+/**
+ * The source links of an agent's configuration. Linking every post back to where it came from can
+ * show private addresses, so only the operator turns that on: a refinement keeps what its base
+ * says, and a new draft links to public YouTube videos at most, and to less when the stored
+ * configuration does.
+ */
+function sourceLinksOf(
+  answered: SourceLinks,
+  current: ShowcaseConfigV1 | null,
+  refine: boolean,
+): SourceLinks {
+  const kept = current?.site.item.sourceLinks;
+  if (refine && kept) return kept;
+  const rank = Math.min(
+    SOURCE_LINKS.indexOf(answered),
+    SOURCE_LINKS.indexOf(kept ?? 'public-youtube'),
+    SOURCE_LINKS.indexOf('public-youtube'),
+  );
+  return SOURCE_LINKS[rank] ?? 'none';
+}
+
 /**
  * Checks an agent's answer: its shape, its consistency (colors that can be read, tracks that
  * exist) and the ids it names. What an agent must not decide is taken from the current
  * configuration instead: whether posts are published by themselves, whether search engines may
- * index the site, its logo, and which model extracts.
+ * index the site, its logo, which model extracts, and how far entries link to their sources
+ * (`sourceLinksOf`; `refine` says the answer changes `current` instead of starting anew).
  */
 export function checkDraft(
   answer: unknown,
   evidence: DraftEvidence,
   current: ShowcaseConfigV1 | null,
   agent: { provider: string; model: string },
+  refine = false,
 ): { ok: true; config: ShowcaseConfigV1 } | { ok: false; issues: Issue[] } {
   if (answer === null || typeof answer !== 'object')
     return { ok: false, issues: [{ path: '', message: 'answer with one JSON object' }] };
@@ -158,6 +185,7 @@ export function checkDraft(
       ...site,
       logo: current?.site.logo ?? null,
       indexable: current?.site.indexable ?? false,
+      item: { ...site.item, sourceLinks: sourceLinksOf(site.item.sourceLinks, current, refine) },
     },
     pipeline: {
       ...pipeline,
@@ -246,7 +274,7 @@ export class ShowcaseDrafter {
         prompt,
         signal,
       });
-      const result = checkDraft(jsonOf(text), evidence, current, claim);
+      const result = checkDraft(jsonOf(text), evidence, current, claim, refine);
       if (result.ok) config = result.config;
       else {
         issues = result.issues;

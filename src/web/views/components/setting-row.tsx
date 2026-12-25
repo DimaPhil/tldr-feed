@@ -52,12 +52,20 @@ function SettingControl({ setting }: { setting: SettingView }) {
   }
 }
 
-export function SettingRow({ setting }: { setting: SettingView }) {
+/** One setting with its Save and Clear; `oob` replaces the row already on the page, by its id. */
+export function SettingRow({ setting, oob = false }: { setting: SettingView; oob?: boolean }) {
   const { definition, stored, defaultValue } = setting;
   const url = `/admin/settings/${definition.key}`;
   const state = stored ? 'Saved' : defaultValue ? 'Using default' : 'Not set';
   return (
-    <form class="row setting" hx-post={url} hx-target="this" hx-swap="outerHTML">
+    <form
+      id={`setting-${definition.key}`}
+      class="row setting"
+      hx-post={url}
+      hx-target="this"
+      hx-swap="outerHTML"
+      {...(oob ? { 'hx-swap-oob': 'outerHTML' } : {})}
+    >
       <label class="setting-label" for={definition.key} data-tip={definition.hint}>
         <span class={`dot${stored || defaultValue ? ' on' : ''}`} data-tip={state}></span>
         {definition.label}

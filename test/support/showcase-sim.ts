@@ -183,6 +183,8 @@ export class SimLedger implements Record<keyof PublisherDeps['repo'], unknown> {
   readonly showcases = new Map<number, SimShowcase>();
   items: SimItem[] = [];
   readonly posts = new Map<number, SimPost>();
+  /** Agent drafts waiting to be written, in order. */
+  readonly drafts: DraftClaim[] = [];
   /** When the publisher called the repository. */
   readonly touches: number[] = [];
   /** Claims of runs that died: their writes do nothing and their lease runs out by itself. */
@@ -311,6 +313,15 @@ export class SimLedger implements Record<keyof PublisherDeps['repo'], unknown> {
     this.requeue(item, PRIORITY.withdraw);
   }
 
+  /** `ShowcaseRepo.change` with `acceptUpdate`: the next run derives the entry anew. */
+  acceptUpdate(item: SimItem): void {
+    item.updateAvailable = false;
+    item.skipReason = null;
+    item.derivedInputHash = null;
+    item.generation++;
+    this.requeue(item, PRIORITY.manual);
+  }
+
   setOverrides(item: SimItem, overrides: ItemOverrides): void {
     item.overrides = overrides;
     item.generation++;
@@ -401,6 +412,8 @@ export class SimLedger implements Record<keyof PublisherDeps['repo'], unknown> {
     for (const push of pushes) {
       const showcase = this.showcases.get(push.id);
       if (!showcase || showcase.configGeneration !== push.generation) continue;
+      // Another push of this generation was recorded first.
+      if (showcase.observedConfigGeneration >= push.generation) continue;
       showcase.pushed = push.pushed && { ...push.pushed };
       showcase.siteUrl = push.pushed?.siteUrl ?? showcase.siteUrl;
       if (push.caughtUp && push.raiseAbove === null)
@@ -461,8 +474,15 @@ export class SimLedger implements Record<keyof PublisherDeps['repo'], unknown> {
     });
   }
 
-  async msUntilNext(leaseMs: number): Promise<number | null> {
+  async msUntilNext(
+    leaseMs: number,
+    _draftLeaseMs?: number,
+    _exceptDraft?: number | null,
+    draftsOnly = false,
+  ): Promise<number | null> {
     this.touch();
+    // Drafts here are due at once and never held back, so none is ever waited for.
+    if (draftsOnly) return null;
     const now = this.clock.now();
     const due = this.items
       .filter((row) => this.claimable(row))
@@ -608,7 +628,7 @@ export class SimLedger implements Record<keyof PublisherDeps['repo'], unknown> {
 
   async claimDraft(): Promise<DraftClaim | null> {
     this.touch();
-    return null;
+    return this.drafts.shift() ?? null;
   }
 
   /** `PostsRepo.get`. */
@@ -651,6 +671,7 @@ export class SimLedger implements Record<keyof PublisherDeps['repo'], unknown> {
 export type SimRequest =
   | { kind: 'platform' }
   | { kind: 'putTenant'; tenantId: string }
+  | { kind: 'deleteTenant'; tenantId: string; revision: number }
   | { kind: 'putConfig'; tenantId: string }
   | { kind: 'assetsMissing'; tenantId: string }
   | { kind: 'upload'; tenantId: string; name: string }
@@ -677,9 +698,17 @@ const conflict = (
  */
 export class FakePublicApp implements Record<keyof PublisherDeps['client'], unknown> {
   readonly origin = 'https://sim.example';
+  /** `deleted`: a tombstone, which only keeps the revision the showcase was deleted at. */
   readonly tenants = new Map<
     string,
-    { slug: string; status: ShowcaseStatus; revision: number; live: number; preview: number }
+    {
+      slug: string;
+      status: ShowcaseStatus;
+      revision: number;
+      live: number;
+      preview: number;
+      deleted?: boolean;
+    }
   >();
   readonly items = new Map<string, StoredItem>();
   readonly assets = new Set<string>();
@@ -727,6 +756,22 @@ export class FakePublicApp implements Record<keyof PublisherDeps['client'], unkn
       .map(([id]) => id.slice(tenantId.length + 1));
   }
 
+  /** The showcase a request other than its own `PUT` and `DELETE` is for: one that exists. */
+  private tenantOf(tenantId: string) {
+    const tenant = this.tenants.get(tenantId);
+    if (!tenant) throw new ShowcaseApiError(404, 'not_found', 'not_found: no such showcase');
+    if (tenant.deleted)
+      throw new ShowcaseApiError(410, 'tenant_deleted', 'tenant_deleted: the showcase was deleted');
+    return tenant;
+  }
+
+  /** Showcases a reader can open. */
+  liveTenants(): string[] {
+    return [...this.tenants]
+      .filter(([, tenant]) => !tenant.deleted && tenant.status === 'live')
+      .map(([id]) => id);
+  }
+
   private store(id: string, next: StoredItem): void {
     const held = this.items.get(id);
     if (held && next.revision < held.revision)
@@ -748,11 +793,14 @@ export class FakePublicApp implements Record<keyof PublisherDeps['client'], unkn
       const held = this.tenants.get(tenantId);
       const sameContent = held?.slug === body.slug && held.status === body.status;
       const decision = decidePut(
-        held ? { revision: held.revision, deleted: false } : null,
+        held ? { revision: held.revision, deleted: held.deleted ?? false } : null,
         body.revision,
         sameContent,
       );
       if (decision.outcome === 'conflict') throw conflict(decision.code, decision.currentRevision);
+      for (const [other, tenant] of this.tenants)
+        if (other !== tenantId && !tenant.deleted && tenant.slug === body.slug)
+          throw new ShowcaseApiError(409, 'slug_taken', `slug_taken: ${body.slug} is taken`);
       this.tenants.set(tenantId, {
         live: 0,
         preview: 0,
@@ -760,16 +808,38 @@ export class FakePublicApp implements Record<keyof PublisherDeps['client'], unkn
         slug: body.slug,
         status: body.status,
         revision: body.revision,
+        deleted: false,
       });
       return { tenantId, ...body, url: `${this.origin}/s/${body.slug}` };
+    });
+  }
+
+  /** `ShowcaseClient.deleteTenant`: a tombstone, also for a showcase never seen. */
+  deleteTenant(tenantId: string, revision: number): Promise<void> {
+    return this.exchange({ kind: 'deleteTenant', tenantId, revision }, () => {
+      const held = this.tenants.get(tenantId);
+      const decision = decideDelete(
+        held ? { revision: held.revision, deleted: held.deleted ?? false } : null,
+        revision,
+      );
+      if (decision.outcome === 'conflict') throw conflict(decision.code, decision.currentRevision);
+      this.tenants.set(tenantId, {
+        slug: '',
+        status: 'archived',
+        revision,
+        live: 0,
+        preview: 0,
+        deleted: true,
+      });
+      for (const stored of [this.items, this.assets])
+        for (const id of stored.keys()) if (id.startsWith(`${tenantId}/`)) stored.delete(id);
     });
   }
 
   putConfig(tenantId: string, body: ConfigPutBody): Promise<void> {
     return this.exchange({ kind: 'putConfig', tenantId }, () => {
       this.checked(this.wire.configPut, body);
-      const tenant = this.tenants.get(tenantId);
-      if (!tenant) throw new ShowcaseApiError(404, 'not_found', 'not_found: no such showcase');
+      const tenant = this.tenantOf(tenantId);
       if (body.revision < tenant[body.channel])
         throw conflict('stale_revision', tenant[body.channel]);
       tenant[body.channel] = body.revision;
@@ -810,8 +880,7 @@ export class FakePublicApp implements Record<keyof PublisherDeps['client'], unkn
     const { key, revision } = body.item;
     return this.exchange({ kind: 'putItem', tenantId, key, revision }, () => {
       this.checked(this.wire.itemPut, body);
-      const tenant = this.tenants.get(tenantId);
-      if (!tenant) throw new ShowcaseApiError(404, 'not_found', 'not_found: no such showcase');
+      const tenant = this.tenantOf(tenantId);
       const id = `${tenantId}/${key}`;
       const held = this.items.get(id) ?? null;
       const decision = decidePut(held, revision, held?.payloadHash === body.payloadHash);
@@ -846,8 +915,7 @@ export class FakePublicApp implements Record<keyof PublisherDeps['client'], unkn
 
   deleteItem(tenantId: string, key: string, revision: number): Promise<void> {
     return this.exchange({ kind: 'deleteItem', tenantId, key, revision }, () => {
-      if (!this.tenants.has(tenantId))
-        throw new ShowcaseApiError(404, 'not_found', 'not_found: no such showcase');
+      this.tenantOf(tenantId);
       const id = `${tenantId}/${key}`;
       const decision = decideDelete(this.items.get(id) ?? null, revision);
       if (decision.outcome === 'conflict') throw conflict(decision.code, decision.currentRevision);
@@ -860,7 +928,9 @@ export class FakePublicApp implements Record<keyof PublisherDeps['client'], unkn
   publicStatus(url: string): Promise<number> {
     return this.exchange({ kind: 'publicStatus', url }, () => {
       const match = /^https:\/\/sim\.example\/s\/([^/]+)(?:\/p\/(.+))?$/u.exec(url);
-      const found = [...this.tenants].find(([, tenant]) => tenant.slug === match?.[1]);
+      const found = [...this.tenants].find(
+        ([, tenant]) => !tenant.deleted && tenant.slug === match?.[1],
+      );
       if (!match || !found || found[1].status !== 'live') return 404;
       if (match[2] === undefined) return 200;
       const key = keyOfEntryPath(match[2]);
@@ -906,6 +976,8 @@ export function publisherHarness(options: { concurrency?: number } = {}) {
       upload: { sha256: ref.sha256, ext: ref.ext, bytes: 3, width: ref.width, height: ref.height },
     }),
   };
+  /** The drafts the publisher handed to the agent, by id; each one is saved. */
+  const drafted: number[] = [];
   const publisher = new ShowcasePublisher(
     {
       repo: ledger,
@@ -914,7 +986,12 @@ export function publisherHarness(options: { concurrency?: number } = {}) {
       images,
       llms: { get: () => llm } as unknown as PublisherDeps['llms'],
       settings: { get: async (key) => settings[key] ?? null },
-      drafter: { run: async () => false },
+      drafter: {
+        run: async (claim) => {
+          drafted.push(claim.id);
+          return true;
+        },
+      },
     },
     { clock, idleMs: 30 * MINUTE, concurrency: options.concurrency ?? 2 },
   );
@@ -923,5 +1000,5 @@ export function publisherHarness(options: { concurrency?: number } = {}) {
     publisher.wake();
     await clock.advanceBy(0);
   };
-  return { clock, ledger, app, llm, settings, publisher, settle };
+  return { clock, ledger, app, llm, settings, publisher, settle, drafted };
 }

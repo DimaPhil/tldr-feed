@@ -15,10 +15,13 @@ const POSTS = 14;
 
 /**
  * Drives the real publisher against the in-memory ledger and public app through a random history:
- * analyses, publications by hand, withdrawals, deleted posts and paused showcases, while requests
- * are lost before and after the public app applied them, workers lose their claim or die after a
- * write went through, and the ledger changes under a request that is on its way. Then the faults
- * stop and everything must come to rest in agreement.
+ * analyses, publications by hand, withdrawals, deleted posts, paused showcases and pushes an
+ * operator waits for, while requests are lost before and after the public app applied them,
+ * workers lose their claim or die after a write went through, and the ledger changes under a
+ * request that is on its way (an entry's, or the showcase's own). Now and then the faults rest
+ * and the showcases must come to agree with the public app as they are, a paused one down for
+ * readers. In the end the faults stop, every showcase reopens and everything must come to rest in
+ * agreement.
  */
 async function simulate(seed: number) {
   const rng = new Rng(seed);
@@ -74,7 +77,24 @@ async function simulate(seed: number) {
     if (roll < 0.07) throw new ShowcaseApiError(401, 'unauthorized', 'unauthorized');
   };
   app.after = (request) => {
-    if (!chaos || (request.kind !== 'putItem' && request.kind !== 'deleteItem')) return;
+    if (!chaos) return;
+    if (request.kind === 'putTenant') {
+      const showcase = tenantOfKey(request.tenantId);
+      const roll = rng.next();
+      if (roll < 0.15) {
+        // Paused or reopened while its push is on its way: the public app has what was sent, and
+        // the ledger, changed under the push, keeps no record of it.
+        const next = showcase.status === 'live' ? 'paused' : 'live';
+        note(`showcase ${showcase.id} ${next} mid-push`);
+        ledger.setStatus(showcase, next);
+        publisher.wake();
+      } else if (roll < 0.25) {
+        note(`answer lost putTenant ${showcase.id}`);
+        throw new ShowcaseApiError(502, 'http_502', 'bad gateway');
+      }
+      return;
+    }
+    if (request.kind !== 'putItem' && request.kind !== 'deleteItem') return;
     const roll = rng.next();
     if (roll < 0.06) {
       // The public app applied the write; its answer never arrives.
@@ -89,6 +109,39 @@ async function simulate(seed: number) {
       ledger.kill(row);
       throw new Error('process died');
     }
+  };
+
+  /** (4) The public app has each showcase as the ledger says, and only a live one is open. */
+  const expectTenantsAgree = () => {
+    for (const showcase of showcases) {
+      expect(showcase, `showcase ${showcase.id}`).toMatchObject({
+        observedConfigGeneration: showcase.configGeneration,
+        syncError: null,
+        pushed: { slug: showcase.slug, status: showcase.status },
+      });
+      expect(app.tenants.get(showcase.tenantId), `showcase ${showcase.id}`).toMatchObject({
+        slug: showcase.slug,
+        status: showcase.status,
+      });
+    }
+    expect(app.liveTenants().toSorted()).toEqual(
+      showcases.filter((showcase) => showcase.status === 'live').map((s) => s.tenantId),
+    );
+  };
+  const synced = () => showcases.every((s) => s.observedConfigGeneration === s.configGeneration);
+  /**
+   * The faults rest until every showcase is pushed as the history left it, paused ones included:
+   * whatever is paused then must be down for readers.
+   */
+  const calm = async () => {
+    chaos = false;
+    for (let pass = 0; pass < 12 && !synced(); pass++) {
+      publisher.resume();
+      await clock.advanceBy(45 * MINUTE);
+    }
+    note(`calm ${showcases.map((showcase) => showcase.status).join(' ')}`);
+    expectTenantsAgree();
+    chaos = true;
   };
 
   const anyItem = (): SimItem | undefined =>
@@ -129,12 +182,21 @@ async function simulate(seed: number) {
       const next = showcase.status === 'live' ? 'paused' : 'live';
       note(`showcase ${showcase.id} ${next}`);
       ledger.setStatus(showcase, next);
+      // Half the time an operator's own push (a preview) goes out beside the publisher's round:
+      // two pushes of one generation, of which either may fail after the other was recorded.
+      if (rng.bool()) void publisher.syncNow(showcase.id).catch(() => {});
+    } else if (roll < 0.9) {
+      // The same at any other moment, when there may be nothing to push at all.
+      const showcase = rng.pick(showcases);
+      note(`push now ${showcase.id}`);
+      void publisher.syncNow(showcase.id).catch(() => {});
     }
     // Every change to the ledger ends with the hint, as in the app.
     publisher.wake();
     await clock.advanceBy(rng.pick([0, 200, 5000, 60_000, 4 * MINUTE]));
     // (1) Whatever happens, no revision the public app holds ever goes down.
     expect(app.violations).toEqual([]);
+    if (step % 20 === 19) await calm();
   }
 
   // The faults stop, everything reopens, and what failed is retried until nothing is left to do.
@@ -145,9 +207,10 @@ async function simulate(seed: number) {
     ledger.retryFailed();
     publisher.resume();
     await clock.advanceBy(45 * MINUTE);
-    if (ledger.items.every((item) => !isDirty(item) && item.status !== 'failed')) break;
+    if (synced() && ledger.items.every((item) => !isDirty(item) && item.status !== 'failed')) break;
   }
   await publisher.stop();
+  expectTenantsAgree();
   return { trace, ledger, app, showcases };
 }
 

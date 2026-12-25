@@ -14,7 +14,10 @@ import type {
   ShowcaseSource,
   ShowcaseSummary,
 } from '../../src/domain/showcase.js';
+import type { Sql } from '../../src/db/client.js';
 import { UserError } from '../../src/lib/errors.js';
+import { SecretBox } from '../../src/settings/secret-box.js';
+import { SettingsStore } from '../../src/settings/settings-store.js';
 import { presetConfig } from '../../src/showcase/preset-config.js';
 import type {
   ItemDetail,
@@ -458,6 +461,11 @@ describe('showcase list and creation', () => {
     expect(dialog).toContain('<option value="claude-code" selected="">Claude Code</option>');
     expect(dialog).toContain('value="opus"');
     expect(dialog).not.toMatch(/name="model"[^>]*required/u);
+    // Enter in a field presses the first submit button: the plain Create, not the agent's.
+    const submits = [...dialog.matchAll(/<button type="submit"([^>]*)>/gu)].map(([, tag]) => tag);
+    expect(submits).toHaveLength(2);
+    expect(submits[0]).not.toContain('name="draft"');
+    expect(submits[1]).toContain('name="draft" value="1"');
     const blank = await html('/showcases/new');
     expect(blank).toContain('<option value="" disabled="" selected="">Channel…</option>');
     expect(postTopics).toHaveBeenCalledTimes(1);
@@ -539,7 +547,9 @@ describe('a showcase page', () => {
     expect(page).toContain('<a href="/showcases/3" aria-current="page">Items</a>');
     expect(page).toContain('<a href="/showcases/3/design">Design &amp; Taxonomy</a>');
     expect(page).toContain('<a href="/showcases/3/rules">Rules &amp; Extraction</a>');
-    expect(page).toContain('href="/showcases/3/preview" target="_blank" rel="noopener"');
+    // Preview mints a link: a write, so a button that posts, never a link that a GET follows.
+    expect(page).toContain('hx-post="/showcases/3/preview" hx-target="this" hx-swap="outerHTML"');
+    expect(page).not.toContain('href="/showcases/3/preview"');
     // Going live names public visibility and content rights.
     expect(page).toMatch(
       /hx-post="\/showcases\/3\/live" hx-confirm="[^"]*public[^"]*right to publish/u,
@@ -570,7 +580,7 @@ describe('a showcase page', () => {
   });
 
   it('runs each header action through the facade and re-renders the header', async () => {
-    const { send, showcases, app } = setup();
+    const { send, showcases } = setup();
     for (const action of ['live', 'pause', 'resume', 'archive'] as const) {
       const response = await send(`/showcases/3/${action}`);
       expect(await response.text()).toContain('id="showcase-head"');
@@ -589,14 +599,47 @@ describe('a showcase page', () => {
     const renamed = await send('/showcases/3/rename', { slug: 'Soups' });
     expect(renamed.headers.get('HX-Redirect')).toBe('/showcases/3');
     expect(showcases.rename).toHaveBeenCalledExactlyOnceWith(3, 'soups');
-    // The preview opens in a new tab: a plain link that mints the 24-hour link and goes there.
-    const preview = await app.request('/showcases/3/preview');
-    expect(preview.status).toBe(302);
-    expect(preview.headers.get('location')).toBe('https://cooking-fit.example.page/?preview=t');
+  });
+
+  it('mints a preview link only for a guarded POST, and answers with a link for a new tab', async () => {
+    const { send, showcases, app } = setup();
+    // Following a link (or an image, or a prefetch) mints nothing.
+    const followed = await app.request('/showcases/3/preview');
+    expect([404, 405]).toContain(followed.status);
+    expect(followed.headers.get('location')).toBeNull();
+    // Nor does a write another site could send: refused exactly like the other mutations.
+    const plain = await app.request('/showcases/3/preview', { method: 'POST' });
+    expect(plain.status).toBe(403);
+    const crossSite = await app.request('/showcases/3/preview', {
+      method: 'POST',
+      headers: { 'HX-Request': 'true', 'Sec-Fetch-Site': 'cross-site' },
+    });
+    expect(crossSite.status).toBe(403);
+    expect(showcases.previewLink).not.toHaveBeenCalled();
+
+    const minted = await send('/showcases/3/preview');
+    expect(minted.status).toBe(200);
+    expect(showcases.previewLink).toHaveBeenCalledExactlyOnceWith(3);
+    // The link carries a token: it is not kept by any cache.
+    expect(minted.headers.get('Cache-Control')).toBe('no-store');
+    expect(minted.headers.get('location')).toBeNull();
+    const link = await minted.text();
+    expect(link).toContain(
+      '<a class="btn" href="https://cooking-fit.example.page/?preview=t" target="_blank" rel="noopener noreferrer"',
+    );
+    expect(link).toContain('Open preview');
+
+    showcases.previewLink.mockResolvedValueOnce({
+      url: 'javascript:alert(1)',
+      expiresAt: at.toISOString(),
+    });
+    expect((await send('/showcases/3/preview')).status).toBe(422);
     showcases.previewLink.mockRejectedValueOnce(
       new UserError('The showcase refused the ingest key'),
     );
-    expect((await app.request('/showcases/3/preview')).status).toBe(422);
+    const refused = await send('/showcases/3/preview');
+    expect(refused.status).toBe(422);
+    expect(await refused.text()).toBe('The showcase refused the ingest key');
   });
 
   it('verifies against the public app and withdraws what should not be there', async () => {
@@ -1210,8 +1253,8 @@ const post = (id: number, channelId = 5): PostPreview =>
     transcript: null,
   }) as unknown as PostPreview;
 
-const button = (badges: PublishBadge[] | undefined, settle = false) =>
-  String(PublishButton({ postId: 41, badges, settle }) ?? '');
+const button = (badges: PublishBadge[] | undefined, settle = false, waited = 0) =>
+  String(PublishButton({ postId: 41, badges, settle, waited }) ?? '');
 
 describe('publish buttons', () => {
   it('renders nothing for a post no showcase takes', () => {
@@ -1255,12 +1298,22 @@ describe('publish buttons', () => {
     expect(button([badge({ showcaseStatus: 'draft' })])).toContain(
       'Publish on cooking-fit (draft)',
     );
-    // After a click it looks once more, only while something is under way.
+    // After a click it looks again, only while something is under way: later each time.
     expect(button([states.pending], true)).toContain(
-      'hx-get="/posts/41/publish" hx-trigger="load delay:4s"',
+      'hx-get="/posts/41/publish?waited=4" hx-trigger="load delay:4s"',
     );
+    expect(button([states.withdrawing], true, 4)).toContain(
+      'hx-get="/posts/41/publish?waited=8" hx-trigger="load delay:8s"',
+    );
+    expect(button([states.pending], true, 32)).toContain('?waited=60" hx-trigger="load delay:60s"');
+    expect(button([states.pending], true, 9e9)).toContain(
+      '?waited=60" hx-trigger="load delay:60s"',
+    );
+    // At rest nothing is asked: not on a page as rendered, not once the entry has settled.
     expect(button([states.pending])).not.toContain('hx-get');
-    expect(button([badge()], true)).not.toContain('hx-get');
+    const live = badge({ itemKey: KEY, intent: 'publish', status: 'published', live: true });
+    for (const settled of [badge(), live, states.review, states.failed, states.none])
+      expect(button([settled], true, 8)).not.toContain('hx-get');
   });
 
   it('lists the showcases in a small menu when there are several', () => {
@@ -1336,11 +1389,45 @@ describe('publish buttons', () => {
     expect(showcases.publish).toHaveBeenCalledExactlyOnceWith(3, 41);
     expect(showcases.badges).toHaveBeenCalledExactlyOnceWith([41]);
     expect(published).toContain('data-state="pending"');
-    expect(published).toContain('hx-trigger="load delay:4s"');
+    expect(published).toContain('hx-get="/posts/41/publish?waited=4" hx-trigger="load delay:4s"');
     await send('/posts/41/showcases/3/unpublish', { key: KEY });
     expect(showcases.unpublish).toHaveBeenCalledExactlyOnceWith(3, KEY);
     expect((await send('/posts/41/showcases/3/unpublish', { key: '../x' })).status).toBe(400);
     expect(showcases.unpublish).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps looking while the entry is pending, once per look, and stops when it has settled', async () => {
+    const { html, showcases } = setup();
+    const pending = badge({ itemKey: KEY, intent: 'publish', status: 'pending', dirty: true });
+    showcases.badges.mockResolvedValue(new Map([[41, [pending]]]));
+    // Each look answers with the next one, as long as the publisher is not done.
+    let next = '/posts/41/publish?waited=4';
+    const waits: string[] = [];
+    for (let look = 0; look < 6; look++) {
+      showcases.badges.mockClear();
+      const answer = await html(next);
+      expect(showcases.badges).toHaveBeenCalledExactlyOnceWith([41]);
+      expect(answer).toContain('data-state="pending"');
+      const [, url, wait] = /hx-get="([^"]+)" hx-trigger="load delay:(\d+)s"/u.exec(answer) ?? [];
+      expect(url, answer).toBeDefined();
+      next = url!;
+      waits.push(wait!);
+    }
+    expect(waits).toEqual(['8', '16', '32', '60', '60', '60']);
+    // Published: the button is at rest and asks nothing more.
+    showcases.badges.mockResolvedValue(
+      new Map([[41, [{ ...pending, status: 'published', live: true, dirty: false }]]]),
+    );
+    showcases.badges.mockClear();
+    const settled = await html(next);
+    expect(showcases.badges).toHaveBeenCalledTimes(1);
+    expect(settled).toContain('data-state="published"');
+    expect(settled).not.toContain('hx-get');
+    expect(settled).not.toContain('hx-trigger');
+    // Whatever the address says, a look is never sooner than the first.
+    showcases.badges.mockResolvedValue(new Map([[41, [pending]]]));
+    for (const query of ['', '?waited=-5', '?waited=x', '?waited=0.001'])
+      expect(await html(`/posts/41/publish${query}`), query).toContain('load delay:4s');
   });
 });
 
@@ -1509,6 +1596,27 @@ describe('jobs → publishing', () => {
   });
 });
 
+/**
+ * The `settings` table in memory, as `SettingsStore` asks for it through the driver: what it holds
+ * and the statements it ran, each as its verb and the key it names.
+ */
+function settingsTable() {
+  const rows = new Map<string, string>();
+  const statements: string[] = [];
+  const unsafe = async (query: string, parameters: string[] = []) => {
+    const [verb] = query.split(' ');
+    const [key = '', value = ''] = parameters;
+    statements.push(`${verb} ${key}`.trim());
+    if (verb === 'select') return [...rows].map(([name, sealed]) => ({ key: name, value: sealed }));
+    if (verb === 'insert') rows.set(key, value);
+    else if (verb === 'delete') rows.delete(key);
+    else throw new Error(`Unexpected statement: ${query}`);
+    return [];
+  };
+  const sql = Object.assign(vi.fn(), { reserve: async () => ({ unsafe, release: vi.fn() }) });
+  return { sql: sql as unknown as Sql, rows, statements };
+}
+
 describe('admin → integrations → showcase', () => {
   it('lists the showcase settings with the publisher state and a Test button', async () => {
     const { html } = setup();
@@ -1550,6 +1658,95 @@ describe('admin → integrations → showcase', () => {
     expect(await failed.text()).toContain(
       'data-tip="The showcase refused the &lt;ingest&gt; key">Test failed',
     );
+  });
+
+  it('forgets the ingest key when the URL moves to another origin, and shows it as missing', async () => {
+    const table = settingsTable();
+    const store = new SettingsStore(table.sql, new SecretBox('unit-test'));
+    const changes: string[] = [];
+    store.onChange((key) => changes.push(key));
+    const { deps } = setup();
+    const app = createApp({
+      ...deps,
+      settings: store,
+      monitor: { retryFailed: vi.fn() },
+      llms: { ...deps.llms, forgetModels: vi.fn() },
+    } as unknown as WebDeps);
+    const request = (key: string, method: string, value?: string) =>
+      app.request(`/admin/settings/${key}`, {
+        method,
+        headers: { 'HX-Request': 'true', 'content-type': 'application/x-www-form-urlencoded' },
+        ...(value === undefined ? {} : { body: new URLSearchParams({ value }).toString() }),
+      });
+    const save = (key: string, value: string) => request(key, 'POST', value);
+    const keyRow = /<form id="setting-showcase_ingest_key"[^>]*>[\s\S]*?<\/form>/u;
+    const KEY_MISSING = 'placeholder="Not set"';
+
+    // The key may be entered before the address it is for.
+    await save('showcase_ingest_key', 'first-key');
+    const first = await save('showcase_url', 'https://ingest.example.page/api/');
+    expect(await first.text()).not.toContain('setting-showcase_ingest_key');
+    expect(first.headers.get('HX-Trigger')).toBeNull();
+    expect(await store.get('showcase_ingest_key')).toBe('first-key');
+
+    // The same origin, whatever the path or the spelling of it: the key stays.
+    for (const url of [
+      'https://ingest.example.page/v2',
+      'https://ingest.example.page',
+      'https://INGEST.example.page:443/api',
+    ]) {
+      const kept = await save('showcase_url', url);
+      expect(await kept.text(), url).not.toContain('setting-showcase_ingest_key');
+      expect(await store.get('showcase_ingest_key'), url).toBe('first-key');
+    }
+    expect(table.statements.filter((statement) => statement.startsWith('delete'))).toEqual([]);
+
+    // Another host, scheme or port is another server: it never gets the key of the last one.
+    for (const url of [
+      'https://evil.example/api',
+      'http://evil.example/api',
+      'https://evil.example:8443/api',
+      'https://ingest.example.page.evil.example',
+    ]) {
+      await save('showcase_ingest_key', 'a-key');
+      table.statements.length = 0;
+      const moved = await save('showcase_url', url);
+      expect(await store.get('showcase_ingest_key'), url).toBeNull();
+      expect(await store.isStored('showcase_ingest_key'), url).toBe(false);
+      expect(await store.get('showcase_url'), url).toBe(url);
+      // Forgotten before the new address is written: no reader finds the two together.
+      expect(table.statements.filter((statement) => !statement.startsWith('select'))).toEqual([
+        'delete showcase_ingest_key',
+        'insert showcase_url',
+      ]);
+      // The key's row is replaced where it stands, as not set, and a toast says why.
+      const answer = await moved.text();
+      const row = keyRow.exec(answer)?.[0] ?? '';
+      expect(row, url).toContain('hx-swap-oob="outerHTML"');
+      expect(row, url).toContain(KEY_MISSING);
+      expect(row).not.toContain('aria-label="Clear Ingest key"');
+      expect(moved.headers.get('HX-Trigger')).toContain('Ingest key cleared');
+    }
+    expect(table.rows.has('showcase_ingest_key')).toBe(false);
+    expect(changes.slice(-2)).toEqual(['showcase_ingest_key', 'showcase_url']);
+
+    // A key entered after the move belongs to the new address, and the page says it is saved.
+    const entered = await save('showcase_ingest_key', 'second-key');
+    expect(await entered.text()).toContain('placeholder="••••••••"');
+    expect(await store.get('showcase_ingest_key')).toBe('second-key');
+    // Clearing the address unbinds the key as well: the next address is not the one it was for.
+    const cleared = await request('showcase_url', 'DELETE');
+    expect(keyRow.exec(await cleared.text())?.[0]).toContain(KEY_MISSING);
+    expect(await store.get('showcase_url')).toBeNull();
+    expect(await store.get('showcase_ingest_key')).toBeNull();
+    // Other settings clear nothing.
+    await save('showcase_ingest_key', 'third-key');
+    await save('media_ingest_url', 'https://mi.example');
+    await save('media_ingest_url', 'https://other.example');
+    await save('showcase_publishing', 'paused');
+    expect(await store.get('showcase_ingest_key')).toBe('third-key');
+    // Nothing is stored in the clear.
+    expect([...table.rows.values()].join(' ')).not.toContain('third-key');
   });
 
   it('shows a pause and resumes a publisher that paused itself', async () => {

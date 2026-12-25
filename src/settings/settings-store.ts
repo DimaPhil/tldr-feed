@@ -11,6 +11,23 @@ export interface SettingsReader {
 }
 
 /**
+ * Secrets that belong to one server: each is forgotten when the address it is sent to moves to
+ * another origin, so that it never reaches a server it was not entered for.
+ */
+const BOUND_SECRETS: Partial<Record<SettingKey, SettingKey>> = {
+  showcase_url: 'showcase_ingest_key',
+};
+
+/** Scheme, host and port of an address; null without one, or when it cannot be read. */
+function originOf(value: string | null): string | null {
+  try {
+    return value === null ? null : new URL(value).origin;
+  } catch {
+    return null;
+  }
+}
+
+/**
  * Admin-managed configuration. Values are encrypted at rest and cached in memory;
  * environment defaults apply until a value is saved.
  */
@@ -55,7 +72,13 @@ export class SettingsStore implements SettingsReader {
     this.listeners.push(listener);
   }
 
-  async set(key: SettingKey, value: string): Promise<void> {
+  /**
+   * Saves a value. Returns the settings this cleared: the secret bound to an address that now
+   * has another origin (`BOUND_SECRETS`), which has to be entered again for the new one.
+   */
+  async set(key: SettingKey, value: string): Promise<SettingKey[]> {
+    // First, so that no reader ever finds the new address next to the old secret.
+    const cleared = await this.unbind(key, value);
     const sealed = this.box.encrypt(value);
     await this.db
       .insertInto('settings')
@@ -68,9 +91,28 @@ export class SettingsStore implements SettingsReader {
       )
       .execute();
     this.changed(key);
+    return cleared;
   }
 
-  async clear(key: SettingKey): Promise<void> {
+  /** Removes a stored value, so its default applies again; returns what else this cleared. */
+  async clear(key: SettingKey): Promise<SettingKey[]> {
+    const cleared = await this.unbind(key, this.defaultFor(key));
+    await this.remove(key);
+    return cleared;
+  }
+
+  /** Forgets the secret bound to `key` when its address moves from one origin to another. */
+  private async unbind(key: SettingKey, next: string | null): Promise<SettingKey[]> {
+    const secret = BOUND_SECRETS[key];
+    if (!secret) return [];
+    const [previous, stored] = await Promise.all([this.get(key), this.isStored(secret)]);
+    // The first address a secret gets is the one it was entered for.
+    if (!stored || !previous || originOf(previous) === originOf(next)) return [];
+    await this.remove(secret);
+    return [secret];
+  }
+
+  private async remove(key: SettingKey): Promise<void> {
     await this.db.deleteFrom('settings').where('key', '=', key).execute();
     this.changed(key);
   }

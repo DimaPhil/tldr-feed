@@ -101,6 +101,25 @@ const registry = (provider: Partial<SourceProvider> = {}) => ({
   get: () => provider as SourceProvider,
 });
 
+/** A redirect to `location`. */
+const to = (location: string, status = 302) =>
+  new Response(null, { status, headers: { location } });
+
+/** Every request gets this PNG; `declared` is the size its headers claim, when they claim one. */
+const answerWith = (body: Uint8Array<ArrayBuffer>, declared?: number) =>
+  vi.stubGlobal(
+    'fetch',
+    vi.fn(
+      async () =>
+        new Response(body, {
+          headers: {
+            'content-type': 'image/png',
+            ...(declared === undefined ? {} : { 'content-length': String(declared) }),
+          },
+        }),
+    ),
+  );
+
 describe('ShowcaseImages', () => {
   afterEach(() => vi.unstubAllGlobals());
 
@@ -207,4 +226,147 @@ describe('ShowcaseImages', () => {
     );
     await expect(down.cover(telegram, channel, {})).rejects.toThrow('proxy busy');
   });
+
+  it('asks only public servers for a cover, on every redirect too', async () => {
+    const { frames, assets } = await stores();
+    const png = new Uint8Array(await solid(30, 20));
+    const picture = () => new Response(png, { headers: { 'content-type': 'image/png' } });
+    const images = new ShowcaseImages(frames, assets, registry());
+    /** The cover of a post whose only picture is at `url`, with what was asked for it. */
+    const cover = async (url: string, answer: (url: string) => Response = picture) => {
+      const fetch = vi.fn(async (asked: string | URL, _init?: RequestInit) =>
+        answer(String(asked)),
+      );
+      vi.stubGlobal('fetch', fetch);
+      const video = media({ contentType: 'video', thumbnailUrl: url });
+      const found = await images.cover(post([video]), channel, {});
+      return { cover: found.cover, asked: fetch.mock.calls.map((call) => String(call[0])), fetch };
+    };
+
+    for (const url of [
+      'http://localhost/t.jpg',
+      'http://LOCALHOST:8080/t.jpg',
+      'http://app.localhost/t.jpg',
+      'http://localhost./t.jpg',
+      'http://127.0.0.1/t.jpg',
+      'http://127.8.9.10:4599/t.jpg',
+      'http://2130706433/t.jpg',
+      'http://0x7f.1/t.jpg',
+      'http://0.0.0.0/t.jpg',
+      'https://10.0.0.5/t.jpg',
+      'https://172.16.0.1/t.jpg',
+      'https://172.31.255.254/t.jpg',
+      'https://192.168.1.1/t.jpg',
+      'http://169.254.169.254/latest/meta-data',
+      'http://100.64.0.7/t.jpg',
+      'http://[::1]/t.jpg',
+      'http://[::]/t.jpg',
+      'http://[fc00::1]/t.jpg',
+      'http://[fd12:3456::1]/t.jpg',
+      'http://[fe80::1]/t.jpg',
+      'http://[febf::1]/t.jpg',
+      'http://[::ffff:127.0.0.1]/t.jpg',
+      'http://[::ffff:10.0.0.5]/t.jpg',
+      'http://[::ffff:c0a8:101]/t.jpg',
+      'http://[::127.0.0.1]/t.jpg',
+      'http://intranet/t.jpg',
+      'http://metadata.google.internal/t.jpg',
+      'http://printer.local/t.jpg',
+      // Not http(s) at all.
+      'ftp://cdn.example/t.jpg',
+      'file:///etc/passwd',
+      'data:image/png;base64,AAAA',
+    ]) {
+      const refused = await cover(url);
+      expect(refused.cover, url).toBeNull();
+      expect(refused.asked, url).toEqual([]);
+    }
+    for (const url of [
+      'https://cdn.example/t.jpg',
+      'http://cdn.example/t.jpg',
+      'https://8.8.8.8/t.jpg',
+      'https://172.32.0.1/t.jpg',
+      'https://[2001:4860:4860::8888]/t.jpg',
+      'https://[::ffff:8.8.8.8]/t.jpg',
+      'https://localhost.example/t.jpg',
+    ]) {
+      const taken = await cover(url);
+      expect(taken.cover, url).toMatchObject({ width: 30, height: 20 });
+      expect(taken.asked, url).toEqual([new URL(url).href]);
+    }
+
+    // A public address that sends the request inside is followed no further than the check.
+    for (const inside of [
+      'http://169.254.169.254/latest/meta-data',
+      'http://127.0.0.1:4599/t.jpg',
+      'https://10.0.0.5/t.jpg',
+      'http://[::1]/t.jpg',
+      'http://[::ffff:192.168.1.1]/t.jpg',
+      'file:///etc/passwd',
+    ]) {
+      const bounced = await cover('https://cdn.example/a.jpg', (url) =>
+        url.startsWith('https://cdn.example/') ? to(inside) : picture(),
+      );
+      expect(bounced.cover, inside).toBeNull();
+      expect(bounced.asked, inside).toEqual(['https://cdn.example/a.jpg']);
+    }
+    // Also at the second hop.
+    const twice = await cover('https://cdn.example/a.jpg', (url) =>
+      url.endsWith('/a.jpg') ? to('https://img.example/b.jpg', 301) : to('http://10.1.2.3/c.jpg'),
+    );
+    expect(twice.cover).toBeNull();
+    expect(twice.asked).toEqual(['https://cdn.example/a.jpg', 'https://img.example/b.jpg']);
+
+    // Redirects between public servers are followed, one checked hop at a time.
+    const moved = await cover('https://cdn.example/a.jpg', (url) =>
+      url.endsWith('/a.jpg')
+        ? to('/b.jpg', 307)
+        : url.endsWith('/b.jpg')
+          ? to('https://img.example/c.jpg')
+          : picture(),
+    );
+    expect(moved.cover).toMatchObject({ width: 30, height: 20 });
+    expect(moved.asked).toEqual([
+      'https://cdn.example/a.jpg',
+      'https://cdn.example/b.jpg',
+      'https://img.example/c.jpg',
+    ]);
+    for (const [, init] of moved.fetch.mock.calls)
+      expect(init).toMatchObject({ redirect: 'manual' });
+    // Not for ever.
+    const circle = await cover('https://cdn.example/a.jpg', () => to('https://cdn.example/a.jpg'));
+    expect(circle.cover).toBeNull();
+    expect(circle.asked).toHaveLength(6);
+  });
+
+  it('takes an original of several megabytes for a cover, up to ten', async () => {
+    const { frames, assets } = await stores();
+    // Noise does not compress: almost 6 MB as stored, more than any channel picture may weigh.
+    const large = await sharp({
+      create: {
+        width: 1400,
+        height: 1400,
+        channels: 3,
+        background: { r: 128, g: 128, b: 128 },
+        noise: { type: 'gaussian', mean: 128, sigma: 60 },
+      },
+    })
+      .png({ compressionLevel: 0 })
+      .toBuffer();
+    expect(large.length).toBeGreaterThan(5 * 1024 * 1024);
+    expect(large.length).toBeLessThan(10 * 1024 * 1024);
+    const images = new ShowcaseImages(frames, assets, registry());
+    const own = post([media({ source: { kind: 'http', uri: 'https://cdn.example/large.png' } })]);
+    answerWith(new Uint8Array(large));
+    const { cover } = await images.cover(own, channel, {});
+    expect(cover).toMatchObject({ ext: 'webp', width: 1400, height: 1400 });
+    // What is published is encoded again, within what the public app stores.
+    expect((await images.read(cover!))!.upload.bytes).toBeLessThanOrEqual(2 * 1024 * 1024);
+
+    // Past ten megabytes it is refused, by its declared size or while it is read.
+    answerWith(new Uint8Array(await solid(8, 8)), 10 * 1024 * 1024 + 1);
+    expect((await images.cover(own, channel, {})).cover).toBeNull();
+    answerWith(new Uint8Array(10 * 1024 * 1024 + 1));
+    expect((await images.cover(own, channel, {})).cover).toBeNull();
+  }, 30_000);
 });

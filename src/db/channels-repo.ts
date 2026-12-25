@@ -314,10 +314,12 @@ export class ChannelsRepo {
   /**
    * Deletes a channel with its posts. What its posts published on showcases is withdrawn: the
    * entries are marked before the posts go (see `withdrawChannel`), and the publisher takes them
-   * down from the public app.
+   * down from the public app. The posts are locked first, lowest id first: a finished analysis
+   * and a category change lock a post before its entries, and the other way round deadlocks.
    */
   async delete(id: number): Promise<void> {
     const marked = await this.db.transaction().execute(async (tx) => {
+      await sql`select id from posts where channel_id = ${id} order by id for update`.execute(tx);
       const entries = await withdrawChannel(tx, id);
       await tx.deleteFrom('channels').where('id', '=', id).execute();
       return entries;

@@ -56,8 +56,12 @@ const MAX_TIMER_MS = 10 * 60_000;
 /** Margin past a due time, so the look that follows finds it due. */
 const MARGIN_MS = 1000;
 const STOP_WAIT_MS = 5000;
-/** Nothing to wait for: only a change wakes the publisher. */
-const FOREVER = 2 ** 31;
+/**
+ * A page that was taken down is asked for this many times, this far apart, before the withdrawal
+ * counts as not done and waits for a retry: a cache that is being emptied needs a moment.
+ */
+const VERIFY_TRIES = 3;
+const VERIFY_WAIT_MS = 1000;
 
 /**
  * Why nothing is sent: `off` (paused in the settings), `unconfigured` (no URL or key),
@@ -155,6 +159,11 @@ const isQuotaError = (error: unknown) =>
 
 const isGone = (status: number) => status === 404 || status === 410;
 
+/** The public app will not give the showcase this subdomain: it is reserved, or another has it. */
+const isSlugRefusal = (error: unknown): error is ShowcaseApiError =>
+  error instanceof ShowcaseApiError &&
+  (error.code === 'slug_taken' || error.code === 'slug_reserved');
+
 /** What the publisher does with one item, by what its error says. */
 function pauseReasonOf(error: unknown): PauseReason | null {
   if (error instanceof PauseError) return error.reason;
@@ -176,7 +185,8 @@ function pauseReasonOf(error: unknown): PauseReason | null {
  * the database (Neon can suspend): it looks again when told (`wake`), when a held-back retry or
  * the lease of a dead run is due, and otherwise every `idleMs`. When the public app cannot be
  * reached, refuses the key or speaks another contract version, or when the extraction model's
- * subscription is used up, it stops as a whole instead of failing item after item.
+ * subscription is used up, it stops sending as a whole instead of failing item after item. Agent
+ * drafts of configurations are written all the same: they need no public app.
  */
 export class ShowcasePublisher {
   private running = false;
@@ -316,31 +326,31 @@ export class ShowcasePublisher {
   /** Does everything that is due; returns how long nothing else will be. Never rejects. */
   private async round(): Promise<number> {
     try {
-      if (this.pause && this.clock.now() < this.pause.until)
-        return this.pause.until - this.clock.now();
+      // An agent needs no public app: drafts are written through every pause.
+      this.writeDrafts();
+      if (this.pause && this.clock.now() < this.pause.until) return await this.whilePaused();
       // Settings are cached in memory: this reads the database only after one changed.
       const standing = await this.standing();
       if (standing) {
         this.pause = { ...standing, until: Infinity };
-        return FOREVER;
+        return await this.whilePaused();
       }
       if (this.pause) {
-        // Back from a pause: ask the public app before touching the database.
+        // Back from a pause: ask the public app before anything is sent.
         this.platform = null;
         try {
           await this.ensurePlatform();
         } catch (error) {
           if (!this.pauseFor(error)) throw error;
-          return this.untilResume();
+          return await this.whilePaused();
         }
         logEvent('info', 'showcase.resumed', { reason: this.pause.reason });
         this.pause = null;
         this.outages = 0;
       }
-      this.writeDrafts();
       const tenants = await this.syncTenants();
       await Promise.all(Array.from({ length: this.concurrency }, () => this.drain()));
-      if (this.pause) return this.untilResume();
+      if (this.pause) return await this.whilePaused();
       const next = await this.deps.repo.msUntilNext(this.leaseMs, DRAFT_LEASE_MS, this.draftId);
       return Math.min(
         this.idleMs,
@@ -355,6 +365,21 @@ export class ShowcasePublisher {
 
   private untilResume(): number {
     return this.pause ? this.pause.until - this.clock.now() : 0;
+  }
+
+  /**
+   * How long a round that found the publisher paused sleeps: until the pause ends, or until a
+   * draft is due before that (one held back for a retry, or left by a run that died). Without
+   * either, only a change wakes it.
+   */
+  private async whilePaused(): Promise<number> {
+    const draft = await this.deps.repo.msUntilNext(
+      this.leaseMs,
+      DRAFT_LEASE_MS,
+      this.draftId,
+      true,
+    );
+    return Math.min(this.untilResume(), draft === null ? Infinity : Math.max(0, draft) + MARGIN_MS);
   }
 
   /** A reason to stay idle that only a settings change ends. */
@@ -394,7 +419,8 @@ export class ShowcasePublisher {
     const reason = pauseReasonOf(error);
     if (!reason) return false;
     // Items under way when the pause began fail the same way: one pause, not a longer one each.
-    if (this.pause?.reason === reason) return true;
+    // A pause that is over is not that: the look that ended it failed again, and waits anew.
+    if (this.pause?.reason === reason && this.pause.until > this.clock.now()) return true;
     const wait =
       reason === 'unreachable'
         ? RETRY_DELAYS_MS[Math.min(this.outages++, RETRY_DELAYS_MS.length - 1)]!
@@ -410,6 +436,7 @@ export class ShowcasePublisher {
   private writeDrafts(): void {
     if (this.drafting) return;
     this.drafting = (async () => {
+      let unsaved = false;
       try {
         while (this.running) {
           const claim = await this.deps.repo.claimDraft(DRAFT_LEASE_MS);
@@ -423,13 +450,15 @@ export class ShowcasePublisher {
             this.counts.drafted++;
             // Its revision is to be pushed, and its sample entries published.
             this.wake();
-          }
+          } else unsaved = true;
         }
       } catch (error) {
         logEvent('error', 'showcase.drafts_failed', errorFields(error));
       } finally {
         this.draftId = null;
         this.drafting = null;
+        // One may be held back for a retry: the round that looked while it ran did not count it.
+        if (unsaved) this.wake();
       }
     })();
   }
@@ -504,20 +533,30 @@ export class ShowcasePublisher {
       raiseAbove: null,
       ...extra,
     });
-    // Archived before the public app ever heard of it: there is nothing to take down.
-    if (row.status === 'archived' && pushed === null)
-      return { push: push({ caughtUp: true }), failure: null };
-
     const { client } = this.deps;
+    // Sent for every generation, whatever was recorded of earlier ones. The record can be behind
+    // the public app (a push whose showcase changed under it is not recorded, and Republish all
+    // forgets it), so "paused already" or "never heard of it" here may be an open site there. A
+    // repeat is answered as the first time.
     const tenant = async () => {
-      if (pushed && pushed.slug === row.slug && pushed.status === row.status) return;
-      const { slug, status } = row;
-      const answer = await client.putTenant(row.tenantId, { slug, status, revision });
+      const { status } = row;
+      const down = status === 'paused' || status === 'archived';
+      let { slug } = row;
+      let refused: ShowcaseApiError | null = null;
+      let answer;
+      try {
+        answer = await client.putTenant(row.tenantId, { slug, status, revision });
+      } catch (error) {
+        // A subdomain the public app refuses must not keep a site open that is to be taken
+        // down: it goes down under the subdomain it has, and the refusal is reported after.
+        const held = pushed?.slug;
+        if (!(down && isSlugRefusal(error) && held !== undefined && held !== slug)) throw error;
+        refused = error;
+        slug = held;
+        answer = await client.putTenant(row.tenantId, { slug, status, revision });
+      }
       // A site taken down must be gone for readers, at the address the public app gave.
-      if (
-        (status === 'paused' || status === 'archived') &&
-        !isGone(await client.publicStatus(answer.url))
-      )
+      if (down && (await this.stillAnswers(answer.url)) !== null)
         throw new TransientError('The site still answers after it was taken down');
       pushed = {
         revision,
@@ -527,6 +566,7 @@ export class ShowcasePublisher {
         previewSite: pushed?.previewSite ?? null,
         siteUrl: answer.url,
       };
+      if (refused) throw refused;
     };
     const config = async (channel: ConfigChannel, stored: unknown) => {
       if (stored === null || stored === undefined || row.status === 'archived' || !pushed) return;
@@ -534,7 +574,7 @@ export class ShowcasePublisher {
       const digest = sha256Of(canonicalJson(site));
       const key = channel === 'live' ? 'liveSite' : 'previewSite';
       if (pushed[key] === digest) return;
-      if (site.logo) await this.ensureAssets(row.tenantId, [site.logo]);
+      if (site.logo) await this.ensureAssets(row.tenantId, [site.logo], { showcaseId: row.id });
       await client.putConfig(row.tenantId, { revision, channel, site });
       pushed =
         channel === 'live'
@@ -675,7 +715,10 @@ export class ShowcasePublisher {
     let assetMap: AssetMap = claim.assetMap ?? {};
     // Whether a newer version waits for a decision: null leaves what the row says.
     let waiting: boolean | null = false;
-    const reused = Boolean(stored?.item && (claim.frozen || outdated));
+    // A frozen entry stands until an accepted update asked for a new one (`acceptUpdate` forgets
+    // what it was derived from). What that run cannot replace stays as it was.
+    const frozen = claim.frozen && claim.derivedInputHash !== null;
+    const reused = Boolean(stored?.item && (frozen || outdated));
     if (stored && reused) {
       // The published version stands; only what was set by hand is applied to it.
       derived = stored;
@@ -731,7 +774,10 @@ export class ShowcasePublisher {
     signal.throwIfAborted();
     await this.ensurePlatform();
     const { tenantId } = claim.showcase;
-    await this.ensureAssets(tenantId, itemAssets(content));
+    await this.ensureAssets(tenantId, itemAssets(content), {
+      showcaseId: claim.showcaseId,
+      itemKey: claim.itemKey,
+    });
     signal.throwIfAborted();
     try {
       await this.deps.client.putItem(tenantId, {
@@ -856,8 +902,12 @@ export class ShowcasePublisher {
     return { figures, ...(await this.deps.images.cover(post, context.channel, known)) };
   }
 
-  /** Uploads the images the public app does not hold yet. */
-  private async ensureAssets(tenantId: string, refs: AssetRef[]): Promise<void> {
+  /** Uploads the images the public app does not hold yet; `origin`: what shows them, for the log. */
+  private async ensureAssets(
+    tenantId: string,
+    refs: AssetRef[],
+    origin: { showcaseId: number; itemKey?: string },
+  ): Promise<void> {
     if (refs.length === 0) return;
     const { client, images } = this.deps;
     const files = new Map<string, NonNullable<Awaited<ReturnType<ShowcaseImages['read']>>>>();
@@ -879,6 +929,11 @@ export class ShowcasePublisher {
         // Storage refused the direct upload: the ingest API takes the bytes itself.
         const refused = error instanceof ShowcaseApiError && !isTransient(error);
         if (target.via !== 'presigned' || !refused) throw error;
+        logEvent('warn', 'showcase.upload_fallback', {
+          ...origin,
+          sha256: target.sha256,
+          ...errorFields(error),
+        });
         await client.putAsset(tenantId, target, file.data);
       }
     }
@@ -910,10 +965,8 @@ export class ShowcasePublisher {
       // The address is the public app's own: the site's as it reported it, the entry's under it.
       if (showcase.siteUrl) {
         const path = entryPath({ slug: claim.publishedSlug ?? 'post', key: claim.itemKey });
-        const answer = await this.deps.client.publicStatus(
-          `${showcase.siteUrl.replace(/\/+$/u, '')}${path}`,
-        );
-        if (!isGone(answer))
+        const answer = await this.stillAnswers(`${showcase.siteUrl.replace(/\/+$/u, '')}${path}`);
+        if (answer !== null)
           throw new TransientError(`The entry's page still answers ${answer} after its withdrawal`);
       }
     }
@@ -931,6 +984,19 @@ export class ShowcasePublisher {
     if (status === 'withdrawn') this.counts.withdrawn++;
     else this.counts.held++;
     return status;
+  }
+
+  /**
+   * Asks for a page that was taken down as a reader would, again after a moment while it still
+   * answers. Null: it is gone (404 or 410); otherwise the status it last answered with.
+   */
+  private async stillAnswers(url: string): Promise<number | null> {
+    for (let attempt = 1; ; attempt++) {
+      const status = await this.deps.client.publicStatus(url);
+      if (isGone(status)) return null;
+      if (attempt >= VERIFY_TRIES) return status;
+      await new Promise<void>((resolve) => this.clock.setTimeout(resolve, VERIFY_WAIT_MS));
+    }
   }
 
   /**

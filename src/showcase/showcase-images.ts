@@ -30,6 +30,16 @@ const ENCODINGS = [
 ] as const;
 /** More pixels than any photo: refuses decompression bombs. */
 const MAX_INPUT_PIXELS = 100_000_000;
+/**
+ * How a cover is downloaded. Its address comes from a post, so only public servers are asked, on
+ * every redirect too; originals of up to 10 MB are taken, since they are encoded again to fit
+ * `MAX_BYTES`.
+ */
+const COVER_DOWNLOAD = {
+  service: 'showcase-image',
+  maxBytes: 10 * 1024 * 1024,
+  publicOnly: true,
+} as const;
 
 export interface NormalizedImage {
   data: Uint8Array<ArrayBuffer>;
@@ -172,7 +182,7 @@ export class ShowcaseImages {
         load: async () => {
           fresh ??= provider.refreshMedia?.(channel, post) ?? Promise.resolve(new Map());
           const uri = (await fresh).get(mediaKey(source))?.uri ?? source.uri;
-          return isHttpUrl(uri) ? fetchImage(uri, { service: 'showcase-image' }) : null;
+          return isHttpUrl(uri) ? fetchImage(uri, COVER_DOWNLOAD) : null;
         },
       };
     }
@@ -180,7 +190,7 @@ export class ShowcaseImages {
       if (!thumbnailUrl || !isHttpUrl(thumbnailUrl)) continue;
       yield {
         key: `thumbnail:${thumbnailUrl.split('?')[0]}`,
-        load: () => fetchImage(thumbnailUrl, { service: 'showcase-image' }),
+        load: () => fetchImage(thumbnailUrl, COVER_DOWNLOAD),
       };
     }
   }

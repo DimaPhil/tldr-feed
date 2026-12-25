@@ -30,6 +30,7 @@ import {
 import type { z } from 'zod';
 import { TransientError, UserError, errorMessage, isTransient } from '../lib/errors.js';
 import { HttpError, type RequestOptions, fetchTimed, joinUrl } from '../lib/http.js';
+import { isPrivateHost } from '../lib/public-url.js';
 import type { SettingsReader } from '../settings/settings-store.js';
 
 /**
@@ -83,6 +84,15 @@ export type UploadTarget = AssetsMissingResponse['missing'][number];
 const SERVICE = 'showcase';
 const TIMEOUT_MS = 60_000;
 const LOCAL_HOSTS = new Set(['localhost', '127.0.0.1']);
+
+/** Whether an address names a public app on this machine: development and tests. */
+function isLocalApp(value: string | null): boolean {
+  try {
+    return value !== null && LOCAL_HOSTS.has(new URL(value).hostname);
+  } catch {
+    return false;
+  }
+}
 
 /**
  * Only encrypted connections leave the private network, except to a public app on this machine
@@ -220,7 +230,7 @@ export class ShowcaseClient {
     data: Uint8Array<ArrayBuffer>,
   ): Promise<void> {
     if (target.via === 'proxy') return this.putAsset(tenantId, target, data);
-    const url = requireSecureUrl(target.uploadUrl, 'The upload URL');
+    const url = await this.uploadUrl(target.uploadUrl);
     await reach(
       url,
       {
@@ -304,6 +314,28 @@ export class ShowcaseClient {
         return response.status;
       },
     );
+  }
+
+  /**
+   * Where storage takes an image. The public app names the address, so it is held to what object
+   * storage looks like: https on a public server, never this machine or the private network. A
+   * public app on this machine (development and tests) may name any http(s) address.
+   */
+  private async uploadUrl(value: string): Promise<URL> {
+    const what = 'The upload URL';
+    let url: URL;
+    try {
+      url = new URL(value);
+    } catch {
+      throw new UserError(`${what} is not a URL`);
+    }
+    if (url.username || url.password) throw new UserError(`${what} must not carry credentials`);
+    const local = isLocalApp(await this.settings.get('showcase_url'));
+    if (url.protocol !== 'https:' && !(local && url.protocol === 'http:'))
+      throw new UserError(`${what} must be an https URL`);
+    if (!local && isPrivateHost(url.hostname))
+      throw new UserError(`${what} must name a public server`);
+    return url;
   }
 
   private async request(path: string): Promise<{ url: string; headers: Record<string, string> }> {

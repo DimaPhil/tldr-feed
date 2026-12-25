@@ -6,7 +6,7 @@ import { SETTINGS, type SettingKey, settingDefinition } from '../../settings/def
 import type { SettingsStore } from '../../settings/settings-store.js';
 import type { PublisherStats } from '../../showcase/showcase-publisher.js';
 import type { WebDeps } from '../deps.js';
-import { formFields, intParam, renderPage } from '../http-helpers.js';
+import { formFields, intParam, renderPage, toast } from '../http-helpers.js';
 import { llmOptions } from '../llm-options.js';
 import { CategoriesSection, CategoryRow } from '../views/components/categories-section.js';
 import { SettingRow, type SettingView } from '../views/components/setting-row.js';
@@ -87,6 +87,26 @@ export function adminRoutes(deps: WebDeps): Hono {
     return categories(c);
   });
 
+  /**
+   * A setting's row after a change, with the rows of what the change cleared besides (a secret
+   * entered for another address), which replace theirs wherever they are on the page.
+   */
+  const settingRows = async (c: Context, key: SettingKey, cleared: SettingKey[]) => {
+    const [row, ...others] = await Promise.all(
+      [key, ...cleared].map((one) => settingView(deps.settings, one)),
+    );
+    const [first] = others;
+    if (first) toast(c, `${first.definition.label} cleared: enter it for the new address`);
+    return c.html(
+      <>
+        <SettingRow setting={row!} />
+        {others.map((setting) => (
+          <SettingRow setting={setting} oob />
+        ))}
+      </>,
+    );
+  };
+
   app.post('/admin/settings/:key', async (c) => {
     const key = settingKey(c);
     const { value = '' } = await formFields(c);
@@ -107,17 +127,17 @@ export function adminRoutes(deps: WebDeps): Hono {
       default:
         assertNever(definition);
     }
-    await deps.settings.set(key, normalized);
+    const cleared = await deps.settings.set(key, normalized);
     deps.monitor.retryFailed();
     deps.llms.forgetModels();
-    return c.html(<SettingRow setting={await settingView(deps.settings, key)} />);
+    return settingRows(c, key, cleared);
   });
 
   app.delete('/admin/settings/:key', async (c) => {
     const key = settingKey(c);
-    await deps.settings.clear(key);
+    const cleared = await deps.settings.clear(key);
     deps.llms.forgetModels();
-    return c.html(<SettingRow setting={await settingView(deps.settings, key)} />);
+    return settingRows(c, key, cleared);
   });
 
   return app;

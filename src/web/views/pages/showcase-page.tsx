@@ -93,17 +93,17 @@ export function ShowcaseHeader({ detail }: { detail: ShowcaseDetail }) {
             >
               <Icon name="refresh" />
             </button>
-            <a
+            <button
+              type="button"
               class="btn"
-              href={`${url}/preview`}
-              target="_blank"
-              rel="noopener"
-              hx-boost="false"
               data-tip="The draft site, through a link that works for 24 hours"
+              hx-post={`${url}/preview`}
+              hx-target="this"
+              hx-swap="outerHTML"
+              hx-disabled-elt="this"
             >
               Preview
-              <Icon name="external" size={14} />
-            </a>
+            </button>
           </>
         )}
         {status === 'draft' ? (
@@ -162,6 +162,23 @@ export function ShowcaseHeader({ detail }: { detail: ShowcaseDetail }) {
         )}
       </div>
     </div>
+  );
+}
+
+/** A minted preview link, in place of the button that asked for it: it opens in a new tab. */
+export function PreviewLink({ url }: { url: string }) {
+  return (
+    <a
+      class="btn"
+      href={url}
+      target="_blank"
+      rel="noopener noreferrer"
+      hx-boost="false"
+      data-tip="The draft site; the link works for 24 hours"
+    >
+      Open preview
+      <Icon name="external" size={14} />
+    </a>
   );
 }
 

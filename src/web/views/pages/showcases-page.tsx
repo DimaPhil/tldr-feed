@@ -210,6 +210,13 @@ export function NewShowcaseDialog({
             </span>
             <SourceRows channels={channels} rows={sources} />
           </div>
+          {/* First among the submit buttons: Enter in a field creates without asking an agent. */}
+          <div class="actions">
+            <button type="submit" class="btn primary">
+              <Icon name="check" />
+              Create
+            </button>
+          </div>
           <details class="prompt-row">
             <summary>
               <span class="prompt-type wide">
@@ -246,12 +253,6 @@ export function NewShowcaseDialog({
               </div>
             </div>
           </details>
-          <div class="actions">
-            <button type="submit" class="btn primary">
-              <Icon name="check" />
-              Create
-            </button>
-          </div>
         </div>
       </form>
     </dialog>
