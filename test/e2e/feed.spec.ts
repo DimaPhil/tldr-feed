@@ -1122,3 +1122,54 @@ test('each section has digests of its own, with images, a list of past ones and 
   await page.goto('/digests');
   await expect(cards.first()).toContainText('Widgets again');
 });
+
+test('a showcase is made from a channel, designed in the browser and shown where it publishes', async ({
+  page,
+}) => {
+  await page.goto('/showcases');
+  await page.getByRole('button', { name: 'New' }).click();
+  const dialog = page.locator('#new-showcase');
+  await dialog.getByLabel('Subdomain').fill('Not A Slug');
+  await expect(dialog.locator('.slug-feedback.error')).toBeVisible();
+  await dialog.getByLabel('Subdomain').fill('e2e-site');
+  await expect(dialog.locator('.slug-feedback.ok')).toHaveText('e2e-site');
+  const source = dialog.getByLabel('Channel').first();
+  const channelId = await source.locator('option:not([disabled])').first().getAttribute('value');
+  await source.selectOption(channelId);
+  // A second source row is added and removed in the browser.
+  await dialog.getByRole('button', { name: 'Add a source' }).click();
+  await expect(dialog.locator('.source-rows [data-row]')).toHaveCount(2);
+  await dialog.locator('.source-rows [data-row]').last().getByLabel('Remove').click();
+  await dialog.getByRole('button', { name: 'Create', exact: true }).click();
+  await expect(page).toHaveURL(/\/showcases\/\d+\/design$/);
+
+  // A preset fills in its colors; home blocks are added and moved before saving.
+  const form = page.locator('#design-form');
+  await form.getByLabel('Preset').selectOption('forest');
+  await expect(form.getByLabel('Accent', { exact: true })).toHaveValue('#2f6b3f');
+  const blocks = form.locator('.home-row');
+  const before = await blocks.count();
+  await form.getByRole('button', { name: 'Add a block' }).click();
+  await blocks.last().getByLabel('Block').selectOption('search');
+  await blocks.last().getByLabel('Move up').click();
+  await expect(blocks.nth(before - 1).getByLabel('Block')).toHaveValue('search');
+  await form.getByRole('button', { name: 'Save' }).click();
+  await expect(page.locator('#toast')).toHaveText('Design saved');
+  await page.reload();
+  await expect(blocks).toHaveCount(before + 1);
+  await expect(form.getByLabel('Preset')).toHaveValue('forest');
+  await expect(page.locator('.revision-number')).toHaveCount(2);
+
+  // An unreadable color is refused, with the reason and what was chosen still in the form.
+  await form.getByLabel('Text', { exact: true }).fill('#fafafa');
+  await form.getByRole('button', { name: 'Save' }).click();
+  await expect(page.locator('.issues')).toContainText('site.theme.color.text');
+  await expect(form.getByLabel('Text', { exact: true })).toHaveValue('#fafafa');
+
+  // The channel leads to its showcase; without a public app the publisher says why it waits.
+  await page.goto(`/channels/${channelId}`);
+  await page.getByRole('link', { name: 'Showcase e2e-site' }).click();
+  await expect(page.locator('.showcase-title')).toHaveText('e2e-site');
+  await page.goto('/jobs/publishing');
+  await expect(page.locator('#publishing-board')).toContainText('Paused: unconfigured');
+});

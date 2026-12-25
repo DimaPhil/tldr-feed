@@ -19,6 +19,7 @@ import { jobsRoutes } from './routes/jobs-routes.js';
 import { postsRoutes } from './routes/posts-routes.js';
 import { promptsRoutes } from './routes/prompts-routes.js';
 import { sectionsRoutes } from './routes/sections-routes.js';
+import { showcaseRoutes } from './routes/showcase-routes.js';
 
 function onFound(_path: string, c: Context): void {
   c.header('Cache-Control', cacheControl(c.req.query('v')));
@@ -57,6 +58,7 @@ export function createApp(deps: WebDeps): Hono {
       ok: true,
       ...(deps.queue?.stats ? { queue: deps.queue.stats() } : {}),
       ...(deps.monitor?.stats ? { monitor: deps.monitor.stats() } : {}),
+      ...(deps.showcasePublisher ? { showcase: deps.showcasePublisher.stats() } : {}),
     }),
   );
   // Browsers and feed readers probe the root path regardless of <link rel="icon">.
@@ -87,6 +89,7 @@ export function createApp(deps: WebDeps): Hono {
   app.route('/', promptsRoutes(deps));
   app.route('/', sectionsRoutes(deps));
   app.route('/', digestRoutes(deps));
+  app.route('/', showcaseRoutes(deps));
   app.route('/', adminRoutes(deps));
 
   app.onError((error, c) => {

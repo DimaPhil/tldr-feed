@@ -22,6 +22,7 @@ const container = createContainer(sql, box, config);
 container.queue.start();
 container.monitor.start();
 container.digestScheduler.start();
+container.showcasePublisher.start();
 container.avatars
   .backfill()
   .catch((error: unknown) => logEvent('warn', 'avatar.backfillFailed', errorFields(error)));
@@ -47,6 +48,7 @@ async function shutdown(signal: string) {
     container.monitor.stop(),
     container.queue.stop(),
     container.digestScheduler.stop(),
+    container.showcasePublisher.stop(),
   ]);
   await sql.end({ timeout: 5 });
   process.exit(0);

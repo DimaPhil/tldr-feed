@@ -15,6 +15,11 @@ import {
   JobsFinishedPage,
   JobsPage,
 } from '../views/pages/jobs-page.js';
+import {
+  JobsPublishingPage,
+  PublishingBoard,
+  type PublishingProps,
+} from '../views/pages/jobs-publishing-page.js';
 
 /** Finished posts per page of the Finished tab. */
 const FINISHED_PAGE = 50;
@@ -141,6 +146,30 @@ export function jobsRoutes(deps: WebDeps): Hono {
   );
   app.get('/jobs/finished/rows', async (c) => c.html(<FinishedRows {...await finished(c)} />));
   app.get('/jobs/board', renderBoard);
+
+  /** What the showcase publisher works on or waits with, and its own state (kept in memory). */
+  const publishing = async (): Promise<PublishingProps> => ({
+    jobs: await deps.showcases.jobs(),
+    stats: deps.showcases.stats(),
+  });
+  const renderPublishing = async (c: Context) =>
+    c.html(<PublishingBoard {...await publishing()} />);
+
+  app.get('/jobs/publishing', async (c) =>
+    renderPage(c, <JobsPublishingPage {...await publishing()} />),
+  );
+  app.get('/jobs/publishing/board', renderPublishing);
+
+  app.post('/jobs/publishing/retry', async (c) => {
+    await deps.showcases.retryFailed();
+    return renderPublishing(c);
+  });
+
+  /** Ends a pause the publisher took by itself (an outage, a refused key). */
+  app.post('/jobs/publishing/resume', (c) => {
+    deps.showcases.retryPublishing();
+    return renderPublishing(c);
+  });
 
   app.post('/jobs/stop', async (c) => {
     await deps.queue.stopAnalysis(await scopeOf(c));

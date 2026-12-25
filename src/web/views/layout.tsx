@@ -2,7 +2,7 @@ import type { Child } from 'hono/jsx';
 import { ASSET_VERSION, assetUrl } from '../assets.js';
 import { Icon } from './components/icon.js';
 
-export type Section = 'feed' | 'digest' | 'channels' | 'jobs' | 'admin';
+export type Section = 'feed' | 'digest' | 'channels' | 'showcases' | 'jobs' | 'admin';
 
 interface LayoutProps {
   title: string;
@@ -43,6 +43,9 @@ export function Layout({ title, section, head, search = true, children }: Layout
             </a>
             <a href="/channels" aria-current={section === 'channels' ? 'page' : undefined}>
               Channels
+            </a>
+            <a href="/showcases" aria-current={section === 'showcases' ? 'page' : undefined}>
+              Showcases
             </a>
             <a href="/jobs" aria-current={section === 'jobs' ? 'page' : undefined}>
               Jobs

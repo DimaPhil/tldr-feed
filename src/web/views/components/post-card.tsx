@@ -5,6 +5,7 @@ import {
   type PostPreview,
   STOPPED_ERROR,
 } from '../../../domain/models.js';
+import type { PublishBadge } from '../../../domain/showcase.js';
 import { COLLECTION_SOURCE } from '../../../lib/collections.js';
 import { isHttpUrl } from '../../../lib/links.js';
 import {
@@ -16,6 +17,7 @@ import { withParams } from '../../feed-filter.js';
 import { ArticleBrief } from './article.js';
 import { ChannelAvatar } from './channel-avatar.js';
 import { Icon } from './icon.js';
+import { PublishButton } from './publish-button.js';
 import { TimeAgo } from './time-ago.js';
 import { TimestampLink } from './timestamp.js';
 
@@ -62,10 +64,13 @@ export function PostCard({
   post,
   channel,
   channelFilters,
+  badges,
 }: {
   post: PostPreview;
   channel?: CardChannel;
   channelFilters?: Record<string, string> | undefined;
+  /** The showcases the post can be published on; none: no Publish button. */
+  badges?: PublishBadge[] | undefined;
 }) {
   const polling = PENDING.has(post.status)
     ? {
@@ -132,6 +137,7 @@ export function PostCard({
         >
           <Icon name="external" />
         </a>
+        <PublishButton postId={post.id} badges={badges} />
         {PENDING.has(post.status) ? <StopButton post={post} query={query} /> : null}
         <AnalyzeButton post={post} query={query} />
       </header>

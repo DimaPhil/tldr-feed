@@ -1,6 +1,7 @@
 import { formatDuration, languageName } from '../../../article/transcript.js';
 import type { PostNeighbors } from '../../../db/posts-repo.js';
 import { type Channel, type Post, type Section, STOPPED_ERROR } from '../../../domain/models.js';
+import type { PublishBadge } from '../../../domain/showcase.js';
 import { mediaProviderLabel } from '../../../media-ingest/media-providers.js';
 import { PostHeader } from '../components/article-frame.js';
 import { Icon } from '../components/icon.js';
@@ -22,6 +23,7 @@ import {
   postUrl,
   retryTip,
 } from '../components/post-card.js';
+import { PublishButton } from '../components/publish-button.js';
 import { TimeAgo } from '../components/time-ago.js';
 import { Layout } from '../layout.js';
 
@@ -30,6 +32,8 @@ export interface PostViewProps {
   channel: Channel;
   sections: Section[];
   neighbors: PostNeighbors;
+  /** The showcases the post can be published on; none: no Publish button. */
+  badges?: PublishBadge[] | undefined;
 }
 
 export function PostPage(props: PostViewProps) {
@@ -44,7 +48,7 @@ export function PostPage(props: PostViewProps) {
  * One post: where it is from, its state and actions, its text, analysis, media with their Media
  * Ingest jobs, and how it was analyzed. While its analysis is pending it refreshes itself.
  */
-export function PostView({ post, channel, sections, neighbors }: PostViewProps) {
+export function PostView({ post, channel, sections, neighbors, badges }: PostViewProps) {
   const pending = PENDING.has(post.status);
   const polling = pending
     ? {
@@ -78,6 +82,7 @@ export function PostView({ post, channel, sections, neighbors }: PostViewProps) 
             Media Ingest job
           </a>
         ) : null}
+        <PublishButton postId={post.id} badges={badges} />
         {pending ? <StopButton post={post} target="#post-view" /> : null}
         <AnalyzeButton post={post} target="#post-view" />
       </div>

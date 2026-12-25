@@ -7,7 +7,7 @@ import { errorFields, logEvent } from '../../lib/log.js';
 import { WaitError } from '../../lib/request-gate.js';
 import type { WebDeps } from '../deps.js';
 import { CHANNEL_KEYS, TELEGRAM_KEYS, feedQuery, withParams } from '../feed-filter.js';
-import { formFields, found, intParam, renderPage, toast } from '../http-helpers.js';
+import { formFields, found, intParam, publishBadges, renderPage, toast } from '../http-helpers.js';
 import { llmOptions } from '../llm-options.js';
 import { findToggle } from '../../sources/channel-options.js';
 import {
@@ -127,6 +127,12 @@ export function channelsRoutes(deps: WebDeps): Hono {
     c.html(<ChannelActivityRefresh channels={await deps.channels.activityAll()} />),
   );
 
+  /** A page of a channel's posts with their Publish badges (one query for the page). */
+  const feedPage = async (...args: Parameters<WebDeps['feed']['page']>) => {
+    const page = await deps.feed.page(...args);
+    return { page, badges: await publishBadges(deps, page.posts) };
+  };
+
   app.get('/channels/:id', async (c) => {
     const channel = found(await deps.channels.get(intParam(c, 'id')));
     const { params, filter } = feedQuery(c.req.query(), channelKeys(channel));
@@ -134,18 +140,31 @@ export function channelsRoutes(deps: WebDeps): Hono {
     const telegram = channel.provider === 'telegram';
     // A short initial page can import older posts, changing the counts.
     const stableCounts = channel.historyExhausted || filtered;
-    const [page, categories, sections, prompts, globalPrompts, llmProviders, media, sites, topics] =
-      await Promise.all([
-        deps.feed.page(channel, null, filter),
-        deps.categories.list(),
-        deps.sections.list(),
-        deps.prompts.list(channel.id),
-        deps.prompts.list(null),
-        llmOptions(deps.llms),
-        globalMedia(),
-        isUnsorted(channel) && !filtered ? deps.posts.sites(channel.id) : null,
-        telegram && stableCounts ? deps.posts.topics(channel.id) : null,
-      ]);
+    const [
+      { page, badges },
+      categories,
+      sections,
+      prompts,
+      globalPrompts,
+      llmProviders,
+      media,
+      sites,
+      topics,
+      showcases,
+      withdraws,
+    ] = await Promise.all([
+      feedPage(channel, null, filter),
+      deps.categories.list(),
+      deps.sections.list(),
+      deps.prompts.list(channel.id),
+      deps.prompts.list(null),
+      llmOptions(deps.llms),
+      globalMedia(),
+      isUnsorted(channel) && !filtered ? deps.posts.sites(channel.id) : null,
+      telegram && stableCounts ? deps.posts.topics(channel.id) : null,
+      deps.showcases.ofChannel(channel.id),
+      deps.showcases.channelImpact(channel.id),
+    ]);
     return renderPage(
       c,
       <ChannelPage
@@ -161,6 +180,9 @@ export function channelsRoutes(deps: WebDeps): Hono {
         topics={topics ?? (telegram ? await deps.posts.topics(channel.id) : [])}
         sites={sites}
         params={params}
+        showcases={showcases}
+        withdraws={withdraws}
+        badges={badges}
       />,
     );
   });
@@ -212,7 +234,11 @@ export function channelsRoutes(deps: WebDeps): Hono {
       return c.body(null, 200);
     }
     c.header('HX-Reswap', 'outerHTML');
-    return c.html(<PostCard post={found(await deps.posts.preview(id))} />);
+    const [post, badges] = await Promise.all([
+      deps.posts.preview(id),
+      publishBadges(deps, [{ id }]),
+    ]);
+    return c.html(<PostCard post={found(post)} badges={badges.get(id)} />);
   });
 
   app.post('/channels/:id/rename', async (c) => {
@@ -334,13 +360,19 @@ export function channelsRoutes(deps: WebDeps): Hono {
     { withStatus = false, storedOnly = false } = {},
   ) => {
     const { filter } = feedQuery(params, channelKeys(channel));
-    const page = await deps.feed.page(channel, cursor, filter, { storedOnly });
+    const { page, badges } = await feedPage(channel, cursor, filter, { storedOnly });
     // Unsorted unfiltered from the top: grouped by site again.
     const grouped = isUnsorted(channel) && cursor === null && Object.keys(params).length === 0;
     const sites = grouped ? await deps.posts.sites(channel.id) : null;
     return c.html(
       <>
-        <ChannelPosts channelId={channel.id} page={page} filter={params} sites={sites} />
+        <ChannelPosts
+          channelId={channel.id}
+          page={page}
+          filter={params}
+          sites={sites}
+          badges={badges}
+        />
         {channel.provider === 'telegram' &&
         (withStatus ||
           cursor !== null ||

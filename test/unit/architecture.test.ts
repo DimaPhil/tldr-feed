@@ -85,6 +85,7 @@ const LAYER_DEPS: Record<string, readonly string[]> = {
   analysis: ['article', 'domain', 'lib', 'media-ingest', 'sources'],
   digest: ['article', 'domain', 'lib'],
   monitor: ['lib'],
+  showcase: ['article', 'domain', 'lib'],
   web: ['article', 'channels', 'digest', 'domain', 'lib', 'media-ingest', 'settings', 'sources'],
 };
 

@@ -10,7 +10,7 @@ import type { PostTranscript } from '../article/transcript.js';
 import { type FrameStore, matchesFrameId } from '../article/frame-store.js';
 import type { CategoriesRepo } from '../db/categories-repo.js';
 import type { ChannelsRepo } from '../db/channels-repo.js';
-import type { PostArticle, PostsRepo } from '../db/posts-repo.js';
+import type { Completion, PostArticle, PostsRepo } from '../db/posts-repo.js';
 import type { PromptsRepo } from '../db/prompts-repo.js';
 import type { SectionsRepo } from '../db/sections-repo.js';
 import type { ContentType } from '../domain/content-type.js';
@@ -154,8 +154,11 @@ export function findingsInstruction(postText: string): string {
 export class PostAnalyzer {
   constructor(private readonly deps: PostAnalyzerDeps) {}
 
-  /** `signal`: aborted when the analysis is stopped; the run then ends without writing. */
-  async analyze(post: Post, signal?: AbortSignal): Promise<void> {
+  /**
+   * `signal`: aborted when the analysis is stopped; the run then ends without writing. Returns
+   * what became of the result (see `PostsRepo.complete`).
+   */
+  async analyze(post: Post, signal?: AbortSignal): Promise<Completion> {
     const plan = await this.plan(post);
     const album = isAlbumSource(plan.channel.provider);
     const synthesize = Boolean(post.text.trim()) || (album && post.media.length > 1);
@@ -202,7 +205,7 @@ export class PostAnalyzer {
       );
     }
     if (media.length === 0) throw new UserError('No prompt configured for this post’s content');
-    await this.deps.posts.complete(
+    return this.deps.posts.complete(
       post.id,
       media.map((outcome) => outcome.text).join('\n\n'),
       categoryIds(

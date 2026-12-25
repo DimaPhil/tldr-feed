@@ -14,6 +14,8 @@ import type { LlmRegistry } from '../llm/llm-registry.js';
 import type { MediaIngestClient } from '../media-ingest/media-ingest-client.js';
 import type { ChannelMonitor } from '../monitor/channel-monitor.js';
 import type { SettingsStore } from '../settings/settings-store.js';
+import type { ShowcasePublisher } from '../showcase/showcase-publisher.js';
+import type { ShowcaseService } from '../showcase/showcase-service.js';
 import type { SourceRegistry } from '../sources/source-registry.js';
 
 export interface WebDeps {
@@ -43,4 +45,8 @@ export interface WebDeps {
   mediaJobs?: Pick<MediaIngestClient, 'get'>;
   monitor: Pick<ChannelMonitor, 'check' | 'followChanged' | 'retryFailed'> &
     Partial<Pick<ChannelMonitor, 'stats'>>;
+  /** Everything the showcase pages do (see `ShowcaseService`). */
+  showcases: ShowcaseService;
+  /** For `/healthz`: counters kept in memory. */
+  showcasePublisher?: Pick<ShowcasePublisher, 'stats'>;
 }

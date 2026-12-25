@@ -21,6 +21,7 @@ export class SettingsStore implements SettingsReader {
   private inflight: { writes: number; promise: Promise<Map<string, string>> } | null = null;
   /** Bumped by every write, so a load that raced one is not cached. */
   private writes = 0;
+  private readonly listeners: ((key: SettingKey) => void)[] = [];
 
   constructor(
     client: Sql,
@@ -49,6 +50,11 @@ export class SettingsStore implements SettingsReader {
     return this.defaults[key] ?? null;
   }
 
+  /** Calls `listener` after a setting was saved or cleared, for workers that wait on one. */
+  onChange(listener: (key: SettingKey) => void): void {
+    this.listeners.push(listener);
+  }
+
   async set(key: SettingKey, value: string): Promise<void> {
     const sealed = this.box.encrypt(value);
     await this.db
@@ -61,14 +67,18 @@ export class SettingsStore implements SettingsReader {
         })),
       )
       .execute();
-    this.writes++;
-    this.cache = null;
+    this.changed(key);
   }
 
   async clear(key: SettingKey): Promise<void> {
     await this.db.deleteFrom('settings').where('key', '=', key).execute();
+    this.changed(key);
+  }
+
+  private changed(key: SettingKey): void {
     this.writes++;
     this.cache = null;
+    for (const listener of this.listeners) listener(key);
   }
 
   private load(): Promise<Map<string, string>> {

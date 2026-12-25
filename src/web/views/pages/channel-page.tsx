@@ -1,6 +1,7 @@
 import { html } from 'hono/html';
 import type { FeedPage } from '../../../channels/post-feed.js';
 import type { Category, Channel, Prompt, Section, SiteCount } from '../../../domain/models.js';
+import type { PublishBadge } from '../../../domain/showcase.js';
 import type { SourceProvider } from '../../../sources/source-provider.js';
 import { ChannelAvatar } from '../components/channel-avatar.js';
 import { CheckStatus } from '../components/check-status.js';
@@ -32,6 +33,57 @@ interface Props {
   sites: SiteCount[] | null;
   /** The filters from the URL. */
   params: Partial<Record<FeedKey, string>>;
+  /** The showcases that take this channel or its topics. */
+  showcases?: { id: number; slug: string }[];
+  /** What deleting the channel takes down: live showcase entries, on how many showcases. */
+  withdraws?: { items: number; showcases: number };
+  badges?: Map<number, PublishBadge[]> | undefined;
+}
+
+/** Opens the channel's showcase (a menu of them when several), or a new one made from it. */
+function ShowcaseButton({ channel, showcases }: Pick<Props, 'channel' | 'showcases'>) {
+  const sites = [...new Map((showcases ?? []).map((site) => [site.id, site])).values()];
+  const [only] = sites;
+  if (!only)
+    return (
+      <button
+        type="button"
+        class="icon-btn"
+        data-tip="New showcase"
+        aria-label="New showcase"
+        hx-get={`/showcases/new?channel=${channel.id}`}
+        hx-include="#topics"
+        hx-target="body"
+        hx-swap="beforeend"
+      >
+        <Icon name="web" />
+      </button>
+    );
+  if (sites.length === 1)
+    return (
+      <a
+        class="icon-btn accent"
+        href={`/showcases/${only.id}`}
+        data-tip={`Showcase ${only.slug}`}
+        aria-label={`Showcase ${only.slug}`}
+      >
+        <Icon name="web" />
+      </a>
+    );
+  return (
+    <details class="menu">
+      <summary class="icon-btn accent" data-tip="Showcases" aria-label="Showcases">
+        <Icon name="web" />
+      </summary>
+      <div class="menu-panel" role="menu">
+        {sites.map((site) => (
+          <a role="menuitem" href={`/showcases/${site.id}`}>
+            {site.slug}
+          </a>
+        ))}
+      </div>
+    </details>
+  );
 }
 
 export function TopicPicker({
@@ -83,6 +135,11 @@ export function ChannelPage(props: Props) {
   const { channel, source, page, categories, sections, params } = props;
   // A collection of saved links: links are added by hand, there is no source to check.
   const collection = Boolean(source.postFromLink);
+  const { items = 0, showcases: sites = 0 } = props.withdraws ?? {};
+  const withdrawal =
+    items > 0
+      ? ` This withdraws ${items} live showcase ${items === 1 ? 'entry' : 'entries'} from ${sites} ${sites === 1 ? 'showcase' : 'showcases'}.`
+      : '';
   return (
     <Layout title={channel.title} section="channels">
       <div class="page-head">
@@ -148,13 +205,14 @@ export function ChannelPage(props: Props) {
           >
             <Icon name="sliders" />
           </button>
+          <ShowcaseButton channel={channel} showcases={props.showcases} />
           <button
             type="button"
             class="icon-btn"
             data-tip={collection ? 'Delete collection' : 'Delete channel'}
             aria-label={collection ? 'Delete collection' : 'Delete channel'}
             hx-delete={`/channels/${channel.id}`}
-            hx-confirm={`Delete ${channel.title} and its ${collection ? 'links' : 'posts'}?`}
+            hx-confirm={`Delete ${channel.title} and its ${collection ? 'links' : 'posts'}?${withdrawal}`}
           >
             <Icon name="trash" />
           </button>
@@ -203,7 +261,13 @@ export function ChannelPage(props: Props) {
         ) : null}
       </form>
       <div id="posts" class="posts">
-        <ChannelPosts channelId={channel.id} page={page} filter={params} sites={props.sites} />
+        <ChannelPosts
+          channelId={channel.id}
+          page={page}
+          filter={params}
+          sites={props.sites}
+          badges={props.badges}
+        />
       </div>
       <PromptsDialog {...props} />
       {collection ? (

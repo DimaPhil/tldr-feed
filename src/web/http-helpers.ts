@@ -1,7 +1,9 @@
 import type { Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import type { JSX } from 'hono/jsx/jsx-runtime';
+import type { PublishBadge } from '../domain/showcase.js';
 import { ASSET_VERSION } from './assets.js';
+import type { WebDeps } from './deps.js';
 
 /** Full HTML document response. */
 export async function renderPage(c: Context, node: JSX.Element): Promise<Response> {
@@ -59,4 +61,16 @@ export function toast(c: Context, message: string, isError = false): void {
     (char) => `\\u${char.charCodeAt(0).toString(16).padStart(4, '0')}`,
   );
   c.header('HX-Trigger', ascii);
+}
+
+/**
+ * The Publish badges of a rendered page of posts, by post: one query for the whole page, none for
+ * an empty one. Posts of channels no showcase takes have no entry.
+ */
+export async function publishBadges(
+  deps: Pick<WebDeps, 'showcases'>,
+  posts: readonly { id: number }[],
+): Promise<Map<number, PublishBadge[]>> {
+  if (posts.length === 0) return new Map();
+  return deps.showcases.badges(posts.map((post) => post.id));
 }

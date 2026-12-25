@@ -7,6 +7,7 @@ import type {
 import type { Channel, ChannelActivity, ChannelStats, FollowMode } from '../domain/models.js';
 import { database, type Sql } from './client.js';
 import type { DB } from './generated.js';
+import { withdrawChannel } from './showcase-hooks.js';
 
 export interface NewChannel {
   provider: string;
@@ -55,6 +56,8 @@ export interface ChannelsRepoOptions {
   /** How long `listFollowed` is served from memory; a safety net for writes by other instances. */
   followedTtlMs?: number;
   now?: () => number;
+  /** Called after a deletion that gave the showcase publisher entries to withdraw. */
+  onShowcaseWork?: () => void;
 }
 
 const FOLLOWED_TTL_MS = 30 * 60_000;
@@ -69,6 +72,7 @@ export class ChannelsRepo {
   private writes = 0;
   private readonly followedTtlMs: number;
   private readonly now: () => number;
+  private readonly onShowcaseWork: () => void;
 
   private readonly db;
 
@@ -76,6 +80,7 @@ export class ChannelsRepo {
     this.db = database(client);
     this.followedTtlMs = options.followedTtlMs ?? FOLLOWED_TTL_MS;
     this.now = options.now ?? Date.now;
+    this.onShowcaseWork = options.onShowcaseWork ?? (() => {});
   }
 
   listWithStats(): Promise<ChannelWithStats[]> {
@@ -306,9 +311,19 @@ export class ChannelsRepo {
     this.patchFollowed(ids, { lastCheckedAt: new Date(this.now()) });
   }
 
+  /**
+   * Deletes a channel with its posts. What its posts published on showcases is withdrawn: the
+   * entries are marked before the posts go (see `withdrawChannel`), and the publisher takes them
+   * down from the public app.
+   */
   async delete(id: number): Promise<void> {
-    await this.db.deleteFrom('channels').where('id', '=', id).execute();
+    const marked = await this.db.transaction().execute(async (tx) => {
+      const entries = await withdrawChannel(tx, id);
+      await tx.deleteFrom('channels').where('id', '=', id).execute();
+      return entries;
+    });
     this.replaceFollowed(id, null);
+    if (marked > 0) this.onShowcaseWork();
   }
 
   /** Puts a written row into the followed cache, or drops it when deleted or no longer followed. */

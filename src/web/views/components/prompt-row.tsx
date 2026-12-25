@@ -77,27 +77,37 @@ export function PromptRow(props: PromptRowProps) {
 }
 
 /**
- * The agent that answers a prompt and its model. Belongs inside a `<details>`: the models are
- * asked for only when it is (or gets) opened, not for every collapsed row on the page.
+ * The agent that answers a prompt and its model. Inside a `<details>` the models are asked for
+ * only when it is (or gets) opened, not for every collapsed row on the page; `eager` asks at once,
+ * for a form that is not folded away.
  */
 export function AgentFields({
   listId,
   providers,
   chosen,
+  required = true,
+  eager = false,
 }: {
   /** Id for the model list, unique on the page. */
   listId: string;
   providers: ProviderOption[];
   chosen: { provider: string; model: string | null } | null;
+  /** False where the agent is optional (a showcase that asks no model). */
+  required?: boolean;
+  eager?: boolean;
 }) {
   return (
     <div class="prompt-fields">
       <select
         name="provider"
-        required
+        required={required}
         aria-label="Provider"
         hx-get="/llm/models"
-        hx-trigger="load[this.closest('details').open], toggle[this.closest('details').open] from:closest details, change"
+        hx-trigger={
+          eager
+            ? 'load, change'
+            : "load[this.closest('details').open], toggle[this.closest('details').open] from:closest details, change"
+        }
         hx-target={`#${listId}`}
         hx-swap="innerHTML"
       >
@@ -110,7 +120,7 @@ export function AgentFields({
       <input
         name="model"
         list={listId}
-        required
+        required={required}
         placeholder="Model"
         aria-label="Model"
         value={chosen?.model ?? ''}

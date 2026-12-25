@@ -6,7 +6,7 @@ import { TranscriptPage } from '../views/pages/transcript-page.js';
 import type { WebDeps } from '../deps.js';
 import { HTTPException } from 'hono/http-exception';
 import { feedQuery, TELEGRAM_KEYS } from '../feed-filter.js';
-import { found, intParam, renderPage, requestOrigin } from '../http-helpers.js';
+import { found, intParam, publishBadges, renderPage, requestOrigin } from '../http-helpers.js';
 import { ArticleSections } from '../views/components/article.js';
 import { PostCard } from '../views/components/post-card.js';
 import { ArticlePage } from '../views/pages/article-page.js';
@@ -21,7 +21,11 @@ export function postsRoutes(deps: WebDeps): Hono {
 
   /** A post's card; `channel=1` names its channel, as the feed lists cards of every channel. */
   const card = async (c: Context, id: number) => {
-    const post = found(await deps.posts.preview(id));
+    const [preview, badges] = await Promise.all([
+      deps.posts.preview(id),
+      publishBadges(deps, [{ id }]),
+    ]);
+    const post = found(preview);
     const channel = c.req.query('channel') ? await deps.channels.get(post.channelId) : null;
     // A polled or re-analyzed card keeps the channel filters on its topic link.
     const current = post.topic && URL.parse(c.req.header('HX-Current-URL') ?? '');
@@ -30,18 +34,24 @@ export function postsRoutes(deps: WebDeps): Hono {
         ? feedQuery(Object.fromEntries(current.searchParams), TELEGRAM_KEYS).params
         : undefined;
     return c.html(
-      <PostCard post={post} channel={channel ?? undefined} channelFilters={channelFilters} />,
+      <PostCard
+        post={post}
+        channel={channel ?? undefined}
+        channelFilters={channelFilters}
+        badges={badges.get(id)}
+      />,
     );
   };
 
   const view = async (id: number): Promise<PostViewProps> => {
     const post = found(await deps.posts.get(id));
-    const [channel, sections, neighbors] = await Promise.all([
+    const [channel, sections, neighbors, badges] = await Promise.all([
       deps.channels.get(post.channelId),
       deps.sections.list(),
       deps.posts.neighbors(post),
+      publishBadges(deps, [post]),
     ]);
-    return { post, channel: found(channel), sections, neighbors };
+    return { post, channel: found(channel), sections, neighbors, badges: badges.get(id) };
   };
 
   /** What an analyze or stop answers: the post page's view when sent from it, else the card. */

@@ -25,12 +25,24 @@ import { logEvent } from '../lib/log.js';
 import { storeTopics } from './channel-topics.js';
 import { database, type Sql } from './client.js';
 import type { DB } from './generated.js';
+import { markAnalyzed } from './showcase-hooks.js';
 
 /** Claimed post handle carrying the monotonic fencing token that authorizes its writes. */
 export interface PostClaim {
   id: number;
   claimToken: number;
   waitMs?: number;
+}
+
+/**
+ * What became of a run's result: stored as the post's analysis (`done`), stored while the post
+ * went back to the queue because its content changed during the run (`requeued`), or dropped
+ * because the run no longer owned the post (`fenced`). `marked`: showcase entries that became work
+ * for the publisher, which only a `done` produces.
+ */
+export interface Completion {
+  outcome: 'done' | 'requeued' | 'fenced';
+  marked: number;
 }
 
 /** What a run learned about one media item: its Media Ingest job, its analysis or its error. */
@@ -922,7 +934,9 @@ export class PostsRepo {
    * and its frame rows and transcript are replaced with the result's (none: removed); frame files
    * are not deleted. Categories are given by id and stored under their current names, in the given
    * order; ones deleted during the run are left out. Locking them before the post (as renames and
-   * deletes do) keeps a concurrent rename or delete from missing this post.
+   * deletes do) keeps a concurrent rename or delete from missing this post. A finished analysis
+   * marks the post's showcase entries in the same transaction (`markAnalyzed`), so a lost claim, a
+   * requeue or a rollback leaves the publisher nothing to do.
    */
   async complete(
     id: number,
@@ -930,8 +944,8 @@ export class PostsRepo {
     categoryIds: number[],
     article: PostArticle | null,
     claimToken: number,
-  ): Promise<void> {
-    await this.db.transaction().execute(async (tx) => {
+  ): Promise<Completion> {
+    return this.db.transaction().execute(async (tx) => {
       const ids = [...new Set(categoryIds)];
       const current =
         ids.length === 0
@@ -962,9 +976,9 @@ export class PostsRepo {
           attempts: sql<number>`case when content_changed then 0 else attempts end`,
           forceFresh: sql<boolean>`case when content_changed then false else force_fresh end`,
         })
-        .returning('id')
+        .returning('status')
         .executeTakeFirst();
-      if (!stored) return;
+      if (!stored) return { outcome: 'fenced', marked: 0 };
       // Frames, sections and takeaways go with the article; segments with the transcript.
       await tx
         .with('article', (db) => db.deleteFrom('postArticles').where('postId', '=', id))
@@ -1034,6 +1048,8 @@ export class PostsRepo {
         ))
           await tx.insertInto('postTranscriptSegments').values(rows).execute();
       }
+      if (stored.status !== 'done') return { outcome: 'requeued', marked: 0 };
+      return { outcome: 'done', marked: await markAnalyzed(tx, id) };
     });
   }
 

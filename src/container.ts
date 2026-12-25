@@ -16,6 +16,7 @@ import { DigestsRepo } from './db/digests-repo.js';
 import { PostsRepo } from './db/posts-repo.js';
 import { PromptsRepo } from './db/prompts-repo.js';
 import { SectionsRepo } from './db/sections-repo.js';
+import { ShowcaseRepo } from './db/showcase-repo.js';
 import { DigestImages } from './digest/digest-images.js';
 import { DigestScheduler } from './digest/digest-scheduler.js';
 import { DigestWriter } from './digest/digest-writer.js';
@@ -24,6 +25,11 @@ import { AgentProvider } from './llm/agent-provider.js';
 import { MediaIngestClient } from './media-ingest/media-ingest-client.js';
 import { DEFAULT_MEDIA_PROVIDER, DEFAULT_TRANSCRIPTION } from './media-ingest/media-providers.js';
 import { ChannelMonitor } from './monitor/channel-monitor.js';
+import { ShowcaseDrafter } from './showcase/config-drafter.js';
+import { ShowcaseClient } from './showcase/showcase-client.js';
+import { ShowcaseImages } from './showcase/showcase-images.js';
+import { ShowcasePublisher } from './showcase/showcase-publisher.js';
+import { ShowcaseService } from './showcase/showcase-service.js';
 import type { SecretBox } from './settings/secret-box.js';
 import { SettingsStore } from './settings/settings-store.js';
 import { DiscordProvider } from './sources/discord/discord-provider.js';
@@ -40,6 +46,7 @@ export interface Container extends WebDeps {
   queue: AnalysisQueue;
   monitor: ChannelMonitor;
   digestScheduler: DigestScheduler;
+  showcasePublisher: ShowcasePublisher;
 }
 
 /** Composition root: the only place that knows concrete implementations. */
@@ -51,13 +58,17 @@ export function createContainer(sql: Sql, box: SecretBox, config: Config): Conta
     transcription: DEFAULT_TRANSCRIPTION,
     writer_fallback: 'off',
     transcription_fallback: 'off',
+    showcase_publishing: 'on',
   });
+  // The publisher is built last; what gives it work before only needs to reach it by then.
+  const showcase: { publisher?: ShowcasePublisher } = {};
+  const onShowcaseWork = () => showcase.publisher?.wake();
 
   const dbRefreshMs = config.MONITOR_DB_REFRESH_SECONDS * 1000;
-  const channels = new ChannelsRepo(sql, { followedTtlMs: dbRefreshMs });
+  const channels = new ChannelsRepo(sql, { followedTtlMs: dbRefreshMs, onShowcaseWork });
   const posts = new PostsRepo(sql);
   const prompts = new PromptsRepo(sql);
-  const categories = new CategoriesRepo(sql);
+  const categories = new CategoriesRepo(sql, onShowcaseWork);
   const sections = new SectionsRepo(sql);
   const digests = new DigestsRepo(sql);
   const frames = new FrameStore(config.FRAMES_DIR);
@@ -96,6 +107,7 @@ export function createContainer(sql: Sql, box: SecretBox, config: Config): Conta
     concurrency: config.ANALYSIS_CONCURRENCY,
     idleMs: config.ANALYSIS_IDLE_POLL_SECONDS * 1000,
     cancelJob: (jobId) => mediaIngest.cancel(jobId),
+    onShowcaseWork,
   });
   const avatars = new AvatarService(sources, channels, avatarImages);
   const channelService = new ChannelService(sources, channels, posts, avatars);
@@ -105,6 +117,38 @@ export function createContainer(sql: Sql, box: SecretBox, config: Config): Conta
   });
   const digestWriter = new DigestWriter(digests, llms, new DigestImages(sources, pictures));
   const digestScheduler = new DigestScheduler(digests, digestWriter, llms);
+
+  const showcaseRepo = new ShowcaseRepo(sql);
+  const showcaseClient = new ShowcaseClient(settings);
+  const showcaseImages = new ShowcaseImages(
+    frames,
+    new FrameStore(path.join(config.FRAMES_DIR, 'showcase-assets')),
+    sources,
+  );
+  const showcasePublisher = new ShowcasePublisher(
+    {
+      repo: showcaseRepo,
+      posts,
+      client: showcaseClient,
+      images: showcaseImages,
+      llms,
+      settings,
+      drafter: new ShowcaseDrafter(showcaseRepo, llms),
+    },
+    { idleMs: config.ANALYSIS_IDLE_POLL_SECONDS * 1000 },
+  );
+  showcase.publisher = showcasePublisher;
+  // A new URL, key or the publishing switch ends whatever pause the old ones caused.
+  settings.onChange((key) => {
+    if (key.startsWith('showcase_')) showcasePublisher.resume();
+  });
+  const showcases = new ShowcaseService({
+    repo: showcaseRepo,
+    client: showcaseClient,
+    publisher: showcasePublisher,
+    images: showcaseImages,
+    llms,
+  });
 
   return {
     channels,
@@ -128,5 +172,7 @@ export function createContainer(sql: Sql, box: SecretBox, config: Config): Conta
     mediaJobs: mediaIngest,
     monitor,
     avatars,
+    showcases,
+    showcasePublisher,
   };
 }

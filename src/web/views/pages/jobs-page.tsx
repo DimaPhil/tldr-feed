@@ -258,8 +258,11 @@ function OriginalLink({ post }: { post: PostActivity }) {
   );
 }
 
-/** Active work (refreshing) and finished posts (paged, never refreshing). */
-function JobsTabs({ current }: { current: 'active' | 'finished' }) {
+/**
+ * Active analyses (refreshing), finished posts (paged, never refreshing) and what the showcase
+ * publisher works on.
+ */
+export function JobsTabs({ current }: { current: 'active' | 'finished' | 'publishing' }) {
   return (
     <nav class="tabs" aria-label="Jobs">
       <a href="/jobs" aria-current={current === 'active' ? 'page' : undefined}>
@@ -267,6 +270,9 @@ function JobsTabs({ current }: { current: 'active' | 'finished' }) {
       </a>
       <a href="/jobs/finished" aria-current={current === 'finished' ? 'page' : undefined}>
         Finished
+      </a>
+      <a href="/jobs/publishing" aria-current={current === 'publishing' ? 'page' : undefined}>
+        Publishing
       </a>
     </nav>
   );

@@ -80,6 +80,25 @@ export const SETTINGS = [
     kind: 'secret',
     hint: 'Enables /api/v1 and the tldr CLI; use a long random string',
   },
+  {
+    key: 'showcase_url',
+    label: 'Showcase URL',
+    group: 'Showcase',
+    kind: 'url',
+    hint: 'The public app’s ingest address, e.g. https://ingest.example.page or https://example.vercel.app/api; https only',
+  },
+  { key: 'showcase_ingest_key', label: 'Ingest key', group: 'Showcase', kind: 'secret' },
+  {
+    key: 'showcase_publishing',
+    label: 'Publishing',
+    group: 'Showcase',
+    kind: 'select',
+    hint: 'Paused: nothing is sent to the public app; what is public stays as it is',
+    options: [
+      { id: 'on', label: 'On' },
+      { id: 'paused', label: 'Paused' },
+    ],
+  },
 ] as const satisfies readonly SettingDefinition[];
 
 export type SettingKey = (typeof SETTINGS)[number]['key'];

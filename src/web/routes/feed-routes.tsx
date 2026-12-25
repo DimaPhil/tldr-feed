@@ -3,7 +3,7 @@ import { type FeedPage, decodeCursor, encodeCursor } from '../../channels/post-f
 import type { PostListFilter } from '../../db/posts-repo.js';
 import type { WebDeps } from '../deps.js';
 import { FEED_KEYS, feedQuery, withParams } from '../feed-filter.js';
-import { renderPage } from '../http-helpers.js';
+import { publishBadges, renderPage } from '../http-helpers.js';
 import { PostList } from '../views/components/post-list.js';
 import { FeedPage as FeedView } from '../views/pages/feed-page.js';
 
@@ -20,10 +20,16 @@ export function feedRoutes(deps: WebDeps): Hono {
     return { posts, next: rows.length > FEED_PAGE_SIZE ? encodeCursor(posts.at(-1)!) : null };
   };
 
+  /** A page with the Publish badges of its posts: one more query, beside whatever else loads. */
+  const withBadges = async (loading: Promise<FeedPage>) => {
+    const feed = await loading;
+    return { feed, badges: await publishBadges(deps, feed.posts) };
+  };
+
   app.get('/', async (c) => {
     const { params, filter } = feedQuery(c.req.query(), FEED_KEYS);
-    const [feed, channels, sections, categories] = await Promise.all([
-      page(filter, null),
+    const [{ feed, badges }, channels, sections, categories] = await Promise.all([
+      withBadges(page(filter, null)),
       deps.channels.list(),
       deps.sections.list(),
       deps.categories.list(),
@@ -32,6 +38,7 @@ export function feedRoutes(deps: WebDeps): Hono {
       c,
       <FeedView
         page={feed}
+        badges={badges}
         params={params}
         channels={channels}
         sections={sections}
@@ -44,8 +51,8 @@ export function feedRoutes(deps: WebDeps): Hono {
   app.get('/feed/posts', async (c: Context) => {
     const query = c.req.query();
     const { params, filter } = feedQuery(query, FEED_KEYS);
-    const [feed, channels] = await Promise.all([
-      page(filter, query.cursor ?? null),
+    const [{ feed, badges }, channels] = await Promise.all([
+      withBadges(page(filter, query.cursor ?? null)),
       deps.channels.list(),
     ]);
     if (c.req.header('HX-Trigger') === 'filters')
@@ -56,6 +63,7 @@ export function feedRoutes(deps: WebDeps): Hono {
         page={feed}
         filter={params}
         channels={new Map(channels.map((channel) => [channel.id, channel]))}
+        badges={badges}
       />,
     );
   });

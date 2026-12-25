@@ -18,6 +18,18 @@ export type Generated<T> =
     ? ColumnType<S, I | undefined, U>
     : ColumnType<T, T | undefined, T>;
 
+export type Json = JsonValue;
+
+export type JsonArray = JsonValue[];
+
+export type JsonObject = {
+  [x: string]: JsonValue | undefined;
+};
+
+export type JsonPrimitive = boolean | number | string | null;
+
+export type JsonValue = JsonArray | JsonObject | JsonPrimitive;
+
 export type MediaContentType = 'audio' | 'image' | 'video';
 
 export type MediaSourceKind = 'http' | 'instagram' | 'telegram' | 'youtube';
@@ -25,6 +37,20 @@ export type MediaSourceKind = 'http' | 'instagram' | 'telegram' | 'youtube';
 export type PostStatus = 'done' | 'failed' | 'new' | 'queued' | 'running';
 
 export type PromptContentType = 'audio' | 'image' | 'text' | 'video';
+
+export type ShowcaseDraftStatus = 'done' | 'failed' | 'queued' | 'running';
+
+export type ShowcaseIntent = 'auto' | 'publish' | 'withhold';
+
+export type ShowcaseItemStatus =
+  | 'failed'
+  | 'pending'
+  | 'published'
+  | 'review'
+  | 'skipped'
+  | 'withdrawn';
+
+export type ShowcaseStatus = 'archived' | 'draft' | 'live' | 'paused';
 
 export type Timestamp = ColumnType<Date, Date | string, Date | string>;
 
@@ -242,6 +268,94 @@ export interface Settings {
   value: string;
 }
 
+export interface ShowcaseConfigs {
+  config: Json;
+  createdAt: Generated<Timestamp>;
+  note: string | null;
+  origin: string;
+  revision: number;
+  schemaVersion: number;
+  showcaseId: number;
+}
+
+export interface ShowcaseDrafts {
+  attempts: Generated<number>;
+  baseRevision: number | null;
+  brief: Generated<string>;
+  claimedAt: Timestamp | null;
+  claimToken: Generated<number>;
+  createdAt: Generated<Timestamp>;
+  error: string | null;
+  finishedAt: Timestamp | null;
+  id: Generated<number>;
+  model: string;
+  provider: string;
+  resultRevision: number | null;
+  retryAt: Timestamp | null;
+  showcaseId: number;
+  status: Generated<ShowcaseDraftStatus>;
+}
+
+export interface ShowcaseItems {
+  assetMap: Json | null;
+  attempts: Generated<number>;
+  claimedAt: Timestamp | null;
+  claimToken: Generated<number>;
+  createdAt: Generated<Timestamp>;
+  derived: Json | null;
+  derivedInputHash: string | null;
+  dirty: Generated<boolean | null>;
+  error: string | null;
+  frozen: Generated<boolean>;
+  generation: Generated<number>;
+  intent: Generated<ShowcaseIntent>;
+  itemKey: string;
+  lastPublishedAt: Timestamp | null;
+  lastPublishedSnapshot: Json | null;
+  manualException: Generated<boolean>;
+  observedGeneration: Generated<number>;
+  overrides: Generated<Json>;
+  payloadHash: string | null;
+  postId: number | null;
+  priority: Generated<number>;
+  publishedHash: string | null;
+  queuedAt: Generated<Timestamp>;
+  remoteRevision: number | null;
+  retryAt: Timestamp | null;
+  showcaseId: number;
+  skipReason: string | null;
+  status: Generated<ShowcaseItemStatus>;
+  updateAvailable: Generated<boolean>;
+}
+
+export interface Showcases {
+  autoPublish: Generated<boolean>;
+  autoSince: Timestamp | null;
+  configGeneration: Generated<number>;
+  createdAt: Generated<Timestamp>;
+  id: Generated<number>;
+  liveRevision: number | null;
+  observedConfigGeneration: Generated<number>;
+  previewRevision: number | null;
+  pushedLiveSite: string | null;
+  pushedPreviewSite: string | null;
+  pushedRevision: number | null;
+  pushedSlug: string | null;
+  pushedStatus: ShowcaseStatus | null;
+  siteUrl: string | null;
+  slug: string;
+  status: Generated<ShowcaseStatus>;
+  syncError: string | null;
+  tenantId: Generated<string>;
+  updatedAt: Generated<Timestamp>;
+}
+
+export interface ShowcaseSources {
+  channelId: number;
+  showcaseId: number;
+  topicId: number | null;
+}
+
 export interface DB {
   categories: Categories;
   channels: Channels;
@@ -262,4 +376,9 @@ export interface DB {
   schemaMigrations: SchemaMigrations;
   sections: Sections;
   settings: Settings;
+  showcaseConfigs: ShowcaseConfigs;
+  showcaseDrafts: ShowcaseDrafts;
+  showcaseItems: ShowcaseItems;
+  showcases: Showcases;
+  showcaseSources: ShowcaseSources;
 }

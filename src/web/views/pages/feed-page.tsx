@@ -1,5 +1,6 @@
 import type { FeedPage as Page } from '../../../channels/post-feed.js';
 import type { Category, Channel, Section } from '../../../domain/models.js';
+import type { PublishBadge } from '../../../domain/showcase.js';
 import { type FeedKey, SINCE_OPTIONS, STATUS_OPTIONS, TYPE_OPTIONS } from '../../feed-filter.js';
 import { FilterSelect } from '../components/filter-select.js';
 import { Icon } from '../components/icon.js';
@@ -12,10 +13,11 @@ interface Props {
   channels: Channel[];
   sections: Section[];
   categories: Category[];
+  badges?: Map<number, PublishBadge[]> | undefined;
 }
 
 /** Posts of every channel, newest first, under day headings, with filters kept in the URL. */
-export function FeedPage({ page, params, channels, sections, categories }: Props) {
+export function FeedPage({ page, params, channels, sections, categories, badges }: Props) {
   const byTitle = channels.toSorted((a, b) => a.title.localeCompare(b.title));
   return (
     <Layout title="Feed" section="feed" search={false}>
@@ -78,6 +80,7 @@ export function FeedPage({ page, params, channels, sections, categories }: Props
             page={page}
             filter={params}
             channels={new Map(channels.map((channel) => [channel.id, channel]))}
+            badges={badges}
           />
         )}
       </div>

@@ -25,6 +25,7 @@ import { FrameStore } from '../../src/article/frame-store.js';
 import type { Channel, Post } from '../../src/domain/models.js';
 import { youtubePosts } from '../../src/sources/youtube/youtube-mapper.js';
 import type { WebDeps } from '../../src/web/deps.js';
+import { fakeShowcases } from '../support/showcase-fake.js';
 import { postsRoutes } from '../../src/web/routes/posts-routes.js';
 import { PostCard } from '../../src/web/views/components/post-card.js';
 
@@ -367,6 +368,7 @@ describe('article views', () => {
     avatarImages: { read: async (id: string) => (id === FRAME ? new Uint8Array([8]) : null) },
     pictures: { read: async (id: string) => (id === FRAME ? new Uint8Array([7]) : null) },
     queue,
+    showcases: fakeShowcases(),
     publicUrl: null,
   } as unknown as WebDeps);
 

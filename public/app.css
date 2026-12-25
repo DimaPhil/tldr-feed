@@ -1549,10 +1549,15 @@ button.read-article {
   .topbar {
     gap: 12px;
   }
+  /* Six sections do not fit a phone: the strip scrolls sideways (app.js shows the current one). */
   .topbar nav {
     gap: 0;
+    min-width: 0;
+    overflow-x: auto;
+    scrollbar-width: none;
   }
   .topbar nav a {
+    flex: none;
     padding-inline: 6px;
   }
   .post-source.with-thumb {
@@ -2229,5 +2234,345 @@ a.tag:hover {
   }
   .digest-row .prompt-type {
     width: auto;
+  }
+}
+
+/* Showcases: the list, a showcase's page and its forms */
+.btn.small {
+  height: 24px;
+  padding: 0 8px;
+  border-radius: 6px;
+  font-size: 12px;
+  white-space: nowrap;
+}
+summary.icon-btn {
+  list-style: none;
+}
+summary.icon-btn::-webkit-details-marker {
+  display: none;
+}
+.menu-panel a {
+  display: block;
+  padding: 7px 10px;
+  border-radius: 6px;
+  font-size: 13px;
+}
+.menu-panel a:hover {
+  background: var(--surface-2);
+}
+.stack {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.stack > h2 {
+  align-self: flex-start;
+  margin-bottom: 0;
+}
+.showcase-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.showcase-address {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+}
+.showcase-address .handle-link,
+.showcase-row .handle-link {
+  margin-left: 0;
+}
+.showcase-name {
+  font-weight: 600;
+}
+.showcase-tabs {
+  width: fit-content;
+  max-width: 100%;
+  margin-bottom: 16px;
+  overflow-x: auto;
+}
+.showcase-tabs a {
+  white-space: nowrap;
+}
+.showcase-status {
+  flex-wrap: wrap;
+  min-height: 32px;
+}
+
+/* A post's Publish button, colored by what its entry is doing */
+.publish {
+  display: inline-flex;
+}
+.publish[data-state='published'] .icon-btn {
+  color: var(--ok);
+}
+.publish[data-state='pending'] .icon-btn,
+.publish[data-state='review'] .icon-btn {
+  color: var(--accent);
+}
+.publish[data-state='pending'] .icon {
+  animation: publish-pulse 1.2s ease-in-out infinite;
+}
+.publish[data-state='failed'] .icon-btn {
+  color: var(--danger);
+}
+.publish[data-state='withdrawing'] .icon-btn {
+  color: var(--ok);
+  opacity: 0.5;
+}
+.publish-state {
+  color: var(--muted);
+  font-size: 12px;
+}
+@keyframes publish-pulse {
+  50% {
+    opacity: 0.35;
+  }
+}
+
+/* Form pieces */
+input[type='checkbox'] {
+  flex: none;
+  width: 16px;
+  height: 16px;
+  padding: 0;
+  accent-color: var(--accent);
+}
+input[type='color'] {
+  flex: none;
+  width: 34px;
+  padding: 2px;
+  cursor: pointer;
+}
+input[type='file'] {
+  height: auto;
+  padding: 4px;
+  font-size: 13px;
+}
+select[multiple] {
+  height: auto;
+  padding: 4px;
+  background-image: none;
+}
+select[multiple] option {
+  padding: 2px 6px;
+  border-radius: 4px;
+}
+.code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12.5px;
+}
+.check {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 13px;
+  white-space: nowrap;
+  cursor: pointer;
+}
+.field.top {
+  align-items: flex-start;
+}
+.field.top > .setting-label {
+  padding-top: 6px;
+}
+.field > select,
+.field > textarea,
+.field > .prompt-fields {
+  flex: 1;
+}
+.field > input.short,
+.field > input[type='date'],
+.field > input[type='datetime-local'],
+.field > input[type='number'] {
+  flex: 0 1 190px;
+}
+.field > input.short {
+  flex-basis: 90px;
+}
+.swatches {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+.swatch {
+  display: inline-flex;
+}
+.field:has(input[name='dark']:not(:checked)) .swatches {
+  opacity: 0.35;
+  pointer-events: none;
+}
+.prompt-body {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 12px;
+}
+.prompt-type.wide {
+  width: auto;
+}
+.slug-feedback {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  margin: 0;
+  font-size: 12px;
+}
+.slug-feedback:empty {
+  display: none;
+}
+.slug-feedback.ok {
+  color: var(--ok);
+}
+
+/* Lists of rows the browser adds, removes and moves (app.js) */
+.list-editor {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: 6px;
+  min-width: 0;
+}
+.list-editor > .btn {
+  align-self: flex-start;
+}
+.list-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+}
+.list-row > select,
+.list-row > input {
+  flex: 1 1 0;
+  min-width: 0;
+}
+.list-row > .grow {
+  flex-grow: 2;
+}
+.list-row > input.code {
+  flex: 0 1 110px;
+}
+.list-row > input.order,
+.home-row > .home-limit {
+  flex: 0 0 72px;
+}
+.list-row > .icon {
+  flex: none;
+  color: var(--muted);
+  transform: rotate(-90deg);
+}
+.home-row > .home-type,
+.home-row > .home-track {
+  flex: 0 1 200px;
+}
+.home-row > .home-limit,
+.home-row > .home-track {
+  display: none;
+}
+.home-row:has(
+    .home-type option:is([value='featured'], [value='latest'], [value='trackRail']):checked
+  )
+  > .home-limit,
+.home-row:has(.home-type option[value='trackRail']:checked) > .home-track {
+  display: block;
+}
+.mapping-row > select[multiple] {
+  flex-grow: 2;
+}
+#design-form,
+#rules-form,
+#config-json {
+  margin-bottom: 16px;
+}
+#config-json {
+  background: var(--surface);
+}
+
+/* Why a configuration was not saved */
+.issues {
+  margin: 0 0 10px;
+  padding: 8px 12px 8px 28px;
+  border-radius: 8px;
+  background: var(--danger-soft);
+  color: var(--danger);
+  font-size: 13px;
+}
+.issues code {
+  font-weight: 600;
+}
+.impact {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin-bottom: 10px;
+  padding: 8px 12px;
+  border-radius: 8px;
+  background: var(--accent-soft);
+}
+.impact .plus {
+  color: var(--ok);
+}
+.impact .minus {
+  color: var(--danger);
+}
+
+/* A showcase's entries and revisions */
+button.job-title {
+  padding: 0;
+  border: 0;
+  background: none;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+}
+.item-row .btn.small {
+  flex: none;
+}
+.revision-number {
+  flex: 0 0 36px;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.agent-row {
+  flex-wrap: wrap;
+}
+.agent-row .prompt-fields {
+  flex: 1 1 320px;
+}
+.draft-status:empty {
+  display: none;
+}
+.fit,
+.backfill-result p {
+  margin: 0;
+}
+.backfill-result:not(:empty) {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+}
+.verify .jobs-group-head {
+  flex-wrap: wrap;
+  margin: 0;
+}
+@media (max-width: 640px) {
+  .showcase-head,
+  .track-row,
+  .mapping-row,
+  .item-row {
+    flex-wrap: wrap;
+  }
+  .track-row > input:first-child,
+  .track-row > .grow {
+    flex-basis: 100%;
+  }
+  .mapping-row > select {
+    flex-basis: 40%;
+  }
+  .field:not(.top) {
+    flex-wrap: wrap;
   }
 }

@@ -7,8 +7,11 @@ import { WaitError } from '../lib/request-gate.js';
 import { type Sleep, sleep as defaultSleep } from '../lib/sleep.js';
 
 export interface Analyzer {
-  /** `signal`: aborted when the analysis is stopped or its claim lost. */
-  analyze(post: Post, signal?: AbortSignal): Promise<void>;
+  /**
+   * `signal`: aborted when the analysis is stopped or its claim lost. `marked`: showcase entries
+   * the stored result gave the publisher to work on.
+   */
+  analyze(post: Post, signal?: AbortSignal): Promise<{ marked: number } | void>;
 }
 
 export interface QueueStats {
@@ -33,6 +36,11 @@ export interface QueueOptions {
   errorRetryMs?: number;
   /** Ends a Media Ingest job of a stopped post; best effort. */
   cancelJob?: (jobId: string) => Promise<unknown>;
+  /**
+   * Called when a finished analysis marked showcase entries. Only a hint: the rows are stored, so
+   * a publisher that misses it finds them at its next look.
+   */
+  onShowcaseWork?: () => void;
   sleep?: Sleep;
   clock?: Clock;
 }
@@ -225,7 +233,8 @@ export class AnalysisQueue {
     signal: AbortSignal,
   ): Promise<void> {
     try {
-      await this.analyzer.analyze(post, signal);
+      const result = await this.analyzer.analyze(post, signal);
+      if (result && result.marked > 0) this.options.onShowcaseWork?.();
       // Stopped as it finished: its completion was fenced off.
       signal.throwIfAborted();
       this.completedCount++;

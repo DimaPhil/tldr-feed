@@ -326,6 +326,55 @@ function showCurrentDigest() {
   strip.scrollTop = current.offsetTop - strip.offsetTop - strip.clientHeight / 3;
 }
 
+// List editors (showcase sources, home blocks, tracks, mappings): rows are added from the list's
+// template, removed and moved here; the server reads them in the order they stand in.
+let listRows = 0;
+document.addEventListener('click', (event) => {
+  const add = event.target.closest('[data-list-add]');
+  if (add) {
+    const template = add.closest('[data-list]').querySelector(':scope > template');
+    template.insertAdjacentHTML(
+      'beforebegin',
+      template.innerHTML.replaceAll('__row__', `new${Date.now()}-${listRows++}`),
+    );
+    const row = template.previousElementSibling;
+    htmx.process(row);
+    row.querySelector('input, select')?.focus();
+    return;
+  }
+  const row = event.target.closest('[data-row]');
+  if (!row) return;
+  if (event.target.closest('[data-list-remove]')) row.remove();
+  const move = event.target.closest('[data-list-move]');
+  const other =
+    move?.dataset.listMove === 'up' ? row.previousElementSibling : row.nextElementSibling;
+  if (!move || !other?.matches('[data-row]')) return;
+  if (move.dataset.listMove === 'up') other.before(row);
+  else other.after(row);
+});
+
+// A showcase's theme preset fills in its colors; they can be changed one by one afterwards.
+document.addEventListener('change', (event) => {
+  const select = event.target.closest('select[data-theme-presets]');
+  const preset = select && JSON.parse(select.dataset.themePresets)[select.value];
+  if (!preset) return;
+  const { elements } = select.form;
+  for (const [prefix, colors] of [
+    ['color', preset.color],
+    ['dark', preset.dark ?? {}],
+  ])
+    for (const [key, value] of Object.entries(colors)) elements[`${prefix}.${key}`].value = value;
+  elements.dark.checked = Boolean(preset.dark);
+});
+
+// On a phone the sections are a strip that scrolls sideways: keep the current one in view.
+function showCurrentSection() {
+  const current = document.querySelector('.topbar nav [aria-current=page]');
+  const strip = current?.parentElement;
+  if (strip && strip.scrollWidth > strip.clientWidth)
+    strip.scrollLeft = current.offsetLeft - strip.offsetLeft - strip.clientWidth / 3;
+}
+
 // A dropdown that submits its form when changed (Jobs → Finished: the channel).
 document.addEventListener('change', (event) => {
   if (event.target.matches('select[data-autosubmit]')) event.target.form.requestSubmit();
@@ -340,6 +389,7 @@ document.addEventListener('DOMContentLoaded', () => {
   markDays();
   openTarget();
   showCurrentDigest();
+  showCurrentSection();
 });
 document.addEventListener('htmx:afterSettle', (event) => {
   filterChannels();
@@ -348,6 +398,7 @@ document.addEventListener('htmx:afterSettle', (event) => {
   if (event.detail.elt !== document.body) return;
   openTarget();
   showCurrentDigest();
+  showCurrentSection();
 });
 document.addEventListener('htmx:load', (event) => {
   syncFallbackChoices();

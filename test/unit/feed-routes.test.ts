@@ -6,6 +6,7 @@ import { createApp } from '../../src/web/app.js';
 import { ASSET_VERSION } from '../../src/web/assets.js';
 import type { WebDeps } from '../../src/web/deps.js';
 import { CHANNEL_KEYS, FEED_KEYS, feedQuery, withParams } from '../../src/web/feed-filter.js';
+import { fakeShowcases } from '../support/showcase-fake.js';
 
 describe('feed filters', () => {
   it('reads valid filters into params and a query filter, dropping the rest', () => {
@@ -94,6 +95,7 @@ describe('feed', () => {
       channels: { list: async () => channels },
       sections: { list: async () => [{ id: 4, name: 'AI', position: 0 }] },
       categories: { list: async () => [] },
+      showcases: fakeShowcases(),
       publicUrl: null,
     } as unknown as WebDeps);
     return { app, list };
@@ -217,6 +219,7 @@ describe('Telegram channel topics', () => {
       prompts: empty,
       llms: { list: () => [] },
       settings: { get: async () => null },
+      showcases: fakeShowcases(),
     } as unknown as WebDeps);
     const params = 'q=widgets&status=done&topic=7';
     const filter = { query: 'widgets', statuses: ['done'], topicId: 7 };
