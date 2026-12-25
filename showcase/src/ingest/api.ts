@@ -33,7 +33,9 @@ import {
 import { hostTag, itemTag, listsTag, tenantTag } from '@/cache/tags';
 import { type Db, json, sqlState } from '@/db/client';
 import type { Database } from '@/db/schema';
+import { proxyHostSecret } from '@/env';
 import { PREVIEW_PARAM, PREVIEW_TTL_MS, mintPreviewToken } from '@/preview/token';
+import { resolveHost } from '@/routing/host';
 import {
   PATH_API_PREFIX,
   type RoutingMode,
@@ -811,7 +813,7 @@ function logGarbageFailure(error: unknown): void {
 /** The origin the publisher called, to hand it back an upload address on the same one. */
 function originOf(request: Request): string {
   const url = new URL(request.url);
-  const host = request.headers.get('host') ?? url.host;
+  const host = resolveHost(request.headers, proxyHostSecret()) ?? url.host;
   const forwarded = request.headers.get('x-forwarded-proto')?.split(',')[0]?.trim();
   const protocol =
     forwarded === 'http' || forwarded === 'https' ? forwarded : url.protocol.slice(0, -1);

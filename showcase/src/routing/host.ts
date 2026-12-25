@@ -1,5 +1,30 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { ENTRY_SLUG_PATTERN, keyOfEntryPath, slugOfHost } from '@tldr-feed/showcase-contract';
 import { PATH_API_PREFIX, SITE_PREFIX, isSlug, routingModeOf } from './mode';
+
+export const PROXY_HOST_HEADER = 'x-showcase-host';
+export const PROXY_SECRET_HEADER = 'x-showcase-proxy-secret';
+
+const sha256 = (value: string) => createHash('sha256').update(value).digest();
+
+/**
+ * Resolves the authoritative host for routing. Uses `X-Showcase-Host` only when `PROXY_HOST_SECRET`
+ * is configured and the request presents a constant-time matching `X-Showcase-Proxy-Secret`; every
+ * other request uses the raw `Host` header directly.
+ */
+export function resolveHost(
+  headers: Pick<Headers, 'get'>,
+  proxySecret: string | undefined,
+): string | null {
+  if (proxySecret) {
+    const offered = headers.get(PROXY_SECRET_HEADER);
+    const forwarded = headers.get(PROXY_HOST_HEADER);
+    if (offered && forwarded && timingSafeEqual(sha256(offered), sha256(proxySecret))) {
+      return forwarded;
+    }
+  }
+  return headers.get('host');
+}
 
 export type RouteDecision =
   /** Nothing is served: the apex, an unknown or malformed host, a path that names nothing. */

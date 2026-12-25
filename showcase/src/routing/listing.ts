@@ -28,9 +28,13 @@ const asking = new Map<string, Promise<Listed>>();
  * Every 404 of this app and every file of a hidden showcase carries `X-Robots-Tag`; an answer
  * without it that is not a 200 came from something else and says nothing about the showcase.
  */
-async function ask(url: string, host: string): Promise<'listed' | 'hidden' | 'absent'> {
+async function ask(
+  url: string,
+  host: string,
+  proxySecret?: string,
+): Promise<'listed' | 'hidden' | 'absent'> {
   // The `Host` the routing decision was made on, and no cookie: the public answer, never a preview.
-  const { status, headers } = await getFromApp(url, host, TIMEOUT_MS);
+  const { status, headers } = await getFromApp(url, host, TIMEOUT_MS, proxySecret);
   const marked = headers['x-robots-tag'] !== undefined;
   if (status === 200) return marked ? 'hidden' : 'listed';
   if (status === 404 && marked) return 'absent';
@@ -54,13 +58,14 @@ export function listedBySearchEngines(
   url: string,
   host: string,
   now: number = Date.now(),
+  proxySecret?: string,
 ): Promise<Listed> {
   const key = `${host.toLowerCase()} ${url}`;
   const known = kept.get(key);
   if (known && known.until > now) return Promise.resolve(known.listed);
   let answer = asking.get(key);
   if (!answer) {
-    answer = ask(url, host)
+    answer = ask(url, host, proxySecret)
       .then(
         (said) => {
           // Nothing served is not kept: a showcase that goes live is asked about at once.

@@ -4,7 +4,13 @@ import { NextRequest } from 'next/server';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PREVIEW_COOKIE, mintPreviewToken } from '@/preview/token';
 import { SECURITY_HEADERS } from '@/routing/headers';
-import { isSitePath, routeRequest } from '@/routing/host';
+import {
+  PROXY_HOST_HEADER,
+  PROXY_SECRET_HEADER,
+  isSitePath,
+  resolveHost,
+  routeRequest,
+} from '@/routing/host';
 import { forgetListings, listedBySearchEngines } from '@/routing/listing';
 import { routingModeOf, siteAddress, sitePath, siteUrl } from '@/routing/mode';
 import { proxy } from '../proxy';
@@ -430,5 +436,62 @@ describe('proxy', () => {
     await expect(
       getFromApp('http://127.0.0.1:1/robots.txt', 'x.example.test', 2000),
     ).rejects.toThrow();
+  });
+
+  it('accepts X-Showcase-Host only when PROXY_HOST_SECRET matches in constant time', async () => {
+    expect(
+      resolveHost(
+        new Headers({ host: 'origin.vercel.app', [PROXY_HOST_HEADER]: 'cooking.example.test' }),
+        undefined,
+      ),
+    ).toBe('origin.vercel.app');
+    expect(
+      resolveHost(
+        new Headers({
+          host: 'origin.vercel.app',
+          [PROXY_HOST_HEADER]: 'cooking.example.test',
+          [PROXY_SECRET_HEADER]: 'wrong-secret',
+        }),
+        'right-secret',
+      ),
+    ).toBe('origin.vercel.app');
+    expect(
+      resolveHost(
+        new Headers({
+          host: 'origin.vercel.app',
+          [PROXY_HOST_HEADER]: 'cooking.example.test',
+          [PROXY_SECRET_HEADER]: 'right-secret',
+        }),
+        'right-secret',
+      ),
+    ).toBe('cooking.example.test');
+
+    process.env.PLATFORM_DOMAIN = 'example.test';
+    process.env.PROXY_HOST_SECRET = 'edge-proxy-secret';
+    try {
+      // Spoofed header without secret hits origin.vercel.app -> 404.
+      const spoofed = await request('http://localhost:3000/', {
+        host: 'origin.vercel.app',
+        [PROXY_HOST_HEADER]: 'cooking.example.test',
+      });
+      expect(spoofed.status).toBe(404);
+
+      // Valid proxy secret routes cleanly to cooking and ingest.
+      const site = await request('http://localhost:3000/', {
+        host: 'origin.vercel.app',
+        [PROXY_HOST_HEADER]: 'cooking.example.test',
+        [PROXY_SECRET_HEADER]: 'edge-proxy-secret',
+      });
+      expect(rewrite(site)).toBe('http://localhost:3000/s/cooking');
+
+      const ingest = await request('http://localhost:3000/v1/platform', {
+        host: 'origin.vercel.app',
+        [PROXY_HOST_HEADER]: 'ingest.example.test',
+        [PROXY_SECRET_HEADER]: 'edge-proxy-secret',
+      });
+      expect(ingest.status).toBe(200);
+    } finally {
+      delete process.env.PROXY_HOST_SECRET;
+    }
   });
 });

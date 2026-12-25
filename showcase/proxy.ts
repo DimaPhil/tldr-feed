@@ -1,8 +1,8 @@
 import { type NextRequest, NextResponse } from 'next/server';
-import { platformDomain, previewSecret, routingMode } from '@/env';
+import { platformDomain, previewSecret, proxyHostSecret, routingMode } from '@/env';
 import { PREVIEW_COOKIE, PREVIEW_PARAM, readPreviewToken } from '@/preview/token';
 import { SECURITY_HEADERS } from '@/routing/headers';
-import { internalPath, isSiteFile, routeRequest } from '@/routing/host';
+import { internalPath, isSiteFile, resolveHost, routeRequest } from '@/routing/host';
 import { listedBySearchEngines } from '@/routing/listing';
 import { PREVIEW_PREFIX, SITE_PREFIX, sitePath } from '@/routing/mode';
 
@@ -35,8 +35,10 @@ export async function proxy(request: NextRequest): Promise<NextResponse> {
 }
 
 async function answer(request: NextRequest): Promise<NextResponse> {
+  const hostSecret = proxyHostSecret();
+  const host = resolveHost(request.headers, hostSecret);
   const decision = routeRequest({
-    host: request.headers.get('host'),
+    host,
     pathname: request.nextUrl.pathname,
     baseDomain: platformDomain(),
   });
@@ -68,7 +70,7 @@ async function answer(request: NextRequest): Promise<NextResponse> {
       const https = request.headers.get('x-forwarded-proto')?.includes('https') ?? false;
       // Next.js wants an absolute address here. It is built from the same `Host` the routing
       // decision was made on, so the visitor stays on the host they asked for.
-      const location = `${https ? 'https:' : url.protocol}//${request.headers.get('host')}${sitePath(
+      const location = `${https ? 'https:' : url.protocol}//${host}${sitePath(
         base,
         decision.path,
       )}${query ? `?${query}` : ''}`;
@@ -106,7 +108,9 @@ async function answer(request: NextRequest): Promise<NextResponse> {
   if (!isSiteFile(decision.path)) {
     const listed = await listedBySearchEngines(
       `${request.nextUrl.origin}${sitePath(base, '/robots.txt')}`,
-      request.headers.get('host')!,
+      host!,
+      Date.now(),
+      hostSecret,
     );
     if (listed === false) response.headers.set('x-robots-tag', NOINDEX);
   }

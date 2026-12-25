@@ -29,6 +29,13 @@ export const ingestKeyDigests = (): string[] =>
 
 export const previewSecret = (): string | undefined => read('PREVIEW_SIGNING_SECRET');
 
+/**
+ * Shared secret for an upstream edge proxy (e.g. Cloudflare Worker forwarding `*.<domain>` to a
+ * `.vercel.app` origin). Only requests carrying a matching `X-Showcase-Proxy-Secret` header may
+ * supply the logical host via `X-Showcase-Host`.
+ */
+export const proxyHostSecret = (): string | undefined => read('PROXY_HOST_SECRET');
+
 export type AssetStoreKind = 'r2' | 'vercel-blob' | 'memory';
 
 export function assetStoreKind(): AssetStoreKind {

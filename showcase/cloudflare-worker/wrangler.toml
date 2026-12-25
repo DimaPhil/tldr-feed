@@ -1,0 +1,9 @@
+name = "binder-wildcard-proxy"
+main = "worker.js"
+compatibility_date = "2026-01-01"
+
+[vars]
+VERCEL_ORIGIN = "https://binder-ruddy.vercel.app"
+MEDIA_HOST = "media.binder.dpdns.org"
+# Set secret via: wrangler secret put PROXY_HOST_SECRET
+# Attach route: *.binder.dpdns.org/*
