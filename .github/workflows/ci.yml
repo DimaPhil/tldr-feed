@@ -23,6 +23,48 @@ jobs:
       - run: pnpm check
       - run: pnpm build
 
+  # The private image must build from the workspace, and must not contain the public site.
+  docker:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t tldr-feed-check .
+      - name: The image runs without the public site
+        run: |
+          docker run --rm tldr-feed-check sh -ec '
+            test ! -e /app/showcase
+            ! ls node_modules/.pnpm | grep -qE "^(next|react|react-dom)@"
+            node -e "Promise.all([import(\"@tldr-feed/showcase-contract\"), import(\"sharp\")]).then(() => console.log(\"ok\"))"
+          '
+
+  # The public site (deployed by Vercel from `showcase/`) and its reading of every contract version
+  # in range: it is deployed before the private app, so it must accept the version before its own.
+  showcase:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: test-only
+          POSTGRES_DB: showcase_test
+        ports: ['5432:5432']
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s --health-timeout 5s --health-retries 10
+    env:
+      TEST_DATABASE_URL: postgres://postgres:test-only@localhost:5432/showcase_test
+    steps:
+      - uses: actions/checkout@v4
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: pnpm
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @tldr-feed/showcase typecheck
+      - run: pnpm --filter @tldr-feed/showcase lint
+      - run: pnpm --filter @tldr-feed/showcase test
+      - run: pnpm --filter @tldr-feed/showcase build
+
   mutation:
     if: github.event_name != 'push'
     needs: verify

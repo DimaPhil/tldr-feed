@@ -1,0 +1,14 @@
+/* One face per FONT_IDS entry, self-hosted. Each file is split by script (Latin, Cyrillic, …)
+   with a unicode-range, so a page downloads only the faces and scripts it uses. */
+@import '@fontsource-variable/inter/wght.css';
+@import '@fontsource-variable/manrope/wght.css';
+@import '@fontsource-variable/rubik/wght.css';
+@import '@fontsource-variable/source-serif-4/wght.css';
+@import '@fontsource-variable/source-serif-4/wght-italic.css';
+@import '@fontsource-variable/lora/wght.css';
+@import '@fontsource-variable/lora/wght-italic.css';
+@import '@fontsource-variable/playfair-display/wght.css';
+@import '@fontsource/pt-serif/400.css';
+@import '@fontsource/pt-serif/400-italic.css';
+@import '@fontsource/pt-serif/700.css';
+@import '@fontsource-variable/jetbrains-mono/wght.css';
