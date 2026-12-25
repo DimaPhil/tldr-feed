@@ -175,7 +175,7 @@ export async function sitemapFile(ctx: SiteContext | null): Promise<Response> {
 export const robotsFile = (ctx: SiteContext | null): Response =>
   ctx ? robotsTxt(ctx) : notFoundFile();
 
-/** `/search?q=`: the one reader route that asks the database, at most once a minute per query. */
+/** `/search?q=`: the one reader route that asks the database on every request; never cached. */
 export async function searchFile(ctx: SiteContext | null, request: Request): Promise<Response> {
   if (!ctx) return notFoundFile();
   const query = (new URL(request.url).searchParams.get('q') ?? '').slice(0, 200);

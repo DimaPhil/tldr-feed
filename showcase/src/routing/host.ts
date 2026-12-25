@@ -13,6 +13,9 @@ export type RouteDecision =
 
 const SITE_FILES = new Set(['/index.json', '/search', '/feed.xml', '/sitemap.xml', '/robots.txt']);
 
+/** Whether a path of a showcase is one of its files; every other path of it is an HTML page. */
+export const isSiteFile = (pathname: string): boolean => SITE_FILES.has(pathname);
+
 /** The paths a showcase has. Anything else never reaches a route, so it cannot fill a cache. */
 export function isSitePath(pathname: string): boolean {
   if (pathname === '/' || SITE_FILES.has(pathname)) return true;

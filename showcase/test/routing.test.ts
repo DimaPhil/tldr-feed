@@ -1,7 +1,11 @@
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { NextRequest } from 'next/server';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PREVIEW_COOKIE, mintPreviewToken } from '@/preview/token';
+import { SECURITY_HEADERS } from '@/routing/headers';
 import { isSitePath, routeRequest } from '@/routing/host';
+import { forgetListings, listedBySearchEngines } from '@/routing/listing';
 import { routingModeOf, siteAddress, sitePath, siteUrl } from '@/routing/mode';
 import { proxy } from '../proxy';
 
@@ -149,58 +153,87 @@ const request = (url: string, headers: Record<string, string>) =>
   proxy(new NextRequest(url, { headers }));
 const rewrite = (response: Response) => response.headers.get('x-middleware-rewrite');
 
+/** What the app's own `/robots.txt` routes answer the proxy, by `Host` and address; else a 404. */
+type AppAnswer = { status: number; headers: Record<string, string> };
+const app = vi.hoisted(() => ({
+  robots: new Map<string, () => { status: number; headers: Record<string, string> }>(),
+  asked: [] as { url: string; host: string }[],
+}));
+vi.mock('@/routing/self', () => ({
+  getFromApp: async (url: string, host: string) => {
+    app.asked.push({ url, host });
+    const answer = app.robots.get(`${host} ${url}`);
+    return answer ? answer() : { status: 404, headers: { 'x-robots-tag': 'noindex, nofollow' } };
+  },
+}));
+const { robots, asked } = app;
+const hidden = (): AppAnswer => ({ status: 200, headers: { 'x-robots-tag': 'noindex, nofollow' } });
+const listed = (): AppAnswer => ({ status: 200, headers: {} });
+
 describe('proxy', () => {
   const env = { ...process.env };
+  beforeEach(() => {
+    robots.clear();
+    asked.length = 0;
+    forgetListings();
+  });
   afterEach(() => {
     process.env = { ...env };
+    vi.restoreAllMocks();
   });
 
-  it('decides by Host alone: a forged X-Forwarded-Host neither opens nor moves a site', () => {
+  it('decides by Host alone: a forged X-Forwarded-Host neither opens nor moves a site', async () => {
     process.env.PLATFORM_DOMAIN = 'example.test';
-    const forged = request('http://localhost:3000/', {
+    const forged = await request('http://localhost:3000/', {
       host: 'example.test',
       'x-forwarded-host': 'cooking.example.test',
       forwarded: 'host=cooking.example.test',
       'x-original-host': 'cooking.example.test',
     });
     expect(forged.status).toBe(404);
-    const moved = request('http://localhost:3000/t/notes', {
+    const moved = await request('http://localhost:3000/t/notes', {
       host: 'cooking.example.test',
       'x-forwarded-host': 'other.example.test',
     });
     expect(rewrite(moved)).toBe('http://localhost:3000/s/cooking/t/notes');
     // The URL the server built for itself is not the host either.
-    expect(request('http://cooking.example.test/', { host: 'example.test' }).status).toBe(404);
+    expect((await request('http://cooking.example.test/', { host: 'example.test' })).status).toBe(
+      404,
+    );
   });
 
-  it('keeps the query on a rewrite and sends the API through untouched', () => {
+  it('keeps the query on a rewrite and sends the API through untouched', async () => {
     process.env.PLATFORM_DOMAIN = 'example.test';
-    const search = request('http://localhost:3000/search?q=a+b', { host: 'cooking.example.test' });
+    const search = await request('http://localhost:3000/search?q=a+b', {
+      host: 'cooking.example.test',
+    });
     expect(rewrite(search)).toBe('http://localhost:3000/s/cooking/search?q=a+b');
-    const api = request('http://localhost:3000/v1/platform', { host: 'ingest.example.test' });
+    const api = await request('http://localhost:3000/v1/platform', { host: 'ingest.example.test' });
     expect(api.headers.get('x-middleware-next')).toBe('1');
   });
 
-  it('in path mode serves /s/<slug> as it is and the API from /api/v1', () => {
+  it('in path mode serves /s/<slug> as it is and the API from /api/v1', async () => {
     delete process.env.PLATFORM_DOMAIN;
-    const page = request('http://localhost:3000/s/cooking/t/notes', { host: 'app.vercel.app' });
+    const page = await request('http://localhost:3000/s/cooking/t/notes', {
+      host: 'app.vercel.app',
+    });
     expect(page.headers.get('x-middleware-next')).toBe('1');
-    const api = request('http://localhost:3000/api/v1/platform', { host: 'app.vercel.app' });
+    const api = await request('http://localhost:3000/api/v1/platform', { host: 'app.vercel.app' });
     expect(rewrite(api)).toBe('http://localhost:3000/v1/platform');
-    expect(request('http://localhost:3000/v1/platform', { host: 'app.vercel.app' }).status).toBe(
-      404,
-    );
     expect(
-      request('http://localhost:3000/preview/cooking', { host: 'app.vercel.app' }).status,
+      (await request('http://localhost:3000/v1/platform', { host: 'app.vercel.app' })).status,
+    ).toBe(404);
+    expect(
+      (await request('http://localhost:3000/preview/cooking', { host: 'app.vercel.app' })).status,
     ).toBe(404);
   });
 
-  it('turns a preview link into a cookie scoped to the showcase, then serves the preview tree', () => {
+  it('turns a preview link into a cookie scoped to the showcase, then serves the preview tree', async () => {
     process.env.PREVIEW_SIGNING_SECRET = 'secret';
     const token = mintPreviewToken('secret', 'tenant-1', new Date(Date.now() + 60_000));
 
     process.env.PLATFORM_DOMAIN = 'example.test';
-    const link = request(`http://localhost:3000/?preview=${token}&x=1`, {
+    const link = await request(`http://localhost:3000/?preview=${token}&x=1`, {
       host: 'cooking.example.test',
       'x-forwarded-proto': 'https',
     });
@@ -212,7 +245,7 @@ describe('proxy', () => {
       ),
     );
     expect(link.headers.get('set-cookie')).not.toContain('Domain');
-    const withCookie = request('http://localhost:3000/t/notes', {
+    const withCookie = await request('http://localhost:3000/t/notes', {
       host: 'cooking.example.test',
       cookie: `${PREVIEW_COOKIE}=${token}`,
     });
@@ -221,20 +254,20 @@ describe('proxy', () => {
     expect(withCookie.headers.get('x-robots-tag')).toBe('noindex, nofollow');
 
     delete process.env.PLATFORM_DOMAIN;
-    const pathLink = request(`http://localhost:3000/s/cooking?preview=${token}`, {
+    const pathLink = await request(`http://localhost:3000/s/cooking?preview=${token}`, {
       host: 'app.vercel.app',
       'x-forwarded-proto': 'https',
     });
     expect(pathLink.headers.get('location')).toBe('https://app.vercel.app/s/cooking');
     expect(pathLink.headers.get('set-cookie')).toContain('Path=/s/cooking;');
-    const pathCookie = request('http://localhost:3000/s/cooking', {
+    const pathCookie = await request('http://localhost:3000/s/cooking', {
       host: 'app.vercel.app',
       cookie: `${PREVIEW_COOKIE}=${token}`,
     });
     expect(rewrite(pathCookie)).toBe('http://localhost:3000/preview/cooking');
   });
 
-  it('ignores a token that is tampered with, expired or signed with another secret', () => {
+  it('ignores a token that is tampered with, expired or signed with another secret', async () => {
     process.env.PLATFORM_DOMAIN = 'example.test';
     process.env.PREVIEW_SIGNING_SECRET = 'secret';
     const good = mintPreviewToken('secret', 'tenant-1', new Date(Date.now() + 60_000));
@@ -245,16 +278,157 @@ describe('proxy', () => {
       mintPreviewToken('other-secret', 'tenant-1', new Date(Date.now() + 60_000)),
     ];
     for (const token of bad) {
-      const link = request(`http://localhost:3000/?preview=${token}`, {
+      const link = await request(`http://localhost:3000/?preview=${token}`, {
         host: 'cooking.example.test',
       });
       expect(link.headers.get('set-cookie')).toBeNull();
       expect(rewrite(link)).toContain('/s/cooking');
-      const cookie = request('http://localhost:3000/', {
+      const cookie = await request('http://localhost:3000/', {
         host: 'cooking.example.test',
         cookie: `${PREVIEW_COOKIE}=${token}`,
       });
       expect(rewrite(cookie)).toBe('http://localhost:3000/s/cooking');
     }
+  });
+
+  it('puts the baseline security headers on everything it answers', async () => {
+    process.env.PLATFORM_DOMAIN = 'example.test';
+    process.env.PREVIEW_SIGNING_SECRET = 'secret';
+    const token = mintPreviewToken('secret', 'tenant-1', new Date(Date.now() + 60_000));
+    const answers = [
+      await request('http://localhost:3000/', { host: 'example.test' }),
+      await request('http://localhost:3000/', { host: 'cooking.example.test' }),
+      await request('http://localhost:3000/index.json', { host: 'cooking.example.test' }),
+      await request('http://localhost:3000/v1/platform', { host: 'ingest.example.test' }),
+      await request(`http://localhost:3000/?preview=${token}`, { host: 'cooking.example.test' }),
+      await request('http://localhost:3000/', {
+        host: 'cooking.example.test',
+        cookie: `${PREVIEW_COOKIE}=${token}`,
+      }),
+    ];
+    delete process.env.PLATFORM_DOMAIN;
+    answers.push(await request('http://localhost:3000/robots.txt', { host: 'app.vercel.app' }));
+    expect(answers.map((answer) => answer.status)).toEqual([404, 200, 200, 200, 307, 200, 200]);
+    for (const answer of answers) {
+      expect(answer.headers.get('x-content-type-options')).toBe('nosniff');
+      expect(answer.headers.get('referrer-policy')).toBe('strict-origin-when-cross-origin');
+      expect(answer.headers.get('content-security-policy')).toBe(
+        "frame-ancestors 'none'; base-uri 'self'; object-src 'none'",
+      );
+    }
+    expect(SECURITY_HEADERS).toHaveLength(3);
+  });
+
+  it('sends X-Robots-Tag with the pages of a hidden showcase and not with a listed one’s', async () => {
+    process.env.PLATFORM_DOMAIN = 'example.test';
+    robots.set('hidden.example.test http://localhost:3000/robots.txt', hidden);
+    robots.set('listed.example.test http://localhost:3000/robots.txt', listed);
+    for (const path of ['/', '/t/notes', `/p/a-${KEY}`]) {
+      const ofHidden = await request(`http://localhost:3000${path}`, {
+        host: 'hidden.example.test',
+        cookie: 'session=1',
+      });
+      expect(ofHidden.headers.get('x-robots-tag'), path).toBe('noindex, nofollow');
+      expect(rewrite(ofHidden)).toBe(`http://localhost:3000/s/hidden${path === '/' ? '' : path}`);
+      const ofListed = await request(`http://localhost:3000${path}`, {
+        host: 'listed.example.test',
+      });
+      expect(ofListed.headers.get('x-robots-tag'), path).toBeNull();
+    }
+    // A showcase that is not served has nothing to list either.
+    const unknown = await request('http://localhost:3000/', { host: 'nobody.example.test' });
+    expect(unknown.headers.get('x-robots-tag')).toBe('noindex, nofollow');
+    // The app is asked at its own address with the visitor's host, and what a live showcase
+    // answers is kept: three pages each, one question each.
+    expect(asked).toEqual([
+      { url: 'http://localhost:3000/robots.txt', host: 'hidden.example.test' },
+      { url: 'http://localhost:3000/robots.txt', host: 'listed.example.test' },
+      { url: 'http://localhost:3000/robots.txt', host: 'nobody.example.test' },
+    ]);
+
+    // A file says so itself, and the question the proxy asks is such a file: it is not asked again.
+    asked.length = 0;
+    for (const file of ['/robots.txt', '/index.json', '/search', '/feed.xml', '/sitemap.xml']) {
+      const answer = await request(`http://localhost:3000${file}`, { host: 'other.example.test' });
+      expect(answer.headers.get('x-robots-tag'), file).toBeNull();
+    }
+    expect(asked).toEqual([]);
+
+    delete process.env.PLATFORM_DOMAIN;
+    robots.set('app.vercel.app http://localhost:3000/s/hidden/robots.txt', hidden);
+    robots.set('app.vercel.app http://localhost:3000/s/listed/robots.txt', listed);
+    const pathHidden = await request('http://localhost:3000/s/hidden', { host: 'app.vercel.app' });
+    expect(pathHidden.headers.get('x-robots-tag')).toBe('noindex, nofollow');
+    const pathListed = await request('http://localhost:3000/s/listed/t/notes', {
+      host: 'app.vercel.app',
+    });
+    expect(pathListed.headers.get('x-robots-tag')).toBeNull();
+  });
+
+  it('follows a change within a minute, asks at once when a showcase goes live, and claims nothing it could not learn', async () => {
+    const url = 'http://localhost:3000/robots.txt';
+    const key = `cooking.example.test ${url}`;
+    const at = (seconds: number) =>
+      listedBySearchEngines(url, 'cooking.example.test', seconds * 1000);
+
+    // Not served yet: hidden, and asked again on the next request.
+    expect(await at(0)).toBe(false);
+    robots.set(key, listed);
+    expect(await at(1)).toBe(true);
+    robots.set(key, hidden);
+    expect(await at(60)).toBe(true);
+    expect(await at(61)).toBe(false);
+    expect(asked).toHaveLength(3);
+
+    // The app cannot be asked: what was known last stands, and the app gets a rest.
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    robots.set(key, () => ({ status: 500, headers: {} }));
+    expect(await at(200)).toBe(false);
+    expect(await at(210)).toBe(false);
+    expect(asked).toHaveLength(4);
+    robots.set(key, listed);
+    expect(await at(215)).toBe(true);
+
+    // Never known and not learnable, or a 404 that is not this app's: no header either way.
+    process.env.PLATFORM_DOMAIN = 'example.test';
+    robots.set('fresh.example.test http://localhost:3000/robots.txt', () => {
+      throw new Error('connection refused');
+    });
+    robots.set('other.example.test http://localhost:3000/robots.txt', () => ({
+      status: 404,
+      headers: {},
+    }));
+    for (const slug of ['fresh', 'other']) {
+      const page = await request('http://localhost:3000/', { host: `${slug}.example.test` });
+      expect(page.headers.get('x-robots-tag'), slug).toBeNull();
+      expect(rewrite(page)).toBe(`http://localhost:3000/s/${slug}`);
+    }
+    expect(logged).toHaveBeenCalledTimes(3);
+  });
+
+  it('asks the app with the visitor’s Host, which the server does not know itself by', async () => {
+    const { getFromApp } = await vi.importActual<typeof import('@/routing/self')>('@/routing/self');
+    const seen: (string | undefined)[] = [];
+    const server = createServer((incoming, outgoing) => {
+      seen.push(`${incoming.method} ${incoming.headers.host}${incoming.url}`);
+      outgoing.writeHead(200, { 'x-robots-tag': 'noindex, nofollow' }).end('User-agent: *\n');
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    try {
+      const { port } = server.address() as AddressInfo;
+      const answer = await getFromApp(
+        `http://127.0.0.1:${port}/robots.txt`,
+        'cooking.example.test',
+        2000,
+      );
+      expect(answer.status).toBe(200);
+      expect(answer.headers['x-robots-tag']).toBe('noindex, nofollow');
+      expect(seen).toEqual(['GET cooking.example.test/robots.txt']);
+    } finally {
+      server.close();
+    }
+    await expect(
+      getFromApp('http://127.0.0.1:1/robots.txt', 'x.example.test', 2000),
+    ).rejects.toThrow();
   });
 });

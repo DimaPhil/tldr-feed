@@ -3,5 +3,5 @@
   "framework": "nextjs",
   "installCommand": "pnpm install --frozen-lockfile",
   "buildCommand": "pnpm build",
-  "ignoreCommand": "git diff --quiet HEAD^ HEAD -- . ../packages/showcase-contract ../pnpm-lock.yaml"
+  "ignoreCommand": "[ -n \"$VERCEL_GIT_PREVIOUS_SHA\" ] && git diff --quiet \"$VERCEL_GIT_PREVIOUS_SHA\" HEAD -- . ../packages/showcase-contract ../pnpm-lock.yaml ../pnpm-workspace.yaml ../package.json"
 }

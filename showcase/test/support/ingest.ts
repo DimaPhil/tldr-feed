@@ -63,12 +63,38 @@ export interface Harness {
   upload: (tenantId: string, bytes: Uint8Array) => Promise<void>;
 }
 
+/** A store that counts what it is asked, and can be made to fail or to wait. */
+export class ProbedAssetStore extends MemoryAssetStore {
+  readonly calls = { put: 0, head: 0, delete: 0 };
+  /** While set, deleting objects fails as an unreachable storage would. */
+  failDelete = false;
+  /** Runs before each `head` answers. */
+  beforeHead: () => Promise<void> = async () => {};
+
+  override async put(tenantId: string, name: string, bytes: Uint8Array, contentType: string) {
+    this.calls.put++;
+    return super.put(tenantId, name, bytes, contentType);
+  }
+
+  override async head(tenantId: string, name: string) {
+    this.calls.head++;
+    await this.beforeHead();
+    return super.head(tenantId, name);
+  }
+
+  override async delete(tenantId: string, names: string[]) {
+    this.calls.delete++;
+    if (this.failDelete) throw new Error('storage is down');
+    return super.delete(tenantId, names);
+  }
+}
+
 export function harness(db: Db, overrides: Partial<IngestDeps> = {}): Harness {
-  const assets = new MemoryAssetStore();
+  const assets =
+    overrides.assets instanceof MemoryAssetStore ? overrides.assets : new MemoryAssetStore();
   const expired: string[][] = [];
   const deps: IngestDeps = {
     db,
-    assets,
     expireTags: async (tags) => {
       expired.push(tags);
     },
@@ -78,6 +104,7 @@ export function harness(db: Db, overrides: Partial<IngestDeps> = {}): Harness {
     keyDigests: [digestOf(KEY)],
     previewSecret: 'test-preview-secret',
     ...overrides,
+    assets,
   };
   const api = new IngestApi(deps);
   const call: Harness['call'] = async (endpoint, init = {}) => {

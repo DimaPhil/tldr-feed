@@ -58,7 +58,7 @@ describe('asset stores', () => {
     expect(store.upload).toBe('proxy');
   });
 
-  it('r2: presigns a PUT bound to the exact length, type and SHA-256 of the bytes', async () => {
+  it('r2: presigns a PUT bound to the exact length, type, SHA-256 and five-minute caching of the bytes', async () => {
     const now = new Date('2026-12-01T10:00:00Z');
     const store = new R2AssetStore(
       { accountId: 'acct', bucket: 'media', accessKeyId: 'AKIDEXAMPLE', secretAccessKey: 'secret' },
@@ -77,12 +77,15 @@ describe('asset stores', () => {
     expect(url.searchParams.get('X-Amz-Credential')).toBe(
       'AKIDEXAMPLE/20261201/auto/s3/aws4_request',
     );
-    // Each of the three is part of what was signed: storage refuses a body that differs in any.
+    // Each of them is part of what was signed: storage refuses an upload that differs in any, so
+    // the object is those bytes and is stored with that `Cache-Control`.
     expect(url.searchParams.get('X-Amz-SignedHeaders')).toBe(
-      'content-length;content-type;host;x-amz-checksum-sha256',
+      'cache-control;content-length;content-type;host;x-amz-checksum-sha256',
     );
     expect(url.searchParams.get('X-Amz-Signature')).toMatch(/^[0-9a-f]{64}$/);
     expect(upload.headers).toEqual({
+      // A withdrawn image lives at most five minutes in a CDN or a browser.
+      'cache-control': 'public, max-age=300',
       'content-length': String(bytes.length),
       'content-type': 'image/webp',
       'x-amz-checksum-sha256': createHash('sha256').update(bytes).digest('base64'),
@@ -142,6 +145,7 @@ describe('asset stores', () => {
     for (const call of calls)
       expect(call.headers.get('authorization')).toMatch(/^AWS4-HMAC-SHA256 /);
     expect(calls[2]!.headers.get('x-amz-checksum-sha256')).toBeTruthy();
+    expect(calls[2]!.headers.get('cache-control')).toBe('public, max-age=300');
     expect(calls[3]!.body).toContain(`<Object><Key>${TENANT}/a.png</Key></Object>`);
     expect(calls[3]!.body).toContain(`<Key>${TENANT}/b&#38;&#60;.png</Key>`);
     expect(calls[3]!.headers.get('content-md5')).toBe(

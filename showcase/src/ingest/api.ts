@@ -177,13 +177,13 @@ export class IngestApi {
     });
   }
 
-  /**
-   * Makes sure each image is stored and registered for the showcase. One that is not registered
-   * yet is looked up in storage; one that is not there either is reported by name.
-   */
-  private async registerAssets(trx: Trx, tenantId: string, refs: AssetRef[]): Promise<void> {
-    if (refs.length === 0) return;
-    const known = await trx
+  /** The names among `refs` that are registered for the showcase. */
+  private async registeredAmong(
+    db: Db | Trx,
+    tenantId: string,
+    refs: { sha256: string }[],
+  ): Promise<Set<string>> {
+    const rows = await db
       .selectFrom('assets')
       .select(['sha256', 'ext'])
       .where('tenant_id', '=', tenantId)
@@ -193,25 +193,63 @@ export class IngestApi {
         refs.map((ref) => ref.sha256),
       )
       .execute();
-    const registered = new Set(known.map(assetName));
+    return new Set(rows.map(assetName));
+  }
+
+  /**
+   * Asks storage about the images that are not registered yet. This runs before the write's
+   * transaction, so no row is locked while storage answers. A failure is kept and not thrown:
+   * the write may turn out to be a replay or a conflict, which never needed the answer.
+   */
+  private async probeAssets(tenantId: string, refs: AssetRef[]): Promise<AssetProbe> {
+    const stored = new Map<string, number>();
+    if (refs.length === 0) return { stored };
+    try {
+      const registered = await this.registeredAmong(this.deps.db, tenantId, refs);
+      const unknown = refs.filter((ref) => !registered.has(assetName(ref)));
+      const heads = await Promise.all(
+        unknown.map((ref) => this.deps.assets.head(tenantId, assetName(ref))),
+      );
+      for (const [index, head] of heads.entries())
+        if (head) stored.set(assetName(unknown[index]!), head.bytes);
+      return { stored };
+    } catch (failure) {
+      return { stored, failure };
+    }
+  }
+
+  /**
+   * Makes sure each image is registered for the showcase, inside the write's transaction. It asks
+   * only the database: an image without a row counts as stored when `probe` saw it in storage, and
+   * is reported by name otherwise. That covers an image whose row was collected between the probe
+   * and the lock, because its object went with the row. What it cannot see is an image that had
+   * no row at the probe and was registered and collected again by other writes before the lock.
+   */
+  private async registerAssets(
+    trx: Trx,
+    tenantId: string,
+    refs: AssetRef[],
+    probe: AssetProbe,
+  ): Promise<void> {
+    if (refs.length === 0) return;
+    const registered = await this.registeredAmong(trx, tenantId, refs);
     const unknown = refs.filter((ref) => !registered.has(assetName(ref)));
     if (unknown.length === 0) return;
-    const heads = await Promise.all(
-      unknown.map((ref) => this.deps.assets.head(tenantId, assetName(ref))),
-    );
-    const missing = unknown.filter((_, index) => heads[index] === null).map(assetName);
-    if (missing.length > 0)
+    const missing = unknown.filter((ref) => !probe.stored.has(assetName(ref))).map(assetName);
+    if (missing.length > 0) {
+      if (probe.failure !== undefined) throw probe.failure;
       throw new ApiError('missing_assets', `${missing.length} image(s) are not stored`, {
         missing,
       });
+    }
     await trx
       .insertInto('assets')
       .values(
-        unknown.map((ref, index) => ({
+        unknown.map((ref) => ({
           tenant_id: tenantId,
           sha256: ref.sha256,
           ext: ref.ext,
-          bytes: Math.max(1, heads[index]!.bytes),
+          bytes: Math.max(1, probe.stored.get(assetName(ref))!),
         })),
       )
       .onConflict((oc) => oc.doNothing())
@@ -221,7 +259,8 @@ export class IngestApi {
   /**
    * Deletes the images of a showcase that no entry and no logo shows any more: the objects first,
    * then their rows, so a failure leaves rows to try again with and never a row without an object
-   * that something still shows.
+   * that something still shows. The showcase stays locked while storage deletes: a write that
+   * came in between could otherwise register an image that is about to go.
    */
   private async collectGarbage(tenantId: string): Promise<number> {
     return this.deps.db.transaction().execute(async (trx) => {
@@ -263,14 +302,20 @@ export class IngestApi {
       await trx
         .deleteFrom('assets')
         .where('tenant_id', '=', tenantId)
-        .where(
-          sql<boolean>`(sha256, ext) in (${sql.join(
-            orphans.map((orphan) => sql`(${orphan.sha256}, ${orphan.ext})`),
-          )})`,
-        )
+        .where(sql<boolean>`(sha256, ext) in (${assetTuples(orphans)})`)
         .execute();
       return orphans.length;
     });
+  }
+
+  /**
+   * Garbage collection after a withdrawal. The withdrawal is committed and no page shows it any
+   * more by the time this runs, so a storage failure is logged and never undoes either: the rows
+   * of the images stay, and the next collection for the showcase (a replay of the `DELETE`
+   * included) deletes them.
+   */
+  private async collectAfterWithdrawal(tenantId: string): Promise<void> {
+    await this.collectGarbage(tenantId).catch(logGarbageFailure);
   }
 
   /** `GET /v1/platform` */
@@ -378,7 +423,7 @@ export class IngestApi {
           revision,
         );
         if (decision.outcome === 'conflict') throw conflict(decision, 'the showcase');
-        // The tombstone first: from here on the host is unmapped for anyone who can see this row.
+        // The tombstone: once this commits the host is unmapped for anyone who can see the row.
         await trx
           .insertInto('tenants')
           .values({
@@ -399,16 +444,9 @@ export class IngestApi {
             }),
           )
           .execute();
-        // A replay purges again: whatever an interrupted first attempt left is removed now.
-        const objects = await trx
-          .selectFrom('assets')
-          .select(['sha256', 'ext'])
-          .where('tenant_id', '=', tenantId)
-          .execute();
-        if (objects.length > 0) await this.deps.assets.delete(tenantId, objects.map(assetName));
+        // The rows of its images stay until storage has deleted the objects (see below).
         await trx.deleteFrom('item_assets').where('tenant_id', '=', tenantId).execute();
         await trx.deleteFrom('items').where('tenant_id', '=', tenantId).execute();
-        await trx.deleteFrom('assets').where('tenant_id', '=', tenantId).execute();
         await trx.deleteFrom('site_configs').where('tenant_id', '=', tenantId).execute();
         return stored?.slug ?? null;
       });
@@ -416,6 +454,9 @@ export class IngestApi {
       const tags = [tenantTag(tenantId), listsTag(tenantId)];
       if (previousSlug) tags.push(hostTag(previousSlug));
       await this.expire(tags);
+      // Nothing shows an image of the showcase now, so every one of them is collected. Also on a
+      // replay: whatever an earlier attempt left in storage is removed now.
+      await this.collectAfterWithdrawal(tenantId);
       return jsonResponse({ tenantId, deleted: true });
     });
   }
@@ -436,12 +477,14 @@ export class IngestApi {
             .join('; '),
         );
       const contentHash = sha256Of(canonicalJson(body.site));
+      const logo = body.site.logo;
+      const probe = await this.probeAssets(tenantId, logo ? [logo] : []);
 
-      const applied = await this.deps.db.transaction().execute(async (trx) => {
+      const logoFreed = await this.deps.db.transaction().execute(async (trx) => {
         await this.lockTenant(trx, tenantId);
         const stored = await trx
           .selectFrom('site_configs')
-          .select(['revision', 'content_hash'])
+          .select(['revision', 'content_hash', sql<AssetRef | null>`site -> 'logo'`.as('logo')])
           .where('tenant_id', '=', tenantId)
           .where('channel', '=', body.channel)
           .executeTakeFirst();
@@ -452,7 +495,7 @@ export class IngestApi {
         );
         if (decision.outcome === 'conflict') throw conflict(decision, `the ${body.channel} config`);
         if (decision.outcome === 'replay') return false;
-        if (body.site.logo) await this.registerAssets(trx, tenantId, [body.site.logo]);
+        if (logo) await this.registerAssets(trx, tenantId, [logo], probe);
         const row = {
           revision: body.revision,
           site: json(body.site),
@@ -464,11 +507,11 @@ export class IngestApi {
           .values({ tenant_id: tenantId, channel: body.channel, ...row })
           .onConflict((oc) => oc.columns(['tenant_id', 'channel']).doUpdateSet(row))
           .execute();
-        return true;
+        return stored?.logo ? !logo || assetName(stored.logo) !== assetName(logo) : false;
       });
 
-      // A replaced logo is no longer shown by anything.
-      if (applied) await this.collectGarbage(tenantId).catch(logGarbageFailure);
+      // The logo this config replaced or dropped may be shown by nothing any more.
+      if (logoFreed) await this.collectGarbage(tenantId).catch(logGarbageFailure);
       await this.expire([tenantTag(tenantId)]);
       return jsonResponse({ channel: body.channel, revision: body.revision });
     });
@@ -498,17 +541,7 @@ export class IngestApi {
       const schemas = this.schemas(request);
       const body = parseWith(schemas.assetsMissing, await readJson(request, CONFIG_BODY));
       await this.readTenant(tenantId);
-      const known = await this.deps.db
-        .selectFrom('assets')
-        .select(['sha256', 'ext'])
-        .where('tenant_id', '=', tenantId)
-        .where(
-          'sha256',
-          'in',
-          body.assets.map((asset) => asset.sha256),
-        )
-        .execute();
-      const registered = new Set(known.map(assetName));
+      const registered = await this.registeredAmong(this.deps.db, tenantId, body.assets);
       const wanted = new Map(body.assets.map((asset) => [assetName(asset), asset]));
       const api = `${originOf(request)}${this.deps.mode === 'path' ? PATH_API_PREFIX : ''}`;
       const missing = await Promise.all(
@@ -575,8 +608,9 @@ export class IngestApi {
       if (item.key !== params.itemKey)
         throw new ApiError('invalid_request', 'item.key differs from the key in the path');
       const refs = itemAssets(item);
+      const probe = await this.probeAssets(tenantId, refs);
 
-      const { slug, applied } = await this.deps.db.transaction().execute(async (trx) => {
+      const { slug, applied, freed } = await this.deps.db.transaction().execute(async (trx) => {
         const tenant = await this.lockTenant(trx, tenantId);
         const stored = await trx
           .selectFrom('items')
@@ -590,9 +624,10 @@ export class IngestApi {
           stored?.payload_hash === payloadHash,
         );
         if (decision.outcome === 'conflict') throw conflict(decision, 'the entry');
-        if (decision.outcome === 'replay') return { slug: tenant.slug, applied: false };
+        if (decision.outcome === 'replay')
+          return { slug: tenant.slug, applied: false, freed: false };
 
-        await this.registerAssets(trx, tenantId, refs);
+        await this.registerAssets(trx, tenantId, refs, probe);
         const secondary = [item.dek, ...item.tags].join(' ');
         const search = sql`setweight(to_tsvector('simple', ${item.title}), 'A') ||
           setweight(to_tsvector('simple', ${secondary}), 'B') ||
@@ -615,11 +650,16 @@ export class IngestApi {
           .values({ tenant_id: tenantId, key: item.key, ...row })
           .onConflict((oc) => oc.columns(['tenant_id', 'key']).doUpdateSet(row))
           .execute();
-        await trx
+        // Only the rows of images the entry no longer shows are deleted, so their count says
+        // whether anything may have lost its last use.
+        const dropped = await trx
           .deleteFrom('item_assets')
           .where('tenant_id', '=', tenantId)
           .where('item_key', '=', item.key)
-          .execute();
+          .$if(refs.length > 0, (query) =>
+            query.where(sql<boolean>`(sha256, ext) not in (${assetTuples(refs)})`),
+          )
+          .executeTakeFirst();
         if (refs.length > 0)
           await trx
             .insertInto('item_assets')
@@ -631,12 +671,13 @@ export class IngestApi {
                 ext: ref.ext,
               })),
             )
+            .onConflict((oc) => oc.doNothing())
             .execute();
-        return { slug: tenant.slug, applied: true };
+        return { slug: tenant.slug, applied: true, freed: dropped.numDeletedRows > 0n };
       });
 
       // Images the entry showed before this revision and nothing shows now.
-      if (applied) await this.collectGarbage(tenantId).catch(logGarbageFailure);
+      if (freed) await this.collectGarbage(tenantId).catch(logGarbageFailure);
       await this.expire([listsTag(tenantId), itemTag(tenantId, item.key)]);
       return jsonResponse({
         key: item.key,
@@ -695,10 +736,9 @@ export class IngestApi {
           .execute();
       });
 
-      // Also on a replay: a first attempt that failed here is finished by the retry. A failure is
-      // an error to the publisher, which sends the `DELETE` again.
-      await this.collectGarbage(tenantId);
       await this.expire([listsTag(tenantId), itemTag(tenantId, key)]);
+      // Also on a replay: images an earlier attempt left in storage are removed by the retry.
+      await this.collectAfterWithdrawal(tenantId);
       return jsonResponse({ key, revision, deleted: true });
     });
   }
@@ -751,8 +791,20 @@ export class IngestApi {
   }
 }
 
+/** What storage holds of the images a write names that were not registered when it arrived. */
+interface AssetProbe {
+  /** Name to size in bytes, for each of them that is stored. */
+  stored: Map<string, number>;
+  /** Why the others could not be asked about, when asking failed. */
+  failure?: unknown;
+}
+
+/** `(sha256, ext)` pairs as the right-hand side of an SQL `in`. */
+const assetTuples = (refs: { sha256: string; ext: string }[]) =>
+  sql.join(refs.map((ref) => sql`(${ref.sha256}, ${ref.ext})`));
+
 function logGarbageFailure(error: unknown): void {
-  // The rows of the unreferenced images stay, so the next write to the showcase tries again.
+  // The rows of the unreferenced images stay, so the next collection for the showcase tries again.
   console.error('ingest: deleting unreferenced images failed', error);
 }
 

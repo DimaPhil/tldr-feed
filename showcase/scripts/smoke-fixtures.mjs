@@ -48,6 +48,17 @@ write('config-live.json', {
   channel: 'live',
   site: { ...fixtures.configs.editorial.site, indexable: true },
 });
+// A second showcase, live from the start and not asking to be listed by search engines.
+write('hidden-tenant.json', {
+  slug: process.argv[4] ?? 'smokehidden',
+  status: 'live',
+  revision: 1,
+});
+write('hidden-config.json', {
+  revision: 1,
+  channel: 'live',
+  site: { ...fixtures.configs.editorial.site, indexable: false },
+});
 write('assets-missing.json', {
   assets: [{ sha256, ext: 'png', bytes: png.length, width: 1, height: 1 }],
 });

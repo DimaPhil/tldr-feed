@@ -15,18 +15,21 @@ DB="${SMOKE_DATABASE_URL:-postgres://postgres:test-only@127.0.0.1:54331/showcase
 KEY="smoke-ingest-key"
 TENANT="$(node -e 'console.log(crypto.randomUUID())')"
 SLUG="smoke$(node -e 'console.log(crypto.randomBytes(4).toString("hex"))')"
+# A second showcase that stays hidden from search engines, to compare the headers of its pages.
+HIDDEN="$(node -e 'console.log(crypto.randomUUID())')"
+HIDDEN_SLUG="hidden$(node -e 'console.log(crypto.randomBytes(4).toString("hex"))')"
 WORK="$(mktemp -d)"
 BASE="http://127.0.0.1:$PORT"
 
 if [ "$MODE" = path ]; then
   DOMAIN="smoke.vercel.app"; API_HOST="$DOMAIN"; SITE_HOST="$DOMAIN"; API="/api/v1"; SITE="/s/$SLUG"
-  MEDIA="http://$DOMAIN/api/v1/media"
+  MEDIA="http://$DOMAIN/api/v1/media"; HIDDEN_HOST="$DOMAIN"; HIDDEN_SITE="/s/$HIDDEN_SLUG"
 else
   DOMAIN="example.test"; API_HOST="ingest.$DOMAIN"; SITE_HOST="$SLUG.$DOMAIN"; API="/v1"; SITE=""
-  MEDIA="http://ingest.$DOMAIN/v1/media"
+  MEDIA="http://ingest.$DOMAIN/v1/media"; HIDDEN_HOST="$HIDDEN_SLUG.$DOMAIN"; HIDDEN_SITE="/"
 fi
 
-node scripts/smoke-fixtures.mjs "$WORK" "$SLUG"
+node scripts/smoke-fixtures.mjs "$WORK" "$SLUG" "$HIDDEN_SLUG"
 ITEM_KEY="$(cat "$WORK/item.key")"; ITEM_PATH="$(cat "$WORK/item.path")"; ASSET="$(cat "$WORK/asset.name")"
 
 PLATFORM_DOMAIN="$DOMAIN" MEDIA_PUBLIC_URL="$MEDIA" DATABASE_URL="$DB" ASSET_STORE=memory \
@@ -48,6 +51,11 @@ expect() {
 }
 contains() { if grep -q -- "$2" "$WORK/$1"; then echo "ok         … has '$2'"; else echo "FAIL       … lacks '$2'"; FAILED=1; fi; }
 lacks() { if grep -q -- "$2" "$WORK/$1"; then echo "FAIL       … has '$2'"; FAILED=1; else echo "ok         … lacks '$2'"; fi; }
+# Response headers of the last step, whatever the case of their names.
+header() { if grep -qi -- "^$1" "$WORK/headers"; then echo "ok         … header '$1'"; else echo "FAIL       … no header '$1'"; FAILED=1; fi; }
+no_header() { if grep -qi -- "^$1" "$WORK/headers"; then echo "FAIL       … header '$1'"; FAILED=1; else echo "ok         … no header '$1'"; fi; }
+secured() { header 'x-content-type-options: nosniff'; header 'referrer-policy: strict-origin-when-cross-origin'
+  header "content-security-policy: frame-ancestors 'none'; base-uri 'self'; object-src 'none'"; }
 api() { local name="$1" wanted="$2" method="$3" path="$4"; shift 4
   expect "$name" "$wanted" -X "$method" -H "Host: $API_HOST" -H "Authorization: Bearer $KEY" \
     -H 'x-showcase-contract: 1' -H 'content-type: application/json' "$@" "$BASE$API$path"; }
@@ -58,7 +66,7 @@ site() { local name="$1" wanted="$2" path="$3"; shift 3
 
 echo "== $MODE mode: tenant $TENANT, slug $SLUG"
 expect 'platform without a key' 401 -H "Host: $API_HOST" "$BASE$API/platform"
-api 'platform' 200 GET /platform; contains body "\"routing\":\"$MODE\""
+api 'platform' 200 GET /platform; contains body "\"routing\":\"$MODE\""; secured
 api 'tenant draft' 200 PUT "/tenants/$TENANT" --data-binary "@$WORK/tenant-draft.json"; contains body '"url"'
 api 'config (preview)' 200 PUT "/tenants/$TENANT/config" --data-binary "@$WORK/config-preview.json"
 api 'config (live)' 200 PUT "/tenants/$TENANT/config" --data-binary "@$WORK/config-live.json"
@@ -82,18 +90,21 @@ site 'draft: a forged cookie' 404 / -H "Cookie: showcase_preview=${TOKEN}x"
 
 api 'tenant live' 200 PUT "/tenants/$TENANT" --data-binary "@$WORK/tenant-live.json"
 site 'live: front page' 200 /; contains body 'How the workshop runs'; lacks body 'preview-banner'
+secured; no_header 'x-robots-tag'
+STYLE="$(grep -o '/_next/static/[^"]*\.css' "$WORK/body" | head -n 1)"
+expect 'live: a stylesheet of the page' 200 -H "Host: $SITE_HOST" "$BASE$STYLE"; secured
 site 'live: front page again (from the cache)' 200 /; contains headers 'x-nextjs-cache: HIT'
-site 'live: entry' 200 "$ITEM_PATH"; contains body "$TENANT/$ASSET"; contains body 'og:title'
+site 'live: entry' 200 "$ITEM_PATH"; contains body "$TENANT/$ASSET"; contains body 'og:title'; no_header 'x-robots-tag'
 site 'live: old slug redirects' 308 "/p/old-title-$ITEM_KEY"
 site 'live: track' 200 /t/notes
 site 'live: index.json' 200 /index.json; contains body "\"key\":\"$ITEM_KEY\""
-site 'live: search' 200 '/search?q=pencil'; contains body "\"key\":\"$ITEM_KEY\""; contains headers 's-maxage=60'
+site 'live: search' 200 '/search?q=pencil'; contains body "\"key\":\"$ITEM_KEY\""; header 'cache-control: no-store'
 site 'live: feed.xml' 200 /feed.xml; contains body "$ITEM_PATH"
 site 'live: sitemap.xml' 200 /sitemap.xml; contains body "$ITEM_PATH"
 site 'live: robots.txt' 200 /robots.txt; contains body 'Sitemap:'
 site 'live: forged X-Forwarded-Host changes nothing' 200 / -H 'X-Forwarded-Host: other.example.test'
 if [ "$MODE" = subdomain ]; then
-  expect 'apex' 404 -H "Host: $DOMAIN" "$BASE/"
+  expect 'apex' 404 -H "Host: $DOMAIN" "$BASE/"; secured
   expect 'unknown showcase' 404 -H "Host: nobody-here.$DOMAIN" "$BASE/"
   expect 'reserved host' 404 -H "Host: admin.$DOMAIN" "$BASE/"
   expect 'forged X-Forwarded-Host on the apex' 404 -H "Host: $DOMAIN" -H "X-Forwarded-Host: $SITE_HOST" "$BASE/"
@@ -102,11 +113,18 @@ if [ "$MODE" = subdomain ]; then
   expect 'API on a showcase host' 404 -H "Host: $SITE_HOST" -H "Authorization: Bearer $KEY" "$BASE/v1/platform"
   expect 'reader page on the API host' 404 -H "Host: $API_HOST" "$BASE/"
 else
-  expect 'host root' 404 -H "Host: $SITE_HOST" "$BASE/"
+  expect 'host root' 404 -H "Host: $SITE_HOST" "$BASE/"; secured
   expect 'unknown showcase' 404 -H "Host: $SITE_HOST" "$BASE/s/nobody-here"
   expect 'API without its prefix' 404 -H "Host: $SITE_HOST" -H "Authorization: Bearer $KEY" "$BASE/v1/platform"
 fi
 expect 'preview tree by its path' 404 -H "Host: $SITE_HOST" "$BASE/preview/$SLUG"
+
+api 'hidden tenant' 200 PUT "/tenants/$HIDDEN" --data-binary "@$WORK/hidden-tenant.json"
+api 'hidden config' 200 PUT "/tenants/$HIDDEN/config" --data-binary "@$WORK/hidden-config.json"
+expect 'hidden: front page says so in a header' 200 -H "Host: $HIDDEN_HOST" "$BASE$HIDDEN_SITE"
+header 'x-robots-tag: noindex, nofollow'; contains body 'noindex'; secured
+expect 'hidden: robots.txt' 200 -H "Host: $HIDDEN_HOST" "$BASE${HIDDEN_SITE%/}/robots.txt"; header 'x-robots-tag: noindex, nofollow'
+api 'hidden tenant DELETE' 200 DELETE "/tenants/$HIDDEN?revision=2"
 
 api 'item DELETE' 200 DELETE "/tenants/$TENANT/items/$ITEM_KEY?revision=2"
 site 'withdrawn: entry is gone at once' 404 "$ITEM_PATH"

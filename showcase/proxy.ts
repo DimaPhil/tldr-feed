@@ -1,10 +1,18 @@
 import { type NextRequest, NextResponse } from 'next/server';
 import { platformDomain, previewSecret, routingMode } from '@/env';
 import { PREVIEW_COOKIE, PREVIEW_PARAM, readPreviewToken } from '@/preview/token';
-import { internalPath, routeRequest } from '@/routing/host';
+import { SECURITY_HEADERS } from '@/routing/headers';
+import { internalPath, isSiteFile, routeRequest } from '@/routing/host';
+import { listedBySearchEngines } from '@/routing/listing';
 import { PREVIEW_PREFIX, SITE_PREFIX, sitePath } from '@/routing/mode';
 
 const NOINDEX = 'noindex, nofollow';
+
+/** Every answer of the app carries the baseline headers, also one that never reaches a route. */
+function secured(response: NextResponse): NextResponse {
+  for (const [name, value] of SECURITY_HEADERS) response.headers.set(name, value);
+  return response;
+}
 
 const notFound = () =>
   new NextResponse('Not found\n', {
@@ -22,7 +30,11 @@ const notFound = () =>
  * Either way a request reaches a route only through this function: the route trees are not
  * addressable on their own, except `/s/<slug>` in `path` mode, where that is the public address.
  */
-export function proxy(request: NextRequest) {
+export async function proxy(request: NextRequest): Promise<NextResponse> {
+  return secured(await answer(request));
+}
+
+async function answer(request: NextRequest): Promise<NextResponse> {
   const decision = routeRequest({
     host: request.headers.get('host'),
     pathname: request.nextUrl.pathname,
@@ -83,9 +95,22 @@ export function proxy(request: NextRequest) {
     return response;
   }
   const target = internalPath(SITE_PREFIX, decision.slug, decision.path);
-  if (target === url.pathname) return NextResponse.next();
-  url.pathname = target;
-  return NextResponse.rewrite(url);
+  let response: NextResponse;
+  if (target === url.pathname) response = NextResponse.next();
+  else {
+    url.pathname = target;
+    response = NextResponse.rewrite(url);
+  }
+  // A file says for itself whether it may be listed. A cached page cannot set a header, so the
+  // proxy sets it for every page of a showcase that is not known to ask for a listing.
+  if (!isSiteFile(decision.path)) {
+    const listed = await listedBySearchEngines(
+      `${request.nextUrl.origin}${sitePath(base, '/robots.txt')}`,
+      request.headers.get('host')!,
+    );
+    if (listed === false) response.headers.set('x-robots-tag', NOINDEX);
+  }
+  return response;
 }
 
 export const config = {

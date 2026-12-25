@@ -1,6 +1,6 @@
 import { BlobNotFoundError, del, head, put } from '@vercel/blob';
 import type { AssetStore } from './store';
-import { objectKey } from './store';
+import { OBJECT_MAX_AGE_SECONDS, objectKey } from './store';
 
 /**
  * Vercel Blob (token in `BLOB_READ_WRITE_TOKEN`). Uploads go through the ingest API, so this
@@ -15,6 +15,7 @@ export class VercelBlobAssetStore implements AssetStore {
       access: 'public',
       addRandomSuffix: false,
       allowOverwrite: true,
+      cacheControlMaxAge: OBJECT_MAX_AGE_SECONDS,
       contentType,
     });
   }

@@ -32,6 +32,13 @@ export interface AssetStore {
   delete(tenantId: string, names: string[]): Promise<void>;
 }
 
+/**
+ * How long a CDN or a browser may keep a stored image, in seconds. An image is deleted from
+ * storage when it is withdrawn; this is how long a copy can outlive that.
+ */
+export const OBJECT_MAX_AGE_SECONDS = 300;
+export const OBJECT_CACHE_CONTROL = `public, max-age=${OBJECT_MAX_AGE_SECONDS}`;
+
 export const objectKey = (tenantId: string, name: string): string => `${tenantId}/${name}`;
 
 /** `<sha256>.<ext>` split into its parts, or null when it is not an asset name. */

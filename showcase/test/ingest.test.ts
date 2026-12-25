@@ -9,9 +9,10 @@ import {
   tenantStateResponse,
 } from '@tldr-feed/showcase-contract';
 import { CONTRACT_FIXTURES } from '@tldr-feed/showcase-contract/fixtures';
-import { afterAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { Db } from '@/db/client';
 import { readPreviewToken } from '@/preview/token';
+import { itemByKey, listCards, tenantBySlug } from '@/site/queries';
 import { closeTestDb, testDb } from './support/db';
 import {
   type Harness,
@@ -19,6 +20,7 @@ import {
   NEXT_KEY,
   PNG,
   PNG_2,
+  ProbedAssetStore,
   digestOf,
   editorialSite,
   harness,
@@ -668,6 +670,276 @@ describe('items', () => {
       path: '/v1/x?cursor=zzz',
     });
     expect(bad.status).toBe(400);
+  });
+});
+
+/** Storage failures are logged; a test that provokes one keeps the log out of the output. */
+const quiet = () => vi.spyOn(console, 'error').mockImplementation(() => {});
+
+/** An image with a row and an object that nothing shows: only a collection removes it. */
+const orphan = async (store: ProbedAssetStore, tenantId: string) => {
+  const bytes = Buffer.concat([PNG, Buffer.from([7, 7])]);
+  await store.put(tenantId, `${sha256(bytes)}.png`, bytes, 'image/png');
+  await db
+    .insertInto('assets')
+    .values({ tenant_id: tenantId, sha256: sha256(bytes), ext: 'png', bytes: bytes.length })
+    .execute();
+  return `${tenantId}/${sha256(bytes)}.png`;
+};
+
+describe('storage failures and withdrawal', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('withdraws an entry although storage cannot delete its image, and a replay deletes it', async () => {
+    const store = new ProbedAssetStore();
+    const on = harness(db, { assets: store });
+    const tenantId = await on.tenant('cooking');
+    await on.upload(tenantId, PNG);
+    const item = plainItem({ cover: pngRef() });
+    await on.putItem(tenantId, item);
+    const remove = () =>
+      on.call((r) => on.api.deleteItem(r, { tenantId, itemKey: item.key }), {
+        method: 'DELETE',
+        path: '/v1/x?revision=2',
+      });
+
+    store.failDelete = true;
+    const logged = quiet();
+    const expiredBefore = on.expired.length;
+    const withdrawn = await remove();
+    expect(withdrawn.status).toBe(200);
+    expect(withdrawn.body).toEqual({ key: item.key, revision: 2, deleted: true });
+    // Gone for readers, and no cached page shows it any more.
+    expect(await itemByKey(db, tenantId, item.key)).toBeNull();
+    expect((await listCards(db, tenantId)).cards).toEqual([]);
+    expect(on.expired.slice(expiredBefore)).toEqual([
+      [`tenant:${tenantId}:lists`, `item:${tenantId}:${item.key}`],
+    ]);
+    // The tombstone stands; the object and its row wait for a collection that succeeds.
+    const state = await on.call((r) => on.api.state(r, { tenantId }), { method: 'GET' });
+    expect(state.body.items).toEqual([
+      { key: item.key, revision: 2, deleted: true, payloadHash: null },
+    ]);
+    expect(store.objects.size).toBe(1);
+    expect(await count('assets', tenantId)).toBe(1);
+    expect(logged).toHaveBeenCalledTimes(1);
+
+    store.failDelete = false;
+    expect((await remove()).status).toBe(200);
+    expect(store.objects.size).toBe(0);
+    expect(await count('assets', tenantId)).toBe(0);
+  });
+
+  it('deletes a showcase although storage cannot delete its images, and a replay deletes them', async () => {
+    const store = new ProbedAssetStore();
+    const on = harness(db, { assets: store });
+    const tenantId = await on.tenant('cooking');
+    await on.upload(tenantId, PNG);
+    await on.upload(tenantId, PNG_2);
+    await on.putItem(tenantId, plainItem({ cover: pngRef() }));
+    const withLogo = { ...editorialSite, logo: pngRef(PNG_2) };
+    await on.call((r) => on.api.putConfig(r, { tenantId }), {
+      body: { revision: 2, channel: 'live', site: withLogo },
+    });
+    expect(store.objects.size).toBe(2);
+    const remove = () =>
+      on.call((r) => on.api.deleteTenant(r, { tenantId }), {
+        method: 'DELETE',
+        path: `/v1/tenants/${tenantId}?revision=3`,
+      });
+
+    store.failDelete = true;
+    const logged = quiet();
+    const expiredBefore = on.expired.length;
+    const deleted = await remove();
+    expect(deleted.status).toBe(200);
+    expect(deleted.body).toEqual({ tenantId, deleted: true });
+    // The host is unmapped, nothing of the showcase is left to read, and the caches were told.
+    expect(await tenantBySlug(db, 'cooking')).toBeNull();
+    for (const table of ['items', 'item_assets', 'site_configs'] as const)
+      expect(await count(table, tenantId), table).toBe(0);
+    expect(on.expired.slice(expiredBefore)).toEqual([
+      [`tenant:${tenantId}`, `tenant:${tenantId}:lists`, 'tenant:host:cooking'],
+    ]);
+    expect((await on.call((r) => on.api.state(r, { tenantId }), { method: 'GET' })).status).toBe(
+      410,
+    );
+    expect(store.objects.size).toBe(2);
+    expect(logged).toHaveBeenCalledTimes(1);
+
+    store.failDelete = false;
+    expect((await remove()).status).toBe(200);
+    expect(store.objects.size).toBe(0);
+    expect(await count('assets', tenantId)).toBe(0);
+  });
+
+  it('expires the caches before it asks storage to delete anything', async () => {
+    const order: string[] = [];
+    const store = new ProbedAssetStore();
+    const on = harness(db, {
+      assets: store,
+      expireTags: async () => {
+        order.push(`expire with ${store.objects.size} object(s)`);
+      },
+    });
+    const tenantId = await on.tenant('cooking');
+    await on.upload(tenantId, PNG);
+    const item = plainItem({ cover: pngRef() });
+    await on.putItem(tenantId, item);
+    order.length = 0;
+    await on.call((r) => on.api.deleteItem(r, { tenantId, itemKey: item.key }), {
+      method: 'DELETE',
+      path: '/v1/x?revision=2',
+    });
+    expect(order).toEqual(['expire with 1 object(s)']);
+    expect(store.objects.size).toBe(0);
+
+    // A withdrawal whose caches could not be told keeps the object, and the retry finishes both.
+    await on.upload(tenantId, PNG);
+    await on.putItem(tenantId, { ...item, revision: 3 });
+    let failing = true;
+    const flaky = harness(db, {
+      assets: store,
+      expireTags: async () => {
+        if (failing) throw new Error('cache is down');
+      },
+    });
+    const remove = () =>
+      flaky.call((r) => flaky.api.deleteItem(r, { tenantId, itemKey: item.key }), {
+        method: 'DELETE',
+        path: '/v1/x?revision=4',
+      });
+    const logged = quiet();
+    expect((await remove()).status).toBe(503);
+    expect(store.objects.size).toBe(1);
+    failing = false;
+    expect((await remove()).status).toBe(200);
+    expect(store.objects.size).toBe(0);
+    expect(logged).toHaveBeenCalledTimes(1);
+  });
+});
+
+describe('storage calls and garbage collection of a write', () => {
+  it('asks storage only about images that are not registered yet', async () => {
+    const store = new ProbedAssetStore();
+    const on = harness(db, { assets: store });
+    const tenantId = await on.tenant('cooking');
+    await on.upload(tenantId, PNG);
+    await on.upload(tenantId, PNG_2);
+    const item = plainItem({ cover: pngRef(PNG) });
+
+    store.calls.head = 0;
+    expect((await on.putItem(tenantId, item)).body.applied).toBe(true);
+    expect(store.calls.head).toBe(1);
+
+    // Every image of these writes is registered: storage is not asked anything.
+    const before = { ...store.calls };
+    expect((await on.putItem(tenantId, { ...item, revision: 2, title: 'Retitled' })).status).toBe(
+      200,
+    );
+    expect((await on.putItem(tenantId, { ...item, revision: 2, title: 'Retitled' })).status).toBe(
+      200,
+    );
+    const other = plainItem({ key: '2222222222222222', cover: pngRef(PNG) });
+    expect((await on.putItem(tenantId, other)).body.applied).toBe(true);
+    expect(store.calls).toEqual(before);
+
+    // One new image next to a registered one: one question.
+    const base = plainItem();
+    const withFigure = {
+      ...item,
+      revision: 3,
+      body: {
+        ...base.body,
+        sections: [{ heading: 'One', paragraphs: [], figure: pngRef(PNG_2) }],
+      },
+    };
+    expect((await on.putItem(tenantId, withFigure)).status).toBe(200);
+    expect(store.calls).toEqual({ ...before, head: before.head + 1 });
+    expect(await count('item_assets', tenantId)).toBe(3);
+
+    // A write that will be refused for its revision is not refused for storage being down.
+    store.beforeHead = async () => {
+      throw new Error('storage is down');
+    };
+    const unseen = { sha256: 'e'.repeat(64), ext: 'png' as const, width: 1, height: 1 };
+    const stale = await on.putItem(tenantId, { ...item, revision: 1, cover: unseen });
+    expect(stale.body.error).toMatchObject({ code: 'stale_revision', currentRevision: 3 });
+    const logged = vi.spyOn(console, 'error').mockImplementation(() => {});
+    expect((await on.putItem(tenantId, { ...item, revision: 4, cover: unseen })).status).toBe(500);
+    expect(logged).toHaveBeenCalledTimes(1);
+    logged.mockRestore();
+  });
+
+  it('collects garbage only when a write took an image away from an entry or a config', async () => {
+    const store = new ProbedAssetStore();
+    const on = harness(db, { assets: store });
+    const tenantId = await on.tenant('cooking');
+    await on.upload(tenantId, PNG);
+    await on.upload(tenantId, PNG_2);
+    const left = await orphan(store, tenantId);
+    const item = plainItem({ cover: pngRef(PNG) });
+    const config = (revision: number, logo: ReturnType<typeof pngRef> | null, name = 'Site') =>
+      on.call((r) => on.api.putConfig(r, { tenantId }), {
+        body: { revision, channel: 'live', site: { ...editorialSite, name, logo } },
+      });
+
+    // None of these takes an image away, so none of them looks for images to delete.
+    expect((await on.putItem(tenantId, item)).status).toBe(200);
+    expect((await on.putItem(tenantId, { ...item, revision: 2, title: 'Retitled' })).status).toBe(
+      200,
+    );
+    expect((await on.putItem(tenantId, plainItem({ key: '2222222222222222' }))).status).toBe(200);
+    expect((await config(2, null, 'Renamed')).status).toBe(200);
+    expect((await config(3, pngRef(PNG_2))).status).toBe(200);
+    expect((await config(4, pngRef(PNG_2), 'Renamed again')).status).toBe(200);
+    expect(store.calls.delete).toBe(0);
+    expect(store.objects.has(left)).toBe(true);
+
+    // An entry that drops its image does, and the collection takes everything nothing shows.
+    expect((await on.putItem(tenantId, { ...item, revision: 3, cover: null })).status).toBe(200);
+    expect(store.calls.delete).toBe(1);
+    expect([...store.objects.keys()]).toEqual([`${tenantId}/${sha256(PNG_2)}.png`]);
+
+    // So does a config that drops its logo.
+    const again = await orphan(store, tenantId);
+    expect((await config(5, null)).status).toBe(200);
+    expect(store.calls.delete).toBe(2);
+    expect(store.objects.has(again)).toBe(false);
+    expect(store.objects.size).toBe(0);
+  });
+
+  it('holds no lock on the showcase while storage is asked', async () => {
+    const store = new ProbedAssetStore();
+    const on = harness(db, { assets: store });
+    const tenantId = await on.tenant('cooking');
+    await on.upload(tenantId, PNG);
+    await on.upload(tenantId, PNG_2);
+
+    // While storage is being asked about the entry's image, another write to the same showcase
+    // runs to its end. It needs the lock of the showcase, so this never answers if the lock is held.
+    let between: { status: number; body: any } | undefined;
+    store.beforeHead = async () => {
+      store.beforeHead = async () => {};
+      between = await on.putItem(tenantId, plainItem({ key: '2222222222222222' }));
+    };
+    const applied = await on.putItem(tenantId, plainItem({ cover: pngRef(PNG) }));
+    expect(between?.body.applied).toBe(true);
+    expect(applied.body.applied).toBe(true);
+
+    // The same for a logo.
+    store.beforeHead = async () => {
+      store.beforeHead = async () => {};
+      between = await on.putItem(tenantId, plainItem({ key: '3333333333333333' }));
+    };
+    const configured = await on.call((r) => on.api.putConfig(r, { tenantId }), {
+      body: { revision: 2, channel: 'live', site: { ...editorialSite, logo: pngRef(PNG_2) } },
+    });
+    expect(between?.body.key).toBe('3333333333333333');
+    expect(configured.status).toBe(200);
+    expect(await count('items', tenantId)).toBe(3);
   });
 });
 

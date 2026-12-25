@@ -1,7 +1,14 @@
 import { unstable_cache } from 'next/cache';
 import { FALLBACK_SECONDS, hostTag, itemTag, listsTag, tenantTag } from '@/cache/tags';
 import { db } from '@/db/client';
-import { itemByKey, listCards, siteConfigOf, sitemapEntries, tenantBySlug } from './queries';
+import {
+  type TenantRef,
+  itemByKey,
+  listCards,
+  siteConfigOf,
+  sitemapEntries,
+  tenantBySlug,
+} from './queries';
 
 /**
  * The reader site's reads, each kept in the tag cache for a day and expired by the write that
@@ -17,8 +24,27 @@ import { itemByKey, listCards, siteConfigOf, sitemapEntries, tenantBySlug } from
 const cached = <T>(read: () => Promise<T>, key: string[], tags: string[]): Promise<T> =>
   unstable_cache(read, key, { tags, revalidate: FALLBACK_SECONDS })();
 
-export const loadTenant = (slug: string) =>
-  cached(() => tenantBySlug(db(), slug), ['tenant-by-slug', slug], [hostTag(slug)]);
+/**
+ * The showcase a host names. Two reads, because a cached read must name its tags before it knows
+ * what it finds: whose the name is (expired with the name), then the showcase as that name shows
+ * it, which also carries the tag of the showcase. Every write to a showcase expires its own tag,
+ * so a name it gave up stops resolving even when the write that renamed it could not say which
+ * name that was (a rename or a delete whose first attempt failed after it was stored).
+ */
+export async function loadTenant(slug: string): Promise<TenantRef | null> {
+  const owner = await cached(
+    async () => (await tenantBySlug(db(), slug))?.id ?? null,
+    ['tenant-id-by-slug', slug],
+    [hostTag(slug)],
+  );
+  if (owner === null) return null;
+  const tenant = await cached(
+    () => tenantBySlug(db(), slug),
+    ['tenant-by-slug', slug, owner],
+    [hostTag(slug), tenantTag(owner)],
+  );
+  return tenant?.id === owner ? tenant : null;
+}
 
 export const loadSite = (tenantId: string, channel: 'live' | 'preview') =>
   cached(

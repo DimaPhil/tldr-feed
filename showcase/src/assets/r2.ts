@@ -2,7 +2,13 @@ import { createHash } from 'node:crypto';
 import { AwsClient } from 'aws4fetch';
 import type { AssetExt } from '@tldr-feed/showcase-contract';
 import { required } from '@/env';
-import { type AssetStore, type PresignedUpload, contentTypeOf, objectKey } from './store';
+import {
+  type AssetStore,
+  OBJECT_CACHE_CONTROL,
+  type PresignedUpload,
+  contentTypeOf,
+  objectKey,
+} from './store';
 
 const PRESIGN_SECONDS = 600;
 const DELETE_BATCH = 1000;
@@ -44,13 +50,15 @@ export class R2AssetStore implements AssetStore {
 
   /**
    * A `PUT` URL whose signature covers the length, the type and the SHA-256 of the body: storage
-   * refuses any other bytes, so the object under a content hash can only be that content.
+   * refuses any other bytes, so the object under a content hash can only be that content. It
+   * covers `Cache-Control` too, which storage keeps with the object and serves it with.
    */
   async presign(
     tenantId: string,
     asset: { sha256: string; ext: AssetExt; bytes: number },
   ): Promise<PresignedUpload> {
     const headers = {
+      'cache-control': OBJECT_CACHE_CONTROL,
       'content-length': String(asset.bytes),
       'content-type': contentTypeOf(asset.ext),
       'x-amz-checksum-sha256': Buffer.from(asset.sha256, 'hex').toString('base64'),
@@ -78,6 +86,7 @@ export class R2AssetStore implements AssetStore {
     const response = await this.client.fetch(this.url(tenantId, name), {
       method: 'PUT',
       headers: {
+        'cache-control': OBJECT_CACHE_CONTROL,
         'content-type': contentType,
         'x-amz-checksum-sha256': createHash('sha256').update(bytes).digest('base64'),
       },

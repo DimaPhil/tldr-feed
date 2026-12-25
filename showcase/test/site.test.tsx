@@ -635,7 +635,8 @@ describe('links and files in both routing modes', () => {
       expect(file(previewed, list).headers.get('cache-control')).toBe('no-store');
     }
     const search = searchJson(listed, 'q', cards);
-    expect(search.headers.get('cache-control')).toBe('public, s-maxage=60');
+    // Search results are never stored: a withdrawn entry must not live on in a CDN.
+    expect(search.headers.get('cache-control')).toBe('no-store');
     expect(await search.json()).toMatchObject({ query: 'q', items: [{ key: item.key }] });
     expect(await indexJson(listed, { cards, total: 700 }).json()).toMatchObject({
       total: 700,

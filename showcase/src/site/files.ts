@@ -33,9 +33,9 @@ const json = (ctx: SiteContext, body: unknown, cacheControl?: string): Response 
 export const indexJson = (ctx: SiteContext, list: CardList): Response =>
   json(ctx, { total: list.total, truncated: list.total > list.cards.length, items: list.cards });
 
-/** `/search?q=`: full-text matches, cacheable for a minute by the CDN. */
+/** `/search?q=`: full-text matches, asked of the database each time and stored nowhere. */
 export const searchJson = (ctx: SiteContext, query: string, items: Card[]): Response =>
-  json(ctx, { query, items }, 'public, s-maxage=60');
+  json(ctx, { query, items }, 'no-store');
 
 export function feedXml(ctx: SiteContext, cards: Card[]): Response {
   const { site } = ctx;
