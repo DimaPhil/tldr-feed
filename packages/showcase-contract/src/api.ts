@@ -73,6 +73,13 @@ export const platformResponse = z.object({
   mediaBaseUrl: z.string(),
   /** `presigned`: images go straight to object storage; `proxy`: through the ingest API. */
   assetUpload: z.enum(['presigned', 'proxy']),
+  /**
+   * `subdomain` (the default when absent): a showcase lives at `https://<slug>.<baseDomain>`.
+   * `path`: one host serves everything, a showcase at `https://<baseDomain>/s/<slug>` and this API
+   * under `/api` (a free `*.vercel.app` address has no wildcard subdomains). A publisher never
+   * builds public addresses itself: it uses the `url` the tenant and item writes answer with.
+   */
+  routing: z.enum(['subdomain', 'path']).optional(),
 });
 export type PlatformResponse = z.infer<typeof platformResponse>;
 
