@@ -103,6 +103,7 @@ export function AgentFields({
         required={required}
         aria-label="Provider"
         hx-get="/llm/models"
+        hx-sync="this:replace"
         hx-trigger={
           eager
             ? 'load, change'

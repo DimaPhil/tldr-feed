@@ -77,6 +77,12 @@ document.addEventListener('click', (event) => {
 });
 
 document.addEventListener('change', (event) => {
+  // A previous model filters out the new provider's suggestions, even after the list loads.
+  if (event.target.matches('.prompt-fields select[name=provider]')) {
+    const fields = event.target.closest('.prompt-fields');
+    fields.querySelector('input[name=model]').value = '';
+    fields.querySelector('datalist').replaceChildren();
+  }
   const radio = event.target.closest('input[data-hint]');
   const input = radio?.closest('form')?.querySelector('input[name=input]');
   if (input) input.placeholder = radio.dataset.hint;
