@@ -1442,6 +1442,10 @@ button.read-article {
 }
 
 /* Prompt rows */
+#prompt-scope {
+  width: 100%;
+  margin-bottom: 8px;
+}
 .prompt-row {
   border: 1px solid var(--border);
   border-radius: 8px;

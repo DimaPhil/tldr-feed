@@ -23,9 +23,11 @@ export class PromptService {
     contentType: string,
     allowed: readonly ContentType[],
     form: PromptForm,
+    topicId: number | null = null,
   ): Promise<void> {
     const type = this.checkType(contentType, allowed);
     const prompt = form.prompt.trim();
+    if (!prompt && topicId !== null) return this.repo.delete(channelId, type, topicId);
     if (!prompt) throw new UserError('Prompt is empty');
     if (type === 'text') {
       this.llms.get(form.provider);
@@ -33,6 +35,7 @@ export class PromptService {
     }
     await this.repo.upsert({
       channelId,
+      topicId,
       contentType: type,
       prompt,
       provider: type === 'text' ? form.provider : NO_PROMPT_PROVIDER,
@@ -40,8 +43,13 @@ export class PromptService {
     });
   }
 
-  async remove(channelId: number | null, contentType: string, allowed: readonly ContentType[]) {
-    await this.repo.delete(channelId, this.checkType(contentType, allowed));
+  async remove(
+    channelId: number | null,
+    contentType: string,
+    allowed: readonly ContentType[],
+    topicId: number | null = null,
+  ) {
+    await this.repo.delete(channelId, this.checkType(contentType, allowed), topicId);
   }
 
   private checkType(contentType: string, allowed: readonly ContentType[]): ContentType {

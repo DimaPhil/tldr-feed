@@ -9,12 +9,24 @@ export class PromptsRepo {
     this.db = database(client);
   }
 
-  /** Prompts for one scope: a channel id, or `null` for global prompts. */
-  list(channelId: number | null): Promise<Prompt[]> {
+  async hasTopic(channelId: number, topicId: number): Promise<boolean> {
+    const topic = await this.db
+      .selectFrom('channelTopics')
+      .select('topicId')
+      .where('channelId', '=', channelId)
+      .where('topicId', '=', topicId)
+      .where('visible', '=', true)
+      .executeTakeFirst();
+    return !!topic;
+  }
+
+  /** Prompts for one scope: global, channel, or one topic in that channel. */
+  list(channelId: number | null, topicId: number | null = null): Promise<Prompt[]> {
     return this.db
       .selectFrom('prompts')
-      .select(['id', 'channelId', 'contentType', 'prompt', 'provider', 'model'])
+      .select(['id', 'channelId', 'topicId', 'contentType', 'prompt', 'provider', 'model'])
       .where('channelId', channelId === null ? 'is' : '=', channelId)
+      .where('topicId', topicId === null ? 'is' : '=', topicId)
       .execute();
   }
 
@@ -24,7 +36,7 @@ export class PromptsRepo {
       .insertInto('prompts')
       .values(input)
       .onConflict((conflict) =>
-        conflict.columns(['channelId', 'contentType']).doUpdateSet(({ ref, fn }) => ({
+        conflict.columns(['channelId', 'topicId', 'contentType']).doUpdateSet(({ ref, fn }) => ({
           prompt: ref('excluded.prompt'),
           provider: ref('excluded.provider'),
           model: ref('excluded.model'),
@@ -34,10 +46,15 @@ export class PromptsRepo {
       .execute();
   }
 
-  async delete(channelId: number | null, contentType: ContentType): Promise<void> {
+  async delete(
+    channelId: number | null,
+    contentType: ContentType,
+    topicId: number | null = null,
+  ): Promise<void> {
     await this.db
       .deleteFrom('prompts')
       .where('channelId', channelId === null ? 'is' : '=', channelId)
+      .where('topicId', topicId === null ? 'is' : '=', topicId)
       .where('contentType', '=', contentType)
       .execute();
   }

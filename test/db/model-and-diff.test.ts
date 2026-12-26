@@ -633,6 +633,46 @@ describe('repository integration: Categories, Sections, Prompts, Settings, Migra
     expect(await prompts.list(ch.id)).toHaveLength(1);
   });
 
+  it('scopes prompt uniqueness, foreign keys and resets to a channel and topic', async () => {
+    const prompts = new PromptsRepo(sql);
+    const channels = new ChannelsRepo(sql);
+    const create = (externalId: string) =>
+      channels.create({
+        provider: 'telegram',
+        externalId,
+        handle: externalId,
+        title: externalId,
+        url: 'https://t.me/' + externalId,
+        sectionId: null,
+      });
+    const a = await create('a');
+    const b = await create('b');
+    await sql`insert into channel_topics(channel_id,topic_id,title,visible)
+      values (${a.id},1,'General',true),(${b.id},1,'General',true),(${b.id},2,'Other',true)`;
+    const input = {
+      channelId: a.id,
+      contentType: 'video' as const,
+      provider: 'all',
+      model: null,
+      prompt: 'default',
+    };
+    await prompts.upsert(input);
+    await prompts.upsert({ ...input, topicId: 1, prompt: 'old' });
+    await prompts.upsert({ ...input, topicId: 1, prompt: 'new' });
+    await prompts.upsert({ ...input, channelId: b.id, topicId: 1, prompt: 'other' });
+    expect(await prompts.list(a.id, 1)).toMatchObject([{ prompt: 'new' }]);
+    await expect(prompts.upsert({ ...input, topicId: 2 })).rejects.toMatchObject({ code: '23503' });
+    await expect(prompts.upsert({ ...input, channelId: null, topicId: 1 })).rejects.toMatchObject({
+      code: '23514',
+    });
+    await prompts.delete(a.id, 'video', 1);
+    expect(await prompts.list(a.id, 1)).toEqual([]);
+    expect(await prompts.list(a.id)).toMatchObject([{ prompt: 'default' }]);
+    expect(await prompts.list(b.id, 1)).toMatchObject([{ prompt: 'other' }]);
+    await prompts.delete(b.id, 'video');
+    expect(await prompts.list(b.id, 1)).toHaveLength(1);
+  });
+
   it('SettingsStore encrypts at rest and coalesces concurrent cold loads into one SQL query', async () => {
     const box = new SecretBox('db-test-secret');
     let queryCount = 0;

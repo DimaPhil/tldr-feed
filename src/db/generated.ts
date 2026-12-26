@@ -247,6 +247,7 @@ export interface Prompts {
   model: string | null;
   prompt: string;
   provider: string;
+  topicId: number | null;
   updatedAt: Generated<Timestamp>;
 }
 

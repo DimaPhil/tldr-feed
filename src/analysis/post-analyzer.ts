@@ -224,6 +224,7 @@ export class PostAnalyzer {
     const [
       globalPrompts,
       channelPrompts,
+      topicPrompts,
       categories,
       section,
       globalProvider,
@@ -233,6 +234,9 @@ export class PostAnalyzer {
     ] = await Promise.all([
       this.deps.prompts.list(null),
       this.deps.prompts.list(channel.id),
+      channel.provider === 'telegram' && post.topic
+        ? this.deps.prompts.list(channel.id, post.topic.id)
+        : [],
       this.deps.categories.list(),
       channel.sectionId ? this.deps.sections.get(channel.sectionId) : null,
       this.deps.settings.get('media_provider'),
@@ -242,7 +246,7 @@ export class PostAnalyzer {
     ]);
     const prompts = effectivePrompts(
       globalPrompts,
-      channelPrompts,
+      [...channelPrompts, ...topicPrompts],
       provider.contentTypes,
       resolveMediaProvider(channel.mediaProvider, globalProvider),
     );

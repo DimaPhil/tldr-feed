@@ -52,6 +52,21 @@ document.addEventListener('click', (event) => {
     const dialog = document.getElementById(opener.dataset.open);
     const section = dialog?.querySelector('select[name=sectionId]');
     if (section && opener.dataset.sectionId !== undefined) section.value = opener.dataset.sectionId;
+    const scope = dialog?.querySelector('#prompt-scope');
+    const topics = document.getElementById('topics');
+    if (scope && topics) {
+      // Sync and pagination replace the feed's topic picker without reloading the dialog.
+      const previous = scope.value;
+      const options = [...topics.options].filter((option) => option.value);
+      scope.hidden = !options.length;
+      scope
+        .querySelector('optgroup')
+        .replaceChildren(...options.map((option) => new Option(option.textContent, option.value)));
+      scope.value = topics.value;
+      if (previous !== scope.value || !dialog.querySelector('#prompt-rows details')) {
+        scope.dispatchEvent(new Event('change', { bubbles: true }));
+      }
+    }
     dialog?.showModal();
     dialog?.querySelector('input:not([type=radio]), textarea')?.focus();
     return;
@@ -83,6 +98,8 @@ document.addEventListener('change', (event) => {
     fields.querySelector('input[name=model]').value = '';
     fields.querySelector('datalist').replaceChildren();
   }
+  // Never offer the previous scope's forms while loading a topic or after a failed request.
+  if (event.target.id === 'prompt-scope') document.getElementById('prompt-rows').replaceChildren();
   const radio = event.target.closest('input[data-hint]');
   const input = radio?.closest('form')?.querySelector('input[name=input]');
   if (input) input.placeholder = radio.dataset.hint;

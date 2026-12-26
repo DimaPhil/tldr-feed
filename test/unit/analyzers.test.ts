@@ -418,7 +418,10 @@ describe('PostAnalyzer', () => {
     const deps = {
       channels: { get: async () => ({ ...channel, ...channelOverrides }) },
       sections: { get: async (id: number) => ({ id, name: 'AI news' }) },
-      prompts: { list: async (id: number | null) => (id === null ? prompts : []) },
+      prompts: {
+        list: async (id: number | null, topicId: number | null = null) =>
+          prompts.filter((p) => p.channelId === id && (p.topicId ?? null) === topicId),
+      },
       categories: {
         list: async () => [
           { id: 1, name: 'AI', description: '' },
@@ -482,6 +485,54 @@ describe('PostAnalyzer', () => {
       await analyzer.analyze(saved);
       expect(posts.complete).toHaveBeenCalledTimes(1);
     });
+  });
+
+  it('applies Telegram topic overrides per content type for articles and caption summaries', async () => {
+    const { analyzer, media, text } = setup(
+      [
+        prompt('text', 'codex'),
+        { ...prompt('video', 'all'), channelId: 1, prompt: 'Channel video' },
+        { ...prompt('video', 'all'), channelId: 1, topicId: 42, prompt: 'Topic video' },
+        {
+          ...prompt('text', 'claude-code'),
+          channelId: 1,
+          topicId: 42,
+          prompt: 'Topic summary',
+          model: 'custom',
+        },
+      ],
+      { provider: 'telegram' },
+    );
+    const post = { ...basePost, channelProvider: 'telegram', topic: { id: 42, title: 'Hardware' } };
+    await analyzer.analyze(post);
+    expect(media.analyzeArticle).toHaveBeenCalledWith(
+      expect.objectContaining({ provider: 'codex', prompt: expect.stringMatching(/^Topic video/) }),
+    );
+    await analyzer.analyze({ ...post, text: 'Caption' });
+    expect(text.analyze).toHaveBeenCalledWith(
+      expect.objectContaining({
+        prompt: 'Topic summary',
+        provider: 'claude-code',
+        model: 'custom',
+      }),
+      expect.any(String),
+      expect.any(String),
+      undefined,
+    );
+    await analyzer.analyze({
+      ...post,
+      topic: { id: 1, title: 'General' },
+      text: 'Another caption',
+    });
+    expect(media.analyzeArticle).toHaveBeenLastCalledWith(
+      expect.objectContaining({ prompt: expect.stringMatching(/^Channel video/) }),
+    );
+    expect(text.analyze).toHaveBeenLastCalledWith(
+      expect.objectContaining({ prompt: 'text prompt', provider: 'codex' }),
+      expect.any(String),
+      expect.any(String),
+      undefined,
+    );
   });
 
   it('uses media analysis as the summary when the post has no text', async () => {

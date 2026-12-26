@@ -12,7 +12,8 @@ export interface PromptRowProps {
   baseUrl: string;
   contentType: ContentType;
   prompt: Prompt | null;
-  /** Global prompt a channel row falls back to. `undefined` for the global scope itself. */
+  topic?: boolean;
+  /** Prompt this row falls back to. `undefined` for the global scope itself. */
   inherited?: Prompt | null;
   llmProviders: ProviderOption[];
   open?: boolean;
@@ -50,7 +51,13 @@ export function PromptRow(props: PromptRowProps) {
       </summary>
       <form hx-post={url} hx-target="closest details" hx-swap="outerHTML">
         {isText ? <AgentFields listId={listId} providers={providers} chosen={shown} /> : null}
-        <textarea name="prompt" rows={4} required placeholder="Instructions…" aria-label="Prompt">
+        <textarea
+          name="prompt"
+          rows={4}
+          required={!props.topic}
+          placeholder="Instructions…"
+          aria-label="Prompt"
+        >
           {shown?.prompt ?? ''}
         </textarea>
         <div class="actions">
@@ -61,7 +68,13 @@ export function PromptRow(props: PromptRowProps) {
               hx-delete={url}
               hx-target="closest details"
               hx-swap="outerHTML"
-              data-tip={inherited === undefined ? 'Remove prompt' : 'Use the global prompt again'}
+              data-tip={
+                inherited === undefined
+                  ? 'Remove prompt'
+                  : props.topic
+                    ? 'Inherit from the channel again'
+                    : 'Use the global prompt again'
+              }
             >
               {inherited === undefined ? 'Remove' : 'Reset'}
             </button>
@@ -159,8 +172,15 @@ function PromptState({
     );
   if (inherited)
     return (
-      <span class="prompt-state muted" data-tip="Inherited from the global prompt">
-        <span class="badge">Global</span>
+      <span
+        class="prompt-state muted"
+        data-tip={
+          inherited.channelId === null
+            ? 'Inherited from the global prompt'
+            : 'Inherited from the channel prompt'
+        }
+      >
+        <span class="badge">{inherited.channelId === null ? 'Global' : 'Channel'}</span>
         {describe(inherited)}
       </span>
     );

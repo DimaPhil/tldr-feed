@@ -191,6 +191,7 @@ export type PostPreview = Omit<Post, 'article' | 'media'> & {
 };
 
 export interface Prompt {
+  topicId?: number | null;
   id: number;
   channelId: number | null;
   contentType: ContentType;

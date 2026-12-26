@@ -356,15 +356,32 @@ function PromptsDialog(props: Props) {
           speech={hasSpeech(source.contentTypes)}
         />
       ) : null}
-      {source.contentTypes.map((type) => (
-        <PromptRow
-          baseUrl={`/channels/${channel.id}/prompts`}
-          contentType={type}
-          prompt={prompts.find((prompt) => prompt.contentType === type) ?? null}
-          inherited={globalPrompts.find((prompt) => prompt.contentType === type) ?? null}
-          llmProviders={llmProviders}
-        />
-      ))}
+      {channel.provider === 'telegram' ? (
+        <select
+          id="prompt-scope"
+          hidden
+          name="topicId"
+          aria-label="Prompt scope"
+          data-tip="Topic prompts override channel prompts for the selected topic only"
+          hx-get={`/channels/${channel.id}/prompts`}
+          hx-target="#prompt-rows"
+          hx-sync="this:replace"
+        >
+          <option value="">Channel defaults</option>
+          <optgroup label="Topics"></optgroup>
+        </select>
+      ) : null}
+      <div id="prompt-rows">
+        {source.contentTypes.map((type) => (
+          <PromptRow
+            baseUrl={`/channels/${channel.id}/prompts`}
+            contentType={type}
+            prompt={prompts.find((prompt) => prompt.contentType === type) ?? null}
+            inherited={globalPrompts.find((prompt) => prompt.contentType === type) ?? null}
+            llmProviders={llmProviders}
+          />
+        ))}
+      </div>
     </dialog>
   );
 }

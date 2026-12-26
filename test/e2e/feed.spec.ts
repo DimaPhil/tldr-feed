@@ -156,6 +156,58 @@ test('forum navigation preserves the topic on search, reload, and sync', async (
   await expect(page.locator('article.post')).toHaveCount(1);
 });
 
+test('topic prompts follow the feed selection, persist and reset independently', async ({
+  page,
+}) => {
+  await page.goto('/channels');
+  await page.locator('.channel-row', { hasText: 'Demo Channel' }).click();
+  await expect(page.locator('#topics')).toBeVisible();
+  await expect(page.locator('.htmx-settling')).toHaveCount(0);
+  await page.getByLabel('Topic', { exact: true }).selectOption('42');
+  await expect(page).toHaveURL(/topic=42/);
+  const dialog = page.locator('#prompts-dialog');
+  const scope = dialog.getByLabel('Prompt scope');
+  const video = dialog.locator('details.prompt-row', { hasText: 'Video' });
+  const open = () => page.getByRole('button', { name: 'Prompts' }).click();
+  await open();
+  await expect(scope).toHaveValue('42');
+  await expect(video.locator('form')).toHaveAttribute('hx-post', /topics\/42\/prompts\/video$/);
+  await expect(video.locator('textarea')).toHaveValue('Describe the video');
+  await savePrompt(dialog, 'Video', { prompt: 'Topic instructions' });
+  await expect(video.locator('.badge')).toHaveText('Override');
+  await page.reload();
+  await open();
+  await expect(video.locator('textarea')).toHaveValue('Topic instructions');
+  await scope.selectOption('1');
+  await expect(video.locator('.badge')).toHaveText('Global');
+  await scope.selectOption('');
+  await expect(video.locator('form')).toHaveAttribute(
+    'hx-post',
+    /^\/channels\/\d+\/prompts\/video$/,
+  );
+  await savePrompt(dialog, 'Video', { prompt: 'Channel instructions' });
+  await expect(video.locator('.badge')).toHaveText('Override');
+  await scope.selectOption('42');
+  await expect(video.locator('textarea')).toHaveValue('Topic instructions');
+  await savePrompt(dialog, 'Video', { prompt: '' });
+  await expect(video.locator('.badge')).toHaveText('Channel');
+  await expect(video.locator('textarea')).toHaveValue('Channel instructions');
+  await scope.selectOption('');
+  await expect(video.locator('.badge')).toHaveText('Override');
+  await video.locator('summary').click();
+  await video.getByRole('button', { name: 'Reset' }).click();
+  await expect(video.locator('.badge')).toHaveText('Global');
+  const channel = new URL(page.url()).pathname;
+  expect(
+    (
+      await page.request.post(`${channel}/topics/99999/prompts/video`, {
+        headers: { 'HX-Request': 'true' },
+        form: { prompt: 'unknown' },
+      })
+    ).status(),
+  ).toBe(404);
+});
+
 test('analyzing a post combines media and text analysis', async ({ page }) => {
   await page.goto('/channels');
   await page.getByRole('link', { name: /Demo Channel/ }).click();
