@@ -27,6 +27,7 @@ function exhausted(job: MediaJob) {
 export interface MediaAnalysisRequest {
   source: MediaSource;
   provider: string;
+  model?: string;
   prompt: string;
   /** Process from scratch instead of reusing Media Ingest's retained result for this media. */
   force?: boolean;

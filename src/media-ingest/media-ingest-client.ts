@@ -16,6 +16,7 @@ export interface MediaJobRequest {
   kind: MediaJobKind;
   source: MediaSource;
   provider: string;
+  model?: string;
   prompt: string;
   force?: boolean;
   speech?: MediaSpeech;

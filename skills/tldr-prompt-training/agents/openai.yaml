@@ -1,0 +1,4 @@
+interface:
+  display_name: 'TLDR Prompt Training'
+  short_description: 'Test channel and topic prompts on real sources'
+  default_prompt: 'Use $tldr-prompt-training to improve the selected channel or topic and verify the results.'

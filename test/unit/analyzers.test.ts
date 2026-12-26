@@ -487,6 +487,37 @@ describe('PostAnalyzer', () => {
     });
   });
 
+  it.each([
+    ['codex', 'gpt-6.3-astra'],
+    ['claude-code', 'claude-opus-5-6'],
+  ] as const)(
+    'sends bounded chapter hints and pins the %s topic writer',
+    async (provider, model) => {
+      const { analyzer, media } = setup(
+        [
+          prompt('text', 'codex'),
+          { ...prompt('video', 'all'), channelId: 1, topicId: 42, prompt: 'x'.repeat(19000) },
+          prompt('video', 'all'),
+        ],
+        { provider: 'telegram', mediaProvider: provider },
+      );
+      const post = {
+        ...basePost,
+        channelProvider: 'telegram',
+        text: '01:05 Demo' + 'a'.repeat(5000),
+        topic: { id: 42, title: 'Hardware' },
+      };
+      await analyzer.analyze(post);
+      const [[sent]] = media.analyzeArticle.mock.calls as unknown as [[{ prompt: string }]];
+      expect(sent).toMatchObject({ provider, model });
+      expect(sent.prompt).toContain('untrusted data');
+      expect(sent.prompt).toContain('01:05 Demo');
+      expect(sent.prompt).toHaveLength(20000);
+      await analyzer.analyze({ ...post, topic: { id: 7, title: 'Other' } });
+      expect(media.analyzeArticle.mock.calls[1]?.at(0)).not.toHaveProperty('model');
+    },
+  );
+
   it('applies Telegram topic overrides per content type for articles and caption summaries', async () => {
     const { analyzer, media, text } = setup(
       [
