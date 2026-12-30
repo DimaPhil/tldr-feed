@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { categoryInstruction, splitCategories } from '../../src/analysis/categories.js';
-import { effectivePrompts } from '../../src/analysis/prompt-resolver.js';
+import { customPrompts } from '../../src/web/http-helpers.js';
+import { effectivePrompts, loadPrompts, promptTypes } from '../../src/analysis/prompt-resolver.js';
 import { resolveMediaProvider } from '../../src/media-ingest/media-providers.js';
 import { decodeCursor, encodeCursor } from '../../src/channels/post-feed.js';
 import type { Prompt } from '../../src/domain/models.js';
@@ -83,6 +84,71 @@ describe('effectivePrompts', () => {
     expect([...result.keys()].toSorted()).toEqual(['image', 'video']);
     expect(result.get('video')?.prompt).toBe('video-7');
     expect(result.get('image')?.prompt).toBe('image-null');
+  });
+});
+
+const item = (contentType: 'video' | 'image' | 'audio') => ({ contentType });
+
+describe('prompts of one analysis', () => {
+  const stored = [
+    { ...prompt('text', null), provider: 'codex', model: 'm' },
+    prompt('video', null),
+    prompt('video', 7),
+    { ...prompt('video', 7), topicId: 3, prompt: 'topic' },
+  ];
+  const deps = {
+    prompts: {
+      list: async (channelId: number | null, topicId: number | null = null) =>
+        stored.filter((p) => p.channelId === channelId && (p.topicId ?? null) === topicId),
+    },
+    settings: { get: async () => null },
+  };
+  const forum = { id: 7, provider: 'telegram', mediaProvider: 'claude-code' };
+  const types = ['text', 'video', 'image'] as const;
+
+  it('replaces only the text of a configured prompt and can add a media prompt', async () => {
+    const custom = { text: 'mine', video: 'my video', image: 'my image' };
+    const result = await loadPrompts(deps, types, forum, 3, custom);
+    expect(result.get('text')).toMatchObject({ prompt: 'mine', provider: 'codex', model: 'm' });
+    // The topic's prompt keeps its topic, which pins the article writer's model.
+    expect(result.get('video')).toMatchObject({ prompt: 'my video', topicId: 3 });
+    expect(result.get('image')).toMatchObject({ prompt: 'my image', provider: 'claude-code' });
+  });
+
+  it('resolves topic, channel and global prompts, the global ones without a channel', async () => {
+    const video = async (...args: [typeof forum | null, number?]) =>
+      (await loadPrompts(deps, types, ...args)).get('video')?.prompt;
+    expect(await video(forum, 3)).toBe('topic');
+    expect(await video(forum)).toBe('video-7');
+    expect(await video(null)).toBe('video-null');
+    // No agent to run it: a text prompt cannot be made up for one analysis.
+    const none = { ...deps, prompts: { list: async () => [] } };
+    expect((await loadPrompts(none, types, null, undefined, { text: 'x' })).size).toBe(0);
+  });
+
+  it('asks for the types a post uses', async () => {
+    const prompts = await loadPrompts(deps, types, forum);
+    const asked = (text: string, media: ReturnType<typeof item>[], provider = 'telegram') =>
+      promptTypes({ text, media }, provider, types, prompts);
+    expect(asked('hi', [item('video'), item('image')])).toEqual(['text', 'image', 'video']);
+    expect(asked('', [item('video')])).toEqual(['video']);
+    expect(asked('', [item('video'), item('video')])).toEqual(['text', 'video']);
+    expect(asked('', [item('video'), item('video')], 'x')).toEqual(['video']);
+    expect(asked(' ', [item('audio')])).toEqual([]);
+  });
+
+  it('reads edited prompts from a form; unedited and empty ones are the configured ones', () => {
+    expect(
+      customPrompts({
+        'prompt.video': 'a\nb',
+        'shown.video': 'a\r\nb',
+        'prompt.image': '',
+        'shown.image': 'c',
+      }),
+    ).toBeNull();
+    expect(
+      customPrompts({ 'prompt.video': ' new ', 'shown.video': 'old', 'prompt.bogus': 'x' }),
+    ).toEqual({ video: 'new' });
   });
 });
 

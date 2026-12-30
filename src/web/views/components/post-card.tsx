@@ -188,6 +188,19 @@ export function AnalyzeButton({ post, target, query = '' }: ActionProps) {
   const retrying = isRetrying(post);
   const pending = PENDING.has(post.status) && !retrying;
   const again = post.status === 'done' || post.status === 'failed' || retrying;
+  // A held-back run goes on with its own prompts; a new one asks for them first.
+  const action = retrying
+    ? {
+        'hx-post': `/posts/${post.id}/analyze${query}`,
+        'hx-target': target ?? `#post-${post.id}`,
+        'hx-swap': 'outerHTML',
+      }
+    : {
+        'hx-get': `/posts/${post.id}/analyze${target ? '?view=page' : query}`,
+        'hx-target': 'body',
+        'hx-swap': 'beforeend',
+        'hx-disabled-elt': 'this',
+      };
   return (
     <button
       type="button"
@@ -205,9 +218,7 @@ export function AnalyzeButton({ post, target, query = '' }: ActionProps) {
       }
       aria-label={again ? 'Re-analyze' : 'Analyze'}
       disabled={pending}
-      hx-post={`/posts/${post.id}/analyze${query}`}
-      hx-target={target ?? `#post-${post.id}`}
-      hx-swap="outerHTML"
+      {...action}
     >
       <Icon name={again ? 'refresh' : 'sparkles'} />
     </button>

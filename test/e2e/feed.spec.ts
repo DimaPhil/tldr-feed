@@ -28,6 +28,15 @@ async function savePrompt(
   await row.getByRole('button', { name: 'Save' }).click();
 }
 
+/** Starts a post's analysis from its card, with another prompt when one is given. */
+async function analyze(page: Page, card: Locator, prompt?: { type: string; text: string }) {
+  await card.getByRole('button', { name: /analyze$/i }).click();
+  const dialog = page.locator('dialog[data-modal]');
+  if (prompt) await dialog.getByLabel(`${prompt.type} prompt`).fill(prompt.text);
+  await dialog.getByRole('button', { name: 'Analyze' }).click();
+  await expect(dialog).toHaveCount(0);
+}
+
 async function mediaPrompts(page: Page): Promise<string[]> {
   const requests: { path: string; body: { request?: { prompt: string } } | null }[] = await (
     await page.request.get(`${FAKE}/control/requests`)
@@ -212,7 +221,7 @@ test('analyzing a post combines media and text analysis', async ({ page }) => {
   await page.goto('/channels');
   await page.getByRole('link', { name: /Demo Channel/ }).click();
   const post = page.locator('article.post', { hasText: 'Widget update 25' });
-  await post.getByRole('button', { name: 'Analyze' }).click();
+  await analyze(page, post);
   await expect(post.locator('.summary')).toHaveText('TLDR: Widget update 25 with video.', {
     timeout: 15_000,
   });
@@ -227,6 +236,42 @@ test('analyzing a post combines media and text analysis', async ({ page }) => {
   );
   await views.getByRole('link', { name: 'Transcript', exact: true }).click();
   await expect(page.locator('article.transcript section p').first()).toBeVisible();
+});
+
+test('an analysis takes a prompt of its own; the next one starts from the configured one', async ({
+  page,
+}) => {
+  await page.goto('/channels');
+  await page.getByRole('link', { name: /Demo Channel/ }).click();
+  const post = page.locator('article.post', { hasText: 'Widget update 25' });
+  const jobs = (await mediaPrompts(page)).length;
+  await analyze(page, post, { type: 'Video', text: 'List every widget' });
+  await expect.poll(async () => (await mediaPrompts(page)).length).toBe(jobs + 1);
+  expect((await mediaPrompts(page)).at(-1)).toMatch(/^List every widget\n\n/);
+  await expect(post).toHaveAttribute('data-status', 'done', { timeout: 15_000 });
+
+  // From the post's page: the configured prompts again, used as they are.
+  await post.locator('.post-permalink').click();
+  await page.getByRole('button', { name: 'Re-analyze' }).click();
+  const dialog = page.locator('dialog[data-modal]');
+  await expect(dialog.getByLabel('Video prompt')).toHaveValue('Describe the video');
+  await expect(dialog.getByLabel('Text prompt')).toHaveValue('Summarize the post');
+  // A selection that ends outside the dialog keeps it open; a click there closes it.
+  const box = (await dialog.getByLabel('Video prompt').boundingBox())!;
+  await page.mouse.move(box.x + 20, box.y + 15);
+  await page.mouse.down();
+  await page.mouse.move(5, 5);
+  await page.mouse.up();
+  await expect(dialog).toBeVisible();
+  await page.mouse.click(5, 5);
+  await expect(dialog).toHaveCount(0);
+  await page.getByRole('button', { name: 'Re-analyze' }).click();
+  await dialog.getByRole('button', { name: 'Analyze' }).click();
+  await expect.poll(async () => (await mediaPrompts(page)).length).toBe(jobs + 2);
+  expect((await mediaPrompts(page)).at(-1)).toMatch(/^Describe the video\n\n/);
+  await expect(page.locator('#post-view')).toHaveAttribute('data-status', 'done', {
+    timeout: 15_000,
+  });
 });
 
 test('channel prompts and the media provider override global ones', async ({ page }) => {
@@ -317,7 +362,7 @@ test('channel prompts and the media provider override global ones', async ({ pag
   await page.keyboard.press('Escape');
 
   const post = page.locator('article.post', { hasText: 'Widget update 20' });
-  await post.getByRole('button', { name: 'Analyze' }).click();
+  await analyze(page, post);
   await expect(post.locator('.summary')).toBeVisible({ timeout: 15_000 });
   expect((await mediaPrompts(page)).at(-1)).toMatch(/^Channel video prompt\n\nAssign the content/);
   const requests: {
@@ -478,11 +523,7 @@ test('channels are grouped into Slack-style sections', async ({ page }) => {
   await page.goto((await page.getByRole('link', { name: /Demo Channel/ }).getAttribute('href'))!);
   const picker = page.locator('#section-picker');
   await expect(picker.locator('summary')).toHaveText('Gadget news');
-  await page
-    .locator('article.post')
-    .first()
-    .getByRole('button', { name: /analyze/i })
-    .click();
+  await analyze(page, page.locator('article.post').first());
   await expect(async () => {
     const requests = await (await page.request.get(`${FAKE}/control/requests`)).text();
     expect(requests).toContain('Channel section: Gadget news');
@@ -554,7 +595,7 @@ test('YouTube analysis renders seek links in the summary and media details', asy
   await page.route('https://i.ytimg.com/**', (route) => route.abort());
   await page.goto(`/channels/${channel.id}`);
   const card = page.locator('article.post').first();
-  await card.getByRole('button', { name: 'Analyze' }).click();
+  await analyze(page, card);
   await expect(card.locator('.summary')).toBeVisible({ timeout: 15_000 });
   await card.getByText('Media analysis', { exact: true }).click();
   for (const selector of ['.summary', '.media-item']) {
@@ -574,7 +615,7 @@ test('a YouTube video analyzed by Codex becomes an article with a frame', async 
   await page.route('https://i.ytimg.com/**', (route) => route.abort());
   await page.goto(`/channels/${channel.id}`);
   const card = page.locator('article.post').first();
-  await card.getByRole('button', { name: 'Analyze' }).click();
+  await analyze(page, card);
 
   const brief = card.locator('.brief');
   await expect(brief.locator('.dek')).toHaveText(
@@ -799,6 +840,10 @@ test('a saved web page lands in Unsorted or a new collection and becomes an arti
   await dialog.getByLabel('Channel', { exact: true }).fill('pages.test/talk-1#intro');
   const preview = dialog.locator('.preview');
   await expect(preview.locator('.link-label')).toHaveText('pages.test/talk-1');
+  // The prompt it is analyzed with can be changed for this link.
+  const linkPrompt = dialog.getByLabel('Video prompt');
+  await expect(linkPrompt).toHaveValue('Describe the video');
+  await linkPrompt.fill('Outline the talk');
   // Only a new collection takes a name and a section.
   await expect(dialog.getByLabel('Collection name')).toBeHidden();
   await expect(dialog.getByLabel('Section')).toBeHidden();
@@ -818,6 +863,7 @@ test('a saved web page lands in Unsorted or a new collection and becomes an arti
     kind: 'article',
     source: { kind: 'http', uri: 'https://pages.test/talk-1' },
   });
+  expect((await mediaPrompts(page)).at(-1)).toMatch(/^Outline the talk\n/);
   await card.locator('.brief').getByRole('link', { name: 'Page', exact: true }).click();
   await expect(page.getByRole('link', { name: 'Open the original' })).toHaveAttribute(
     'href',
@@ -848,7 +894,12 @@ test('a saved web page lands in Unsorted or a new collection and becomes an arti
   await page.keyboard.press('Escape');
   await page.getByRole('button', { name: 'Add link' }).click();
   await page.getByLabel('Link', { exact: true }).fill('https://pages.test/episode.mp3');
+  // The dialog shows the collection's prompt for what the link is.
+  const added = page.locator('#add-link');
+  await expect(added.getByLabel('Audio prompt')).toHaveValue('Describe the audio');
   await page.locator('#add-link').getByRole('button', { name: 'Save and analyze' }).click();
+  await expect(added).not.toBeVisible();
+  await expect(added.locator('.prompt-field')).toHaveCount(0);
   await expect(page.locator('article.post')).toHaveCount(2);
   const episode = page.locator('article.post').first();
   await expect(episode.locator('.links')).toHaveText('pages.test/episode.mp3');
@@ -881,6 +932,18 @@ test('a saved web page lands in Unsorted or a new collection and becomes an arti
     'Accent course',
     'New collection…',
   ]);
+  // Another collection brings its own prompt, unless the shown one was edited.
+  const collection = dialog.getByLabel('Collection', { exact: true });
+  await dialog.getByLabel('Channel', { exact: true }).fill('pages.test/talk-3.mp3');
+  await expect(dialog.getByLabel('Audio prompt')).toHaveValue('');
+  await collection.selectOption('Accent course');
+  await expect(dialog.getByLabel('Audio prompt')).toHaveValue('Describe the audio');
+  await dialog.getByLabel('Audio prompt').fill('Mine');
+  const refreshed = page.waitForResponse('**/links/prompts');
+  await collection.selectOption('Unsorted');
+  await refreshed;
+  await expect(dialog.locator('.link-prompts.htmx-request')).toHaveCount(0);
+  await expect(dialog.getByLabel('Audio prompt')).toHaveValue('Mine');
 });
 
 test('saved links are named, grouped by site in Unsorted, found by name and moved', async ({
@@ -995,7 +1058,7 @@ test('Telegram mixed album keeps image findings and separates both video clocks'
     ]);
     await page.goto('/channels/' + channel.id);
     const card = page.locator('article.post');
-    await card.getByRole('button', { name: 'Analyze' }).click();
+    await analyze(page, card);
     await expect(card.locator('.summary')).toHaveText('TLDR: Album caption with video.', {
       timeout: 15000,
     });

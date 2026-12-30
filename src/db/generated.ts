@@ -201,6 +201,7 @@ export interface Posts {
   claimToken: Generated<number>;
   contentChanged: Generated<boolean>;
   createdAt: Generated<Timestamp>;
+  customPrompts: Json | null;
   error: string | null;
   externalId: string;
   finishedAt: Timestamp | null;

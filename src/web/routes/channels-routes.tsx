@@ -7,7 +7,17 @@ import { errorFields, logEvent } from '../../lib/log.js';
 import { WaitError } from '../../lib/request-gate.js';
 import type { WebDeps } from '../deps.js';
 import { CHANNEL_KEYS, TELEGRAM_KEYS, feedQuery, withParams } from '../feed-filter.js';
-import { formFields, found, intParam, publishBadges, renderPage, toast } from '../http-helpers.js';
+import {
+  customPrompts,
+  formFields,
+  found,
+  intParam,
+  publishBadges,
+  renderPage,
+  toast,
+} from '../http-helpers.js';
+import type { CustomPrompts } from '../../domain/models.js';
+import { PromptFields, type PromptFieldsProps } from '../views/components/analyze-form.js';
 import { llmOptions } from '../llm-options.js';
 import { findToggle } from '../../sources/channel-options.js';
 import {
@@ -73,8 +83,13 @@ export function channelsRoutes(deps: WebDeps): Hono {
     const { provider = '', input = '' } = c.req.query();
     if (!input.trim()) return c.html('');
     try {
-      if (provider === COLLECTION_SOURCE)
-        return c.html(<LinkPreview {...await deps.channelService.previewLink(input)} />);
+      if (provider === COLLECTION_SOURCE) {
+        const [preview, prompts] = await Promise.all([
+          deps.channelService.previewLink(input),
+          linkPrompts(input, 'unsorted'),
+        ]);
+        return c.html(<LinkPreview {...preview} prompts={prompts} />);
+      }
       return c.html(
         <ChannelPreview preview={await deps.channelService.preview(provider, input)} />,
       );
@@ -87,11 +102,36 @@ export function channelsRoutes(deps: WebDeps): Hono {
    * Saves a link and analyzes it right away; a link the collection already holds keeps its
    * analysis. A refused link is a 422, shown as a toast, and leaves the form as it is.
    */
-  const saveLink = async (input: string, target: LinkTarget, title: string): Promise<SavedLink> => {
+  const saveLink = async (
+    input: string,
+    target: LinkTarget,
+    title: string,
+    prompts: CustomPrompts | null,
+  ): Promise<SavedLink> => {
     const saved = await deps.channelService.saveLink(input, target, title);
-    if (saved.added) await deps.queue.enqueue(saved.postId);
+    if (saved.added) await deps.queue.enqueue(saved.postId, prompts);
     return saved;
   };
+
+  /** The configured prompts a link would be analyzed with in the target collection. */
+  const linkPrompts = async (input: string, target: LinkTarget): Promise<PromptFieldsProps> => {
+    const { post, collection } = await deps.channelService.readLink(input, target);
+    const source = deps.sources.get(COLLECTION_SOURCE);
+    return deps.promptService.forAnalysis({ ...post, topic: null }, source, collection);
+  };
+
+  /** The prompt fields of a link form again, after its link or collection changed. */
+  app.post('/links/prompts', async (c) => {
+    const fields = await formFields(c);
+    try {
+      const prompts = await linkPrompts(fields.input ?? '', await linkTarget(fields));
+      return c.html(<PromptFields {...prompts} custom={customPrompts(fields)} />);
+    } catch (error) {
+      // Not a link (yet): saving says what is wrong with it.
+      if (error instanceof UserError) return c.html('');
+      throw error;
+    }
+  });
 
   /** The collection fields of a link form: `collection` ('' Unsorted, an id, or 'new'). */
   const linkTarget = async (fields: Record<string, string>): Promise<LinkTarget> => {
@@ -107,7 +147,12 @@ export function channelsRoutes(deps: WebDeps): Hono {
     const fields = await formFields(c);
     const { provider = '', input = '', sectionId = '', title = '' } = fields;
     if (provider === COLLECTION_SOURCE) {
-      const { collection: saved, postId } = await saveLink(input, await linkTarget(fields), title);
+      const { collection: saved, postId } = await saveLink(
+        input,
+        await linkTarget(fields),
+        title,
+        customPrompts(fields),
+      );
       c.header('HX-Redirect', `/channels/${saved.id}#post-${postId}`);
       return c.body(null, 204);
     }
@@ -199,8 +244,10 @@ export function channelsRoutes(deps: WebDeps): Hono {
 
   /** From the collection's own page: its first page again, with the new link on top. */
   app.post('/channels/:id/links', async (c) => {
-    const { input = '', title = '' } = await formFields(c);
-    const saved = await saveLink(input, { collectionId: intParam(c, 'id') }, title);
+    const fields = await formFields(c);
+    const { input = '', title = '' } = fields;
+    const target = { collectionId: intParam(c, 'id') };
+    const saved = await saveLink(input, target, title, customPrompts(fields));
     if (!saved.added) toast(c, 'Already in this collection');
     return postList(c, saved.collection, {}, null);
   });

@@ -51,13 +51,12 @@ import {
 import {
   type TranscriptionId,
   isAgentProvider,
-  resolveMediaProvider,
   resolveTranscription,
   resolveTranscriptionFallback,
   resolveWriterFallback,
 } from '../media-ingest/media-providers.js';
 import type { SettingsReader } from '../settings/settings-store.js';
-import { effectivePrompts } from './prompt-resolver.js';
+import { loadPrompts, summarizesText } from './prompt-resolver.js';
 import type { TextAnalyzer } from './text-analyzer.js';
 
 export interface PostAnalyzerDeps {
@@ -177,7 +176,7 @@ export class PostAnalyzer {
   async analyze(post: Post, signal?: AbortSignal): Promise<Completion> {
     const plan = await this.plan(post);
     const album = isAlbumSource(plan.channel.provider);
-    const synthesize = Boolean(post.text.trim()) || (album && post.media.length > 1);
+    const synthesize = summarizesText(post, plan.channel.provider);
     const textPrompt = synthesize ? plan.prompts.get('text') : undefined;
     if (album) {
       const missing = post.media.find((item) => !plan.prompts.has(item.contentType));
@@ -238,34 +237,20 @@ export class PostAnalyzer {
     if (!channel) throw new Error(`Channel ${post.channelId} not found`);
     const provider = this.deps.sources.get(channel.provider);
     const [
-      globalPrompts,
-      channelPrompts,
-      topicPrompts,
+      prompts,
       categories,
       section,
-      globalProvider,
       globalTranscription,
       globalWriterFallback,
       globalTranscriptionFallback,
     ] = await Promise.all([
-      this.deps.prompts.list(null),
-      this.deps.prompts.list(channel.id),
-      channel.provider === 'telegram' && post.topic
-        ? this.deps.prompts.list(channel.id, post.topic.id)
-        : [],
+      loadPrompts(this.deps, provider.contentTypes, channel, post.topic?.id, post.customPrompts),
       this.deps.categories.list(),
       channel.sectionId ? this.deps.sections.get(channel.sectionId) : null,
-      this.deps.settings.get('media_provider'),
       this.deps.settings.get('transcription'),
       this.deps.settings.get('writer_fallback'),
       this.deps.settings.get('transcription_fallback'),
     ]);
-    const prompts = effectivePrompts(
-      globalPrompts,
-      [...channelPrompts, ...topicPrompts],
-      provider.contentTypes,
-      resolveMediaProvider(channel.mediaProvider, globalProvider),
-    );
     const context = section ? `Channel section: ${section.name}` : '';
     return {
       channel,

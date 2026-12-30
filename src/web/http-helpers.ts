@@ -1,6 +1,8 @@
 import type { Context } from 'hono';
 import { HTTPException } from 'hono/http-exception';
 import type { JSX } from 'hono/jsx/jsx-runtime';
+import { CONTENT_TYPES } from '../domain/content-type.js';
+import type { CustomPrompts } from '../domain/models.js';
 import type { PublishBadge } from '../domain/showcase.js';
 import { ASSET_VERSION } from './assets.js';
 import type { WebDeps } from './deps.js';
@@ -51,6 +53,19 @@ export async function formFields(c: Context): Promise<Record<string, string>> {
       typeof value === 'string' ? value.trim() : '',
     ]),
   );
+}
+
+/**
+ * The prompts edited in a form of `PromptFields`; null when there are none. An empty prompt, or
+ * one left as it was shown, means the configured one.
+ */
+export function customPrompts(fields: Record<string, string>): CustomPrompts | null {
+  const text = (name: string) => (fields[name] ?? '').replace(/\r\n?/g, '\n').trim();
+  const edited = CONTENT_TYPES.flatMap((type) => {
+    const prompt = text(`prompt.${type}`);
+    return prompt && prompt !== text(`shown.${type}`) ? [[type, prompt] as const] : [];
+  });
+  return edited.length > 0 ? Object.fromEntries(edited) : null;
 }
 
 export function toast(c: Context, message: string, isError = false): void {

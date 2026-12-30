@@ -1,5 +1,5 @@
 import type { PostScope, PostsRepo } from '../db/posts-repo.js';
-import { MAX_ATTEMPTS, type Post, RETRY_DELAYS_MS } from '../domain/models.js';
+import { type CustomPrompts, MAX_ATTEMPTS, type Post, RETRY_DELAYS_MS } from '../domain/models.js';
 import { type Clock, systemClock } from '../lib/clock.js';
 import { NotReadyError, errorMessage, isTransient } from '../lib/errors.js';
 import { errorFields, logEvent, withLogContext } from '../lib/log.js';
@@ -122,10 +122,11 @@ export class AnalysisQueue {
   }
 
   /** Every enqueue must go through here (not `PostsRepo`): idle workers rely on the wake. */
-  async enqueue(postId: number): Promise<void> {
-    await this.posts.enqueue(postId);
+  async enqueue(postId: number, prompts: CustomPrompts | null = null): Promise<boolean> {
+    const queued = await this.posts.enqueue(postId, prompts);
     logEvent('info', 'analysis.enqueued', { postId });
     this.wake();
+    return queued;
   }
 
   /**

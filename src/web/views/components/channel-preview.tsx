@@ -1,5 +1,6 @@
 import type { ChannelPreview as Preview } from '../../../channels/channel-service.js';
 import type { Channel, FetchedPost } from '../../../domain/models.js';
+import { LinkPrompts, type PromptFieldsProps } from './analyze-form.js';
 import { Icon } from './icon.js';
 import { CollectionPicker, LinkTitleInput } from './link-forms.js';
 import { linkLabel } from './post-card.js';
@@ -55,8 +56,12 @@ export function PreviewError({ message }: { message: string }) {
  * A link about to be saved: what it was read as, and the collection it goes to. "New
  * collection…" reveals a name field (and the section select) through CSS.
  */
-export function LinkPreview(props: { post: FetchedPost; collections: Channel[] }) {
-  const { post, collections } = props;
+export function LinkPreview(props: {
+  post: FetchedPost;
+  collections: Channel[];
+  prompts: PromptFieldsProps;
+}) {
+  const { post, collections, prompts } = props;
   const media = post.media[0]!;
   return (
     <div class="preview">
@@ -72,6 +77,10 @@ export function LinkPreview(props: { post: FetchedPost; collections: Channel[] }
       </div>
       <LinkTitleInput />
       <CollectionPicker collections={collections} />
+      <LinkPrompts
+        trigger="change[target.name=='collection'] from:closest .preview"
+        fields={prompts}
+      />
     </div>
   );
 }

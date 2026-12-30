@@ -14,6 +14,7 @@ import type { ContentType } from '../domain/content-type.js';
 import {
   type FetchedPost,
   type ChannelTopic,
+  type CustomPrompts,
   type Post,
   type PostPreview,
   type PostStatus,
@@ -157,6 +158,9 @@ function selectPosts(db: ReturnType<typeof database>, preview: boolean) {
       'retryAt',
       'forceFresh',
       'analyzedAt',
+      preview
+        ? sql<CustomPrompts | null>`null`.as('customPrompts')
+        : sql<CustomPrompts | null>`posts.custom_prompts`.as('customPrompts'),
     ])
     .select(({ selectFrom, ref: articleRef }) => [
       sql<string>`(select provider from channels where channels.id = posts.channel_id)`.as(
@@ -583,14 +587,22 @@ export class PostsRepo {
    * be retried as it is (changed source) is not replayed. Media Ingest still reuses its retained
    * results for media that completed, except when a finished analysis is redone (`force_fresh`).
    * Hurrying a held-back retry continues its run, `force_fresh` and idempotency keys included.
+   *
+   * `prompts` replace the configured ones for this analysis and its retries; without them a new
+   * run uses the configured ones, and a hurried retry keeps what it had. Returns false when the
+   * post is already queued or running (nothing changes) or gone.
    */
-  async enqueue(id: number): Promise<void> {
-    await this.db
+  async enqueue(id: number, prompts: CustomPrompts | null = null): Promise<boolean> {
+    const custom = sql<string | null>`${prompts && JSON.stringify(prompts)}::text::jsonb`;
+    const result = await this.db
       .updateTable('posts')
       .set({
         ...queued,
         forceFresh: sql<boolean>`status = 'done' or (status = 'queued' and force_fresh)`,
         analysisRun: sql<number>`analysis_run + (status in ('done','failed'))::int`,
+        customPrompts: sql<
+          string | null
+        >`case when status = 'queued' then coalesce(${custom}, custom_prompts) else ${custom} end`,
       })
       .where('id', '=', id)
       .where((eb) =>
@@ -599,7 +611,8 @@ export class PostsRepo {
           eb.and([eb('status', '=', 'queued'), eb('retryAt', '>', now)]),
         ]),
       )
-      .execute();
+      .executeTakeFirstOrThrow();
+    return result.numUpdatedRows > 0n;
   }
 
   /**

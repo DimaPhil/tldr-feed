@@ -448,6 +448,25 @@ describe('PostAnalyzer', () => {
     return { analyzer: new PostAnalyzer(deps), posts, media, text, frames };
   }
 
+  it('analyzes with the prompts typed for this analysis', async () => {
+    const { analyzer, media, text } = setup([
+      prompt('text', 'codex'),
+      prompt('video', 'google-gemini'),
+    ]);
+    await analyzer.analyze({
+      ...basePost,
+      text: 'Hello',
+      customPrompts: { text: 'My summary', video: 'My video' },
+    });
+    expect(media.analyze).toHaveBeenCalledWith(
+      expect.objectContaining({ prompt: expect.stringMatching(/^My video\n\n/) }),
+    );
+    expect((text.analyze.mock.calls as unknown[][])[0]![0]).toMatchObject({
+      prompt: 'My summary',
+      provider: 'codex',
+    });
+  });
+
   const analysis = (mediaHold: SourceProvider['mediaHold']) =>
     setup([prompt('video', 'google-gemini')], {}, undefined, null, null, {}, mediaHold);
 

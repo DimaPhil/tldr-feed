@@ -171,6 +171,8 @@ export interface Post {
   retryAt: Date | null;
   /** A finished analysis is being redone: media must not reuse Media Ingest's retained results. */
   forceFresh: boolean;
+  /** Prompts typed for the latest analysis started by hand; absent types use the configured ones. */
+  customPrompts?: CustomPrompts | null;
   analyzedAt: Date | null;
   /** The analysis as a structured article (YouTube videos), beside its plain-text `summary`. */
   article: Article | null;
@@ -181,7 +183,7 @@ export interface Post {
   media: PostMedia[];
 }
 
-export type PostPreview = Omit<Post, 'article' | 'media'> & {
+export type PostPreview = Omit<Post, 'article' | 'media' | 'customPrompts'> & {
   media: (PostMedia & { analyzed?: boolean })[];
   article:
     | (Pick<Article, 'title' | 'dek' | 'takeaways' | 'audience'> & {
@@ -201,6 +203,9 @@ export interface Prompt {
 }
 
 export type PromptInput = Omit<Prompt, 'id'>;
+
+/** Prompt texts for one analysis that replace the configured ones, by content type. */
+export type CustomPrompts = Partial<Record<ContentType, string>>;
 
 export interface Category {
   id: number;

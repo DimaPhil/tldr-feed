@@ -271,6 +271,28 @@ describe('PostsRepo queue', () => {
     expect(await run()).toEqual({ analysisRun: 2, forceFresh: true });
   });
 
+  it('keeps typed prompts through retries, and drops them for the next analysis by hand', async () => {
+    const id = await channel();
+    const [p] = (await posts.insertMany(id, [post('1')])).inserted;
+    const custom = async () => (await posts.get(p!.id))!.customPrompts;
+    const prompts = { video: 'Quotes "and"\nlines' };
+    expect(await posts.enqueue(p!.id, prompts)).toBe(true);
+    expect(await custom()).toEqual(prompts);
+    // Already queued: nothing changes, and the caller is told.
+    expect(await posts.enqueue(p!.id, { video: 'late' })).toBe(false);
+    const claim = (await posts.claimNext())!;
+    expect(await posts.enqueue(p!.id, { video: 'late' })).toBe(false);
+    await posts.retryLater(p!.id, '503', 60_000, claim.claimToken);
+    expect(await posts.enqueue(p!.id)).toBe(true);
+    expect(await custom()).toEqual(prompts);
+    await sql`update posts set status = 'failed', finished_at = now() where id = ${p!.id}`;
+    expect(await posts.retryFailed({ postId: p!.id }, minutesAgo(5))).toBe(1);
+    expect(await custom()).toEqual(prompts);
+    await sql`update posts set status = 'done' where id = ${p!.id}`;
+    expect(await posts.enqueue(p!.id)).toBe(true);
+    expect(await custom()).toBeNull();
+  });
+
   it('holds a retry back until it is due', async () => {
     const id = await channel();
     const [p] = (await posts.insertMany(id, [post('1')])).inserted;

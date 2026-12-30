@@ -18,6 +18,7 @@ export function AddChannelDialog(props: { sources: SourceProvider[]; sections: S
           hx-get="/channels/preview"
           hx-trigger="input delay:600ms"
           hx-include="closest form"
+          hx-params="provider,input"
           hx-target="#preview"
           hx-sync="this:replace"
           hx-indicator="#preview-loading"

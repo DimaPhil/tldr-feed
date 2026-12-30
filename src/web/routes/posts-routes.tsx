@@ -6,7 +6,17 @@ import { TranscriptPage } from '../views/pages/transcript-page.js';
 import type { WebDeps } from '../deps.js';
 import { HTTPException } from 'hono/http-exception';
 import { feedQuery, TELEGRAM_KEYS } from '../feed-filter.js';
-import { found, intParam, publishBadges, renderPage, requestOrigin } from '../http-helpers.js';
+import {
+  customPrompts,
+  formFields,
+  found,
+  intParam,
+  publishBadges,
+  renderPage,
+  requestOrigin,
+  toast,
+} from '../http-helpers.js';
+import { AnalyzeDialog } from '../views/components/analyze-form.js';
 import { ArticleSections } from '../views/components/article.js';
 import { PostCard } from '../views/components/post-card.js';
 import { ArticlePage } from '../views/pages/article-page.js';
@@ -151,9 +161,27 @@ export function postsRoutes(deps: WebDeps): Hono {
     return updated(c, id);
   });
 
+  /** The dialog a manual analysis starts from, with the prompts it would use. */
+  app.get('/posts/:id/analyze', async (c) => {
+    const post = found(await deps.posts.preview(intParam(c, 'id')));
+    const channel = found(await deps.channels.get(post.channelId));
+    const source = deps.sources.get(channel.provider);
+    return c.html(
+      <AnalyzeDialog
+        post={post}
+        {...await deps.promptService.forAnalysis(post, source, channel)}
+        page={c.req.query('view') === 'page'}
+        query={c.req.query('channel') ? '?channel=1' : ''}
+      />,
+    );
+  });
+
   app.post('/posts/:id/analyze', async (c) => {
     const id = intParam(c, 'id');
-    await deps.queue.enqueue(id);
+    const prompts = customPrompts(await formFields(c));
+    const queued = await deps.queue.enqueue(id, prompts);
+    // Queued meanwhile (another tab, a sync): say that the typed prompts are not used.
+    if (!queued && prompts) toast(c, 'Already being analyzed; your prompt was not used', true);
     return updated(c, id);
   });
 

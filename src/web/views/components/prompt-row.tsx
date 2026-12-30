@@ -19,7 +19,7 @@ export interface PromptRowProps {
   open?: boolean;
 }
 
-const CONTENT_LABELS: Record<ContentType, string> = {
+export const CONTENT_LABELS: Record<ContentType, string> = {
   text: 'Text',
   image: 'Image',
   video: 'Video',

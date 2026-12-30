@@ -352,7 +352,7 @@ describe('article views', () => {
       media: [{ ...post.media[0]!, jobId: 'k', jobPending: true }],
     },
   };
-  const queue = { enqueue: vi.fn(async () => {}), stopAnalysis: vi.fn(async () => 1) };
+  const queue = { enqueue: vi.fn(async () => true), stopAnalysis: vi.fn(async () => 1) };
   const app = postsRoutes({
     posts: {
       get: async (id: number) => stored[id] ?? null,
@@ -368,6 +368,13 @@ describe('article views', () => {
     avatarImages: { read: async (id: string) => (id === FRAME ? new Uint8Array([8]) : null) },
     pictures: { read: async (id: string) => (id === FRAME ? new Uint8Array([7]) : null) },
     queue,
+    sources: { get: (id: string) => ({ id, contentTypes: ['video'] }) },
+    promptService: {
+      forAnalysis: async () => ({
+        types: ['video'],
+        prompts: new Map([['video', { prompt: 'Describe <it>' }]]),
+      }),
+    },
     showcases: fakeShowcases(),
     publicUrl: null,
   } as unknown as WebDeps);
@@ -620,6 +627,29 @@ describe('article views', () => {
       /^<article class="post" id="post-7"/,
     );
     expect(queue.enqueue).toHaveBeenCalledTimes(2);
+  });
+
+  it('asks for the prompts first and starts with the edited ones', async () => {
+    const dialog = await (await app.request('/posts/7/analyze?channel=1')).text();
+    expect(dialog).toMatch(/^<dialog class="dialog wide" data-modal/);
+    expect(dialog).toContain('hx-post="/posts/7/analyze?channel=1"');
+    expect(dialog).toContain('hx-target="#post-7"');
+    expect(dialog).toContain('>Describe &lt;it&gt;</textarea>');
+    const onPage = await (await app.request('/posts/7/analyze?view=page')).text();
+    expect(onPage).toContain('hx-target="#post-view"');
+
+    const start = (prompt: string) =>
+      app.request('/posts/7/analyze', {
+        method: 'POST',
+        headers: { 'HX-Request': 'true' },
+        body: new URLSearchParams({ 'prompt.video': prompt, 'shown.video': 'Describe <it>' }),
+      });
+    await start('Describe <it>');
+    expect(queue.enqueue).toHaveBeenLastCalledWith(7, null);
+    expect((await start('Mine')).headers.get('HX-Trigger')).toBeNull();
+    expect(queue.enqueue).toHaveBeenLastCalledWith(7, { video: 'Mine' });
+    queue.enqueue.mockResolvedValueOnce(false);
+    expect((await start('Mine')).headers.get('HX-Trigger')).toContain('toastError');
   });
 
   it('serves stored frames immutably and nothing for other names', async () => {

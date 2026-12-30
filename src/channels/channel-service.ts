@@ -136,6 +136,27 @@ export class ChannelService {
     return { post, collections: await this.collections() };
   }
 
+  /**
+   * What a link is read as, and the collection `target` names; null while that one is still to be
+   * created (nothing is stored here).
+   */
+  async readLink(
+    input: string,
+    target: LinkTarget,
+  ): Promise<{ post: FetchedPost; collection: Channel | null }> {
+    const post = this.linkPost(input);
+    if (target === 'unsorted')
+      return {
+        post,
+        collection: await this.channels.findByExternalId(COLLECTION_SOURCE, UNSORTED),
+      };
+    const existing = 'collectionId' in target;
+    return {
+      post,
+      collection: existing ? await this.existingCollection(target.collectionId) : null,
+    };
+  }
+
   /** Named collections, which a link can be saved or moved to besides Unsorted. */
   async collections(): Promise<Channel[]> {
     const channels = await this.channels.list();

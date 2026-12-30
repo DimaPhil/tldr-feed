@@ -166,7 +166,7 @@ export function createContainer(sql: Sql, box: SecretBox, config: Config): Conta
     sources,
     llms,
     channelService,
-    promptService: new PromptService(prompts, llms),
+    promptService: new PromptService(prompts, llms, settings),
     feed: new PostFeed(posts, channels, channelService),
     queue,
     mediaJobs: mediaIngest,

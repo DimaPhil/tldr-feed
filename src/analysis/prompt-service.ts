@@ -1,8 +1,11 @@
 import type { PromptsRepo } from '../db/prompts-repo.js';
 import { type ContentType, isContentType } from '../domain/content-type.js';
+import type { Channel, Post, Prompt } from '../domain/models.js';
 import { UserError } from '../lib/errors.js';
 import type { LlmRegistry } from '../llm/llm-registry.js';
 import { NO_PROMPT_PROVIDER } from '../media-ingest/media-providers.js';
+import type { SettingsReader } from '../settings/settings-store.js';
+import { loadPrompts, promptTypes } from './prompt-resolver.js';
 
 export interface PromptForm {
   /** Text prompts only; media prompts run on the channel's or the global media provider. */
@@ -11,12 +14,30 @@ export interface PromptForm {
   prompt: string;
 }
 
+/** What a manual analysis asks for: the content types it covers and their configured prompts. */
+export interface AnalysisPrompts {
+  types: ContentType[];
+  prompts: ReadonlyMap<ContentType, Prompt>;
+}
+
 /** Validates and stores prompts; one per content type and scope. */
 export class PromptService {
   constructor(
     private readonly repo: PromptsRepo,
     private readonly llms: LlmRegistry,
+    private readonly settings: Pick<SettingsReader, 'get'>,
   ) {}
+
+  /** The configured prompts an analysis of `post` would use; without a channel, the global ones. */
+  async forAnalysis(
+    post: Parameters<typeof promptTypes>[0] & Pick<Post, 'topic'>,
+    source: { id: string; contentTypes: readonly ContentType[] },
+    channel: Channel | null,
+  ): Promise<AnalysisPrompts> {
+    const deps = { prompts: this.repo, settings: this.settings };
+    const prompts = await loadPrompts(deps, source.contentTypes, channel, post.topic?.id);
+    return { types: promptTypes(post, source.id, source.contentTypes, prompts), prompts };
+  }
 
   async save(
     channelId: number | null,

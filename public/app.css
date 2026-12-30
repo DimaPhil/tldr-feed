@@ -1484,6 +1484,17 @@ button.read-article {
   gap: 8px;
   padding: 12px;
 }
+.prompt-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+.prompt-field textarea {
+  max-height: 60vh;
+}
+.link-prompts > * {
+  margin-top: 10px;
+}
 .prompt-fields {
   display: flex;
   gap: 8px;

@@ -46,6 +46,13 @@ function showToast(message, isError = false) {
   toastTimer = setTimeout(() => toast.classList.remove('show'), isError ? 6000 : 2500);
 }
 
+// Where the current press began: selecting text in a dialog and letting go outside it also ends in
+// a click on the dialog, which must not close it.
+let pressed = null;
+document.addEventListener('pointerdown', (event) => {
+  pressed = event.target;
+});
+
 document.addEventListener('click', (event) => {
   const opener = event.target.closest('[data-open]');
   if (opener) {
@@ -76,7 +83,7 @@ document.addEventListener('click', (event) => {
     return;
   }
   if (event.target instanceof HTMLDialogElement) {
-    event.target.close(); // click on the backdrop
+    if (pressed === event.target) event.target.close(); // click on the backdrop
     return;
   }
   const articleToggle = event.target.closest('[data-article-toggle]');

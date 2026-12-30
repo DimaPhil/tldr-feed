@@ -8,6 +8,7 @@ import { CheckStatus } from '../components/check-status.js';
 import { ChannelOptionsMenu } from '../components/channel-options-menu.js';
 import { type GlobalMedia, MediaProviderRow, hasSpeech } from '../components/media-provider-row.js';
 import { FollowSelect } from '../components/follow-select.js';
+import { LinkPrompts } from '../components/analyze-form.js';
 import { Icon } from '../components/icon.js';
 import { ChannelPosts } from '../components/post-list.js';
 import { LinkTitleInput } from '../components/link-forms.js';
@@ -287,7 +288,7 @@ function AddLinkDialog({ channel, hint }: { channel: Channel; hint: string }) {
         hx-post={`/channels/${channel.id}/links`}
         hx-target="#posts"
         hx-disabled-elt="find button[type=submit]"
-        hx-on--after-request="if (event.detail.successful) { this.reset(); this.closest('dialog').close(); }"
+        hx-on--after-request="if (event.detail.elt === this && event.detail.successful) { this.reset(); this.querySelector('.link-prompts').replaceChildren(); this.closest('dialog').close(); }"
       >
         <header>
           <h2 data-tip="A page with one embedded video, or a direct video, audio or image link">
@@ -305,6 +306,8 @@ function AddLinkDialog({ channel, hint }: { channel: Channel; hint: string }) {
           </button>
         </div>
         <LinkTitleInput />
+        <input type="hidden" name="collection" value={String(channel.id)} />
+        <LinkPrompts trigger="input[target.name=='input'] delay:600ms from:closest form" />
       </form>
     </dialog>
   );
